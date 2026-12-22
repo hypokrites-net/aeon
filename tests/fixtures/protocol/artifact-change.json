@@ -1,0 +1,44 @@
+{
+  "data": {
+    "append": false,
+    "artifact": {
+      "artifactId": "T1347q-change",
+      "name": "change",
+      "parts": [
+        {
+          "data": {
+            "added": 15,
+            "base": "3e9b51c",
+            "branch": "codex/T1347q",
+            "commit": "abc1234",
+            "commits": 2,
+            "files": [
+              "src/run.rs",
+              "tests/run.rs",
+              "logo.png"
+            ],
+            "removed": 2,
+            "repo": "liminal/incoming/aeon"
+          },
+          "mediaType": "application/json"
+        }
+      ]
+    },
+    "contextId": "O14",
+    "lastChunk": true,
+    "taskId": "T1347q"
+  },
+  "datacontenttype": "application/json",
+  "id": "r1-0007",
+  "lmagent": "Codex",
+  "lmeffort": "medium",
+  "lmmodel": "gpt-6.3-astra",
+  "lmproject": "AI M&C.Aeon",
+  "lmrun": "r1",
+  "lmtask": "T1347q",
+  "source": "/aeon/run/r1",
+  "specversion": "1.0",
+  "subject": "T1347q",
+  "time": "2026-12-21T10:00:07.000Z",
+  "type": "a2a.v1.TaskArtifactUpdateEvent"
+}

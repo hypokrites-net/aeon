@@ -1,0 +1,33 @@
+{
+  "data": {
+    "context": {
+      "id": "ID",
+      "source": "/aeon/run/rev1",
+      "specversion": "0.5.0",
+      "timestamp": "2026-12-21T10:00:01.000Z",
+      "type": "dev.cdevents.change.reviewed.0.3.0"
+    },
+    "subject": {
+      "content": {
+        "repository": {
+          "id": "unknown",
+          "source": "/aeon/run/rev1"
+        }
+      },
+      "id": "T1347q",
+      "source": "/aeon/run/rev1",
+      "type": "change"
+    }
+  },
+  "datacontenttype": "application/json",
+  "id": "ID",
+  "lmagent": "Claude",
+  "lmproject": "Zeta",
+  "lmrun": "rev1",
+  "lmtask": "T1347q",
+  "source": "/aeon/run/rev1",
+  "specversion": "1.0",
+  "subject": "T1347q",
+  "time": "2026-12-21T10:00:01.000Z",
+  "type": "dev.cdevents.change.reviewed.0.3.0"
+}

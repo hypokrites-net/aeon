@@ -1,0 +1,8 @@
+{"event":"start","agent":"Codex","task":"T1","run_id":"sample"}
+{"event":"end","run_id":"sample","agent":"Codex","task":"T1","exit":0,"ts":"2026-01-01T01:00:00Z","tokens":{"in":5,"out":4}}
+{"event":"verdict","run_id":"sample","check":"fail","verdict":"partial"}
+invalid JSON
+{"event":"future"}
+{"event":"correction","run_id":"sample","replaces":"sample","ts":"2026-01-02T00:00:00Z","tokens":{"in":20,"cached_in":10,"out":4},"files":3}
+{"event":"task-start","run_id":"review","agent":"Claude","role":"review","task":"T1"}
+{"event":"balance","agent":"DeepSeek-OR","usd_used":1.4,"usd_remaining":8.6,"phase":"after","run_id":"paid","cost_usd":0.2}

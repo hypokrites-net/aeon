@@ -1,0 +1,1 @@
+{"type":"assistant","sessionId":"two","timestamp":"2026-01-01T00:00:01Z","message":{"id":"msg_a","role":"assistant","content":[],"usage":{"input_tokens":1,"cache_creation_input_tokens":0,"output_tokens":2}}}

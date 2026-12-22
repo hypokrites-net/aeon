@@ -1,0 +1,54 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: BSD-3-Clause
+const fs = require("node:fs");
+const path = require("node:path");
+const {createHash} = require("node:crypto");
+const hash = b => createHash("sha256").update(b).digest("hex");
+const read = file => JSON.parse(fs.readFileSync(path.join("bench/book", file)));
+function plan(ids, registry, rejected) {
+  if (!ids.length || new Set(ids).size !== ids.length) throw Error("supply unique source ids");
+  return ids.map(id => {
+    const s = registry.sources.find(x => x.id === id);
+    if (!s || id in rejected || !/^[a-z0-9-]+$/.test(id) || s.ip_approved === false)
+      throw Error("unapproved source " + id);
+    if (!s.version || ["main","HEAD","master","latest"].includes(s.version) ||
+        !s.files?.["items.jsonl"] || !s.licence_sha256) throw Error("missing pins for " + id);
+    const files = {...s.files, [s.licence]:s.licence_sha256};
+    const jobs = Object.entries(files).map(([file, sha]) => {
+      if (!file.split("/").every(p => /^[\w-][\w.-]*$/.test(p)) || !/^[a-f0-9]{64}$/.test(sha))
+        throw Error("invalid file pin");
+      const url = new URL(s.urls?.[file]);
+      if (url.protocol !== "https:" || url.username || url.password || url.port ||
+          url.search || url.hash || !registry.hosts.includes(url.hostname)) throw Error("unapproved URL");
+      return {url,file,sha};
+    });
+    return {id,version:s.version,files,jobs};
+  });
+}
+async function download(url) {
+  const response = await fetch(url,{redirect:"error",signal:AbortSignal.timeout(120000)});
+  if (!response.ok) throw Error("HTTP " + response.status);
+  let n = 0;
+  const chunks = [];
+  for await (const chunk of response.body) {
+    if ((n += chunk.length) > 512*1024*1024) throw Error("oversize input");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+async function run(ids, registry, rejected, get=download, root="book-cache") {
+  const entries = plan(ids,registry,rejected);
+  for (const {id,jobs} of entries) {
+    for (const {file,url,sha} of jobs) {
+      const b = await get(url);
+      if (hash(b) !== sha) throw Error("sha256 mismatch " + id + "/" + file);
+      const dst = path.join(root,id,file);
+      fs.mkdirSync(path.dirname(dst),{recursive:true});
+      fs.writeFileSync(dst,b);
+    }
+  }
+  fs.writeFileSync(path.join(root,"FETCHED.json"),JSON.stringify(entries.map(({id,version,files})=>({id,version,files})),null,2));
+}
+module.exports = {plan,run};
+if (require.main === module) run(process.argv.slice(2),read("sources.json"),read("rejected.json"))
+  .catch(e=>{console.error(e.message);process.exitCode=1});

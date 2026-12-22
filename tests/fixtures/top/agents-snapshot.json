@@ -1,0 +1,13 @@
+[
+  [100, 1, 10, "C:\\Users\\u\\AppData\\Local\\AnthropicClaude\\app-1.2\\Claude.exe", [], "C:\\Users\\u", 300, 40],
+  [101, 100, 11, "C:\\Users\\u\\AppData\\Local\\AnthropicClaude\\app-1.2\\Claude.exe", ["--type=renderer"], null, 150, 20],
+  [102, 100, 11, "C:\\Users\\u\\AppData\\Local\\AnthropicClaude\\app-1.2\\Claude.exe", ["--type=gpu-process"], null, 90, 12],
+  [200, 1, 20, "C:\\Users\\u\\.local\\bin\\claude.exe", [], "C:\\src\\wt-claude-T1505", 400, 18],
+  [201, 200, 21, "C:\\Program Files\\Git\\bin\\bash.exe", [], null, 8, 1],
+  [210, 1, 22, "C:\\Users\\u\\.local\\bin\\claude.exe", [], "C:\\src\\planning", 380, 17],
+  [300, 1, 30, "C:\\Program Files\\nodejs\\node.exe", ["C:\\n\\node_modules\\@openai\\codex\\bin\\codex.js"], "C:\\src\\wt-codex-T1400", 60, 9],
+  [301, 300, 31, "C:\\n\\node_modules\\@openai\\codex\\vendor\\codex.exe", [], "C:\\src\\wt-codex-T1400", 120, 14],
+  [400, 1, 40, "/usr/bin/grok", [], "/home/u/scratch", 70, 6],
+  [500, 1, 50, "/usr/bin/python3", ["-m", "aider", "--model", "openrouter/z-ai/glm"], "/w/wt-glm-T1450", 210, 5],
+  [600, 1, 60, "C:\\Windows\\notepad.exe", [], null, 10, 1]
+]

@@ -1,0 +1,9 @@
+{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"session-a","run_id":"run-a","cli_version":"0.100.0"}}
+{"timestamp":"2026-01-01T00:00:01Z","type":"turn_context","payload":{"turn_id":"one","model":"model-a"}}
+{"timestamp":"2026-01-01T00:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":10,"reasoning_output_tokens":4,"total_tokens":110},"last_token_usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":10,"reasoning_output_tokens":4,"total_tokens":110}}}}
+{"timestamp":"2026-01-01T00:00:03Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":120,"cached_input_tokens":70,"output_tokens":15,"reasoning_output_tokens":5}}}}
+{"timestamp":"2026-01-01T00:00:04Z","type":"turn_context","payload":{"turn_id":"two","model":"model-a"}}
+{"timestamp":"2026-01-01T00:00:05Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":120,"cached_input_tokens":70,"output_tokens":15,"reasoning_output_tokens":5}}}}
+{"timestamp":"2026-01-01T00:00:06Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":170,"cached_input_tokens":80,"output_tokens":23,"reasoning_output_tokens":7}}}}
+{"timestamp":"2026-01-01T00:00:07Z","type":"event_msg","payload":{"type":"future_event"}}
+{"timestamp":"2026-01-01T00:00:08Z","type":"event_msg","payload":

@@ -1,0 +1,509 @@
+{
+  "suite": "calibration-t1",
+  "version": 1,
+  "note": "T1 calibration set (aeon tune): small Rust crates of 3-5 files (solution.rs declares the others as modules); the fix needs reading a second file.",
+  "tasks": [
+    {
+      "id": "ledger_cents",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "medium",
+      "task": "Fix ledger_cents: amounts like +12.5 mean 12 dollars 50 cents (one decimal digit is tenths), and an amount with more than two decimals or a bad fraction is skipped like junk.",
+      "snapshot": "mod parse;\nmod total;\n\npub use parse::Line;\n\n/// Sum the amounts of a ledger text (one `+N` or `-N` per line; `#` comments\n/// and blank lines skipped) in cents.\npub fn ledger_cents(text: &str) -> i64 {\n    let lines: Vec<Line> = text.lines().filter_map(parse::line).collect();\n    total::sum(&lines)\n}\n",
+      "answer": "mod parse;\nmod total;\n\npub use parse::Line;\n\n/// Sum the amounts of a ledger text (one `+N` or `-N` per line; `#` comments\n/// and blank lines skipped) in cents.\npub fn ledger_cents(text: &str) -> i64 {\n    let lines: Vec<Line> = text.lines().filter_map(parse::line).collect();\n    total::sum(&lines)\n}\n",
+      "files": {
+        "parse.rs": "/// One ledger entry: an amount in cents.\n#[derive(Debug, Clone, Copy, PartialEq)]\npub struct Line {\n    pub cents: i64,\n}\n\n/// Parse `+12.50` / `-3` / `+0.05` into cents; None for comments, blanks or junk.\npub fn line(raw: &str) -> Option<Line> {\n    let t = raw.trim();\n    if t.is_empty() || t.starts_with('#') {\n        return None;\n    }\n    let (sign, rest) = match t.as_bytes()[0] {\n        b'+' => (1, &t[1..]),\n        b'-' => (-1, &t[1..]),\n        _ => return None,\n    };\n    let (whole, frac) = rest.split_once('.').unwrap_or((rest, \"0\"));\n    let whole: i64 = whole.parse().ok()?;\n    let frac: i64 = frac.parse().ok()?;\n    Some(Line { cents: sign * (whole * 100 + frac) })\n}\n",
+        "total.rs": "use crate::parse::Line;\n\n/// The sum of the entries' cents.\npub fn sum(lines: &[Line]) -> i64 {\n    lines.iter().map(|l| l.cents).sum()\n}\n"
+      },
+      "answer_files": {
+        "parse.rs": "/// One ledger entry: an amount in cents.\n#[derive(Debug, Clone, Copy, PartialEq)]\npub struct Line {\n    pub cents: i64,\n}\n\n/// Parse `+12.50` / `-3` / `+0.05` into cents; None for comments, blanks or junk.\npub fn line(raw: &str) -> Option<Line> {\n    let t = raw.trim();\n    if t.is_empty() || t.starts_with('#') {\n        return None;\n    }\n    let (sign, rest) = match t.as_bytes()[0] {\n        b'+' => (1, &t[1..]),\n        b'-' => (-1, &t[1..]),\n        _ => return None,\n    };\n    let (whole, frac) = rest.split_once('.').unwrap_or((rest, \"0\"));\n    let whole: i64 = whole.parse().ok()?;\n    if frac.is_empty() || frac.len() > 2 || !frac.bytes().all(|b| b.is_ascii_digit()) {\n        return None;\n    }\n    let frac: i64 = format!(\"{frac:0<2}\").parse().ok()?;\n    Some(Line { cents: sign * (whole * 100 + frac) })\n}\n"
+      },
+      "checks": [
+        "assert_eq!(ledger_cents(\"+12.5\\n-0.25\"), 1225);",
+        "assert_eq!(ledger_cents(\"# x\\n\\n+3\"), 300);",
+        "assert_eq!(ledger_cents(\"+1.234\\n+1.\\n+2\"), 200);",
+        "assert_eq!(ledger_cents(\"-0.5\"), -50);"
+      ],
+      "example": "assert_eq!(ledger_cents(\"+1.5\\n+2.25\"), 375);"
+    },
+    {
+      "id": "calc_eval",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "medium",
+      "task": "Fix calc: integer arithmetic with + - * / and parentheses must be left-associative, so 10-3-2 is 5 and 8/2/2 is 2.",
+      "snapshot": "mod lex;\nmod parse;\n\n/// Evaluate an integer arithmetic expression.\npub fn calc(src: &str) -> i64 {\n    let toks = lex::lex(src);\n    let mut p = parse::Parser { toks: &toks, pos: 0 };\n    p.expr()\n}\n",
+      "answer": "mod lex;\nmod parse;\n\n/// Evaluate an integer arithmetic expression.\npub fn calc(src: &str) -> i64 {\n    let toks = lex::lex(src);\n    let mut p = parse::Parser { toks: &toks, pos: 0 };\n    p.expr()\n}\n",
+      "files": {
+        "lex.rs": "#[derive(Debug, Clone, Copy, PartialEq)]\npub enum Tok {\n    Num(i64),\n    Op(char),\n    LParen,\n    RParen,\n}\n\n/// Split an arithmetic text into tokens; spaces and unknown characters are dropped.\npub fn lex(s: &str) -> Vec<Tok> {\n    let cs: Vec<char> = s.chars().collect();\n    let mut out = Vec::new();\n    let mut i = 0;\n    while i < cs.len() {\n        let c = cs[i];\n        if c.is_ascii_digit() {\n            let mut n = 0i64;\n            while i < cs.len() && cs[i].is_ascii_digit() {\n                n = n * 10 + cs[i].to_digit(10).unwrap() as i64;\n                i += 1;\n            }\n            out.push(Tok::Num(n));\n            continue;\n        }\n        match c {\n            '+' | '-' | '*' | '/' => out.push(Tok::Op(c)),\n            '(' => out.push(Tok::LParen),\n            ')' => out.push(Tok::RParen),\n            _ => {}\n        }\n        i += 1;\n    }\n    out\n}\n",
+        "parse.rs": "use crate::lex::Tok;\n\n/// A recursive-descent reader over the tokens; evaluates as it parses.\npub struct Parser<'a> {\n    pub toks: &'a [Tok],\n    pub pos: usize,\n}\n\nimpl Parser<'_> {\n    fn peek(&self) -> Option<Tok> {\n        self.toks.get(self.pos).copied()\n    }\n\n    pub fn expr(&mut self) -> i64 {\n        let lhs = self.term();\n        match self.peek() {\n            Some(Tok::Op('+')) => {\n                self.pos += 1;\n                lhs + self.expr()\n            }\n            Some(Tok::Op('-')) => {\n                self.pos += 1;\n                lhs - self.expr()\n            }\n            _ => lhs,\n        }\n    }\n\n    fn term(&mut self) -> i64 {\n        let lhs = self.atom();\n        match self.peek() {\n            Some(Tok::Op('*')) => {\n                self.pos += 1;\n                lhs * self.term()\n            }\n            Some(Tok::Op('/')) => {\n                self.pos += 1;\n                lhs / self.term()\n            }\n            _ => lhs,\n        }\n    }\n\n    fn atom(&mut self) -> i64 {\n        match self.peek() {\n            Some(Tok::Num(n)) => {\n                self.pos += 1;\n                n\n            }\n            Some(Tok::LParen) => {\n                self.pos += 1;\n                let v = self.expr();\n                self.pos += 1;\n                v\n            }\n            _ => 0,\n        }\n    }\n}\n"
+      },
+      "answer_files": {
+        "parse.rs": "use crate::lex::Tok;\n\n/// A recursive-descent reader over the tokens; evaluates as it parses.\npub struct Parser<'a> {\n    pub toks: &'a [Tok],\n    pub pos: usize,\n}\n\nimpl Parser<'_> {\n    fn peek(&self) -> Option<Tok> {\n        self.toks.get(self.pos).copied()\n    }\n\n    pub fn expr(&mut self) -> i64 {\n        let mut acc = self.term();\n        loop {\n            match self.peek() {\n                Some(Tok::Op('+')) => {\n                    self.pos += 1;\n                    acc += self.term();\n                }\n                Some(Tok::Op('-')) => {\n                    self.pos += 1;\n                    acc -= self.term();\n                }\n                _ => return acc,\n            }\n        }\n    }\n\n    fn term(&mut self) -> i64 {\n        let mut acc = self.atom();\n        loop {\n            match self.peek() {\n                Some(Tok::Op('*')) => {\n                    self.pos += 1;\n                    acc *= self.atom();\n                }\n                Some(Tok::Op('/')) => {\n                    self.pos += 1;\n                    acc /= self.atom();\n                }\n                _ => return acc,\n            }\n        }\n    }\n\n    fn atom(&mut self) -> i64 {\n        match self.peek() {\n            Some(Tok::Num(n)) => {\n                self.pos += 1;\n                n\n            }\n            Some(Tok::LParen) => {\n                self.pos += 1;\n                let v = self.expr();\n                self.pos += 1;\n                v\n            }\n            _ => 0,\n        }\n    }\n}\n"
+      },
+      "checks": [
+        "assert_eq!(calc(\"10-3-2\"), 5);",
+        "assert_eq!(calc(\"8/2/2\"), 2);",
+        "assert_eq!(calc(\"2*3+4\"), 10);",
+        "assert_eq!(calc(\"(1+2)*3 - 4 - 1\"), 4);"
+      ],
+      "example": "assert_eq!(calc(\"20-5-5\"), 10);"
+    },
+    {
+      "id": "config_port",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "medium",
+      "task": "Fix port: the validated port from a config text; `port = 8080` (spaces around `=`) is Ok(8080), a missing port is 80, and 0 or 70000 is an Err.",
+      "snapshot": "mod loader;\nmod validate;\n\n/// The port a config text asks for, validated.\npub fn port(text: &str) -> Result<u16, String> {\n    let map = loader::load(text);\n    validate::port(&map)\n}\n",
+      "answer": "mod loader;\nmod validate;\n\n/// The port a config text asks for, validated.\npub fn port(text: &str) -> Result<u16, String> {\n    let map = loader::load(text);\n    validate::port(&map)\n}\n",
+      "files": {
+        "loader.rs": "use std::collections::HashMap;\n\n/// Read `key = value` lines; `#` comments and blank lines skipped.\npub fn load(text: &str) -> HashMap<String, String> {\n    let mut map = HashMap::new();\n    for line in text.lines() {\n        let line = line.trim();\n        if line.is_empty() || line.starts_with('#') {\n            continue;\n        }\n        if let Some((k, v)) = line.split_once('=') {\n            map.insert(k.to_string(), v.to_string());\n        }\n    }\n    map\n}\n",
+        "validate.rs": "use std::collections::HashMap;\n\npub const DEFAULT_PORT: u16 = 80;\n\n/// The `port` setting: default 80 when absent; Err when not a number in 1..=65535.\npub fn port(map: &HashMap<String, String>) -> Result<u16, String> {\n    match map.get(\"port\") {\n        None => Ok(DEFAULT_PORT),\n        Some(v) => match v.parse::<u32>() {\n            Ok(n) if (1..=65535).contains(&n) => Ok(n as u16),\n            _ => Err(format!(\"bad port {v}\")),\n        },\n    }\n}\n"
+      },
+      "answer_files": {
+        "loader.rs": "use std::collections::HashMap;\n\n/// Read `key = value` lines; `#` comments and blank lines skipped.\npub fn load(text: &str) -> HashMap<String, String> {\n    let mut map = HashMap::new();\n    for line in text.lines() {\n        let line = line.trim();\n        if line.is_empty() || line.starts_with('#') {\n            continue;\n        }\n        if let Some((k, v)) = line.split_once('=') {\n            map.insert(k.trim().to_string(), v.trim().to_string());\n        }\n    }\n    map\n}\n"
+      },
+      "checks": [
+        "assert_eq!(port(\"port = 8080\"), Ok(8080));",
+        "assert_eq!(port(\"host = x\\n# port = 1\"), Ok(80));",
+        "assert!(port(\"port = 70000\").is_err());",
+        "assert!(port(\"port =0\").is_err());"
+      ],
+      "example": "assert_eq!(port(\"# web\\nport = 443\"), Ok(443));"
+    },
+    {
+      "id": "boxed_text",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "medium",
+      "task": "Fix boxed: draw text in an ASCII box whose inner width is the widest line counted in characters, so lines with accents like `héllo` fit exactly.",
+      "snapshot": "mod layout;\nmod render;\n\n/// Draw `text` (lines split on '\\n') inside a `+-+` / `| |` box.\npub fn boxed(text: &str) -> String {\n    let lines: Vec<&str> = text.split('\\n').collect();\n    let w = layout::width(&lines);\n    let mut out = vec![render::edge(w)];\n    for l in &lines {\n        out.push(render::row(l, w));\n    }\n    out.push(render::edge(w));\n    out.join(\"\\n\")\n}\n",
+      "answer": "mod layout;\nmod render;\n\n/// Draw `text` (lines split on '\\n') inside a `+-+` / `| |` box.\npub fn boxed(text: &str) -> String {\n    let lines: Vec<&str> = text.split('\\n').collect();\n    let w = layout::width(&lines);\n    let mut out = vec![render::edge(w)];\n    for l in &lines {\n        out.push(render::row(l, w));\n    }\n    out.push(render::edge(w));\n    out.join(\"\\n\")\n}\n",
+      "files": {
+        "layout.rs": "/// The inner width of a box: the widest line, in characters.\npub fn width(lines: &[&str]) -> usize {\n    lines.iter().map(|l| l.len()).max().unwrap_or(0)\n}\n",
+        "render.rs": "/// The `+---+` edge of a box of inner width `w`.\npub fn edge(w: usize) -> String {\n    format!(\"+{}+\", \"-\".repeat(w))\n}\n\n/// One `|text   |` row padded to inner width `w` (characters).\npub fn row(line: &str, w: usize) -> String {\n    let pad = w - line.chars().count();\n    format!(\"|{}{}|\", line, \" \".repeat(pad))\n}\n"
+      },
+      "answer_files": {
+        "layout.rs": "/// The inner width of a box: the widest line, in characters.\npub fn width(lines: &[&str]) -> usize {\n    lines.iter().map(|l| l.chars().count()).max().unwrap_or(0)\n}\n"
+      },
+      "checks": [
+        "assert_eq!(boxed(\"héllo\"), \"+-----+\\n|héllo|\\n+-----+\");",
+        "assert_eq!(boxed(\"ab\\nc\"), \"+--+\\n|ab|\\n|c |\\n+--+\");",
+        "assert_eq!(boxed(\"ü\\nab\"), \"+--+\\n|ü |\\n|ab|\\n+--+\");"
+      ],
+      "example": "assert_eq!(boxed(\"né\"), \"+--+\\n|né|\\n+--+\");"
+    },
+    {
+      "id": "cli_dispatch",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "medium",
+      "task": "Fix run: `echo --count=2 hi` must print `hi hi`, the same as `echo --count 2 hi`; `--count=2` is an option, not a word to echo.",
+      "snapshot": "mod args;\nmod commands;\n\n/// Run one command line and return its output.\npub fn run(argv: &[&str]) -> String {\n    let a = args::parse(argv);\n    commands::dispatch(&a)\n}\n",
+      "answer": "mod args;\nmod commands;\n\n/// Run one command line and return its output.\npub fn run(argv: &[&str]) -> String {\n    let a = args::parse(argv);\n    commands::dispatch(&a)\n}\n",
+      "files": {
+        "args.rs": "/// Parsed command line: the command, its words, and `--count N` (default 1).\n#[derive(Debug, Default)]\npub struct Args {\n    pub command: String,\n    pub words: Vec<String>,\n    pub count: usize,\n}\n\n/// Parse `cmd [--count N | --count=N] words...`.\npub fn parse(argv: &[&str]) -> Args {\n    let mut a = Args { count: 1, ..Args::default() };\n    let mut it = argv.iter();\n    if let Some(c) = it.next() {\n        a.command = c.to_string();\n    }\n    while let Some(&w) = it.next() {\n        if w == \"--count\" {\n            a.count = it.next().and_then(|n| n.parse().ok()).unwrap_or(1);\n        } else {\n            a.words.push(w.to_string());\n        }\n    }\n    a\n}\n",
+        "commands.rs": "use crate::args::Args;\n\n/// `echo` repeats the words `count` times; `upper` upper-cases them; else \"unknown\".\npub fn dispatch(a: &Args) -> String {\n    let line = a.words.join(\" \");\n    match a.command.as_str() {\n        \"echo\" => vec![line; a.count].join(\" \"),\n        \"upper\" => line.to_uppercase(),\n        other => format!(\"unknown: {other}\"),\n    }\n}\n"
+      },
+      "answer_files": {
+        "args.rs": "/// Parsed command line: the command, its words, and `--count N` (default 1).\n#[derive(Debug, Default)]\npub struct Args {\n    pub command: String,\n    pub words: Vec<String>,\n    pub count: usize,\n}\n\n/// Parse `cmd [--count N | --count=N] words...`.\npub fn parse(argv: &[&str]) -> Args {\n    let mut a = Args { count: 1, ..Args::default() };\n    let mut it = argv.iter();\n    if let Some(c) = it.next() {\n        a.command = c.to_string();\n    }\n    while let Some(&w) = it.next() {\n        if w == \"--count\" {\n            a.count = it.next().and_then(|n| n.parse().ok()).unwrap_or(1);\n        } else if let Some(n) = w.strip_prefix(\"--count=\") {\n            a.count = n.parse().unwrap_or(1);\n        } else {\n            a.words.push(w.to_string());\n        }\n    }\n    a\n}\n"
+      },
+      "checks": [
+        "assert_eq!(run(&[\"echo\", \"--count=2\", \"hi\"]), \"hi hi\");",
+        "assert_eq!(run(&[\"echo\", \"a\", \"--count=3\"]), \"a a a\");",
+        "assert_eq!(run(&[\"echo\", \"--count\", \"2\", \"x\"]), \"x x\");",
+        "assert_eq!(run(&[\"upper\", \"--count=5\", \"ok\"]), \"OK\");"
+      ],
+      "example": "assert_eq!(run(&[\"echo\", \"--count=2\", \"yo\"]), \"yo yo\");"
+    },
+    {
+      "id": "reorder_list",
+      "file": "solution",
+      "language": "rust",
+      "skill": "implement",
+      "size": "medium",
+      "task": "Implement report::reorder so reorder_list lists `sku:qty` for each item to reorder, sorted by sku, using the stock rules for what is available.",
+      "snapshot": "mod report;\nmod stock;\n\n/// The reorder lines for a stock text.\npub fn reorder_list(text: &str) -> Vec<String> {\n    report::reorder(&stock::parse(text))\n}\n",
+      "answer": "mod report;\nmod stock;\n\n/// The reorder lines for a stock text.\npub fn reorder_list(text: &str) -> Vec<String> {\n    report::reorder(&stock::parse(text))\n}\n",
+      "files": {
+        "stock.rs": "/// One stocked item. `reserved` units are promised to open orders and are not\n/// available; an item needs reordering when available < `min`.\n#[derive(Debug, Clone)]\npub struct Item {\n    pub sku: String,\n    pub on_hand: u32,\n    pub reserved: u32,\n    pub min: u32,\n}\n\nimpl Item {\n    /// Units free to sell (never below zero).\n    pub fn available(&self) -> u32 {\n        self.on_hand.saturating_sub(self.reserved)\n    }\n}\n\n/// Parse `sku on_hand reserved min` lines; bad lines skipped.\npub fn parse(text: &str) -> Vec<Item> {\n    text.lines()\n        .filter_map(|l| {\n            let p: Vec<&str> = l.split_whitespace().collect();\n            if p.len() != 4 {\n                return None;\n            }\n            Some(Item {\n                sku: p[0].to_string(),\n                on_hand: p[1].parse().ok()?,\n                reserved: p[2].parse().ok()?,\n                min: p[3].parse().ok()?,\n            })\n        })\n        .collect()\n}\n",
+        "report.rs": "use crate::stock::Item;\n\n/// `sku:qty` for every item to reorder, qty bringing it back to `min`\n/// available, sorted by sku.\npub fn reorder(items: &[Item]) -> Vec<String> {\n    let _ = items;\n    todo!()\n}\n"
+      },
+      "answer_files": {
+        "report.rs": "use crate::stock::Item;\n\n/// `sku:qty` for every item to reorder, qty bringing it back to `min`\n/// available, sorted by sku.\npub fn reorder(items: &[Item]) -> Vec<String> {\n    let mut out: Vec<(String, u32)> = items\n        .iter()\n        .filter(|i| i.available() < i.min)\n        .map(|i| (i.sku.clone(), i.min - i.available()))\n        .collect();\n    out.sort();\n    out.into_iter().map(|(s, q)| format!(\"{s}:{q}\")).collect()\n}\n"
+      },
+      "checks": [
+        "assert_eq!(reorder_list(\"b 10 8 5\\na 3 0 4\"), vec![\"a:1\", \"b:3\"]);",
+        "assert_eq!(reorder_list(\"x 9 0 5\"), Vec::<String>::new());",
+        "assert_eq!(reorder_list(\"y 2 6 3\\nbad line\"), vec![\"y:3\"]);",
+        "assert_eq!(reorder_list(\"z 5 1 5\"), vec![\"z:1\"]);"
+      ],
+      "example": "assert_eq!(reorder_list(\"k 4 4 2\"), vec![\"k:2\"]);"
+    },
+    {
+      "id": "csv_column_sum",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "medium",
+      "task": "Fix column_sum: summing a named CSV column goes wrong when an earlier field is quoted and holds a comma, like `\"Smith, J\",5`.",
+      "snapshot": "mod reader;\nmod table;\n\n/// Sum the integer values of column `name`; non-numbers count as 0, a missing column is 0.\npub fn column_sum(text: &str, name: &str) -> i64 {\n    let t = table::read(text);\n    let Some(i) = t.index(name) else { return 0 };\n    t.rows\n        .iter()\n        .map(|r| r.get(i).and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0))\n        .sum()\n}\n",
+      "answer": "mod reader;\nmod table;\n\n/// Sum the integer values of column `name`; non-numbers count as 0, a missing column is 0.\npub fn column_sum(text: &str, name: &str) -> i64 {\n    let t = table::read(text);\n    let Some(i) = t.index(name) else { return 0 };\n    t.rows\n        .iter()\n        .map(|r| r.get(i).and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(0))\n        .sum()\n}\n",
+      "files": {
+        "reader.rs": "/// Split one CSV record into fields. Fields may be wrapped in double quotes,\n/// and a quoted field can hold commas; the quotes are not part of the value.\npub fn fields(line: &str) -> Vec<String> {\n    line.split(',').map(|f| f.trim_matches('\"').to_string()).collect()\n}\n",
+        "table.rs": "use crate::reader;\n\n/// A parsed CSV: the header row and the data rows.\npub struct Table {\n    pub header: Vec<String>,\n    pub rows: Vec<Vec<String>>,\n}\n\npub fn read(text: &str) -> Table {\n    let mut lines = text.lines().filter(|l| !l.trim().is_empty());\n    let header = lines.next().map(reader::fields).unwrap_or_default();\n    let rows = lines.map(reader::fields).collect();\n    Table { header, rows }\n}\n\nimpl Table {\n    pub fn index(&self, name: &str) -> Option<usize> {\n        self.header.iter().position(|h| h == name)\n    }\n}\n"
+      },
+      "answer_files": {
+        "reader.rs": "/// Split one CSV record into fields. Fields may be wrapped in double quotes,\n/// and a quoted field can hold commas; the quotes are not part of the value.\npub fn fields(line: &str) -> Vec<String> {\n    let mut out = Vec::new();\n    let mut cur = String::new();\n    let mut quoted = false;\n    for c in line.chars() {\n        match c {\n            '\"' => quoted = !quoted,\n            ',' if !quoted => out.push(std::mem::take(&mut cur)),\n            _ => cur.push(c),\n        }\n    }\n    out.push(cur);\n    out\n}\n"
+      },
+      "checks": [
+        "assert_eq!(column_sum(\"name,qty\\n\\\"Smith, J\\\",5\\nAl,2\", \"qty\"), 7);",
+        "assert_eq!(column_sum(\"a,b\\n1,2\\n3,4\", \"b\"), 6);",
+        "assert_eq!(column_sum(\"\\\"x,y\\\",n\\n\\\"p,q\\\",4\", \"n\"), 4);",
+        "assert_eq!(column_sum(\"a\\n1\", \"zz\"), 0);"
+      ],
+      "example": "assert_eq!(column_sum(\"who,n\\n\\\"Lee, A\\\",3\", \"n\"), 3);"
+    },
+    {
+      "id": "route_match",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "medium",
+      "task": "Fix route: the first route whose pattern matches a request path; `/users/7/` and `/users//7` must match `/users/:id` like `/users/7` does.",
+      "snapshot": "mod matcher;\nmod paths;\n\n/// The handler name of the first `(pattern, handler)` route matching `path`.\npub fn route(table: &[(&str, &str)], path: &str) -> Option<String> {\n    table\n        .iter()\n        .find(|(p, _)| matcher::matches(p, path))\n        .map(|(_, h)| h.to_string())\n}\n",
+      "answer": "mod matcher;\nmod paths;\n\n/// The handler name of the first `(pattern, handler)` route matching `path`.\npub fn route(table: &[(&str, &str)], path: &str) -> Option<String> {\n    table\n        .iter()\n        .find(|(p, _)| matcher::matches(p, path))\n        .map(|(_, h)| h.to_string())\n}\n",
+      "files": {
+        "paths.rs": "/// Path segments. Paths are normalised: a trailing slash and repeated slashes\n/// do not make empty segments, so `/a//b/` is `[\"a\", \"b\"]`.\npub fn segments(path: &str) -> Vec<&str> {\n    path.split('/').filter(|s| !s.is_empty()).collect()\n}\n",
+        "matcher.rs": "use crate::paths;\n\n/// Does `pattern` (segments, `:name` matching any one segment) match `path`?\npub fn matches(pattern: &str, path: &str) -> bool {\n    let p = paths::segments(pattern);\n    let s: Vec<&str> = path.trim_start_matches('/').split('/').collect();\n    p.len() == s.len() && p.iter().zip(&s).all(|(a, b)| a.starts_with(':') || a == b)\n}\n"
+      },
+      "answer_files": {
+        "matcher.rs": "use crate::paths;\n\n/// Does `pattern` (segments, `:name` matching any one segment) match `path`?\npub fn matches(pattern: &str, path: &str) -> bool {\n    let p = paths::segments(pattern);\n    let s = paths::segments(path);\n    p.len() == s.len() && p.iter().zip(&s).all(|(a, b)| a.starts_with(':') || a == b)\n}\n"
+      },
+      "checks": [
+        "assert_eq!(route(&[(\"/users/:id\", \"user\")], \"/users/7/\"), Some(\"user\".to_string()));",
+        "assert_eq!(route(&[(\"/users/:id\", \"user\")], \"/users//7\"), Some(\"user\".to_string()));",
+        "assert_eq!(route(&[(\"/a\", \"a\"), (\"/:x\", \"any\")], \"/b\"), Some(\"any\".to_string()));",
+        "assert_eq!(route(&[(\"/a/:x\", \"a\")], \"/a\"), None);"
+      ],
+      "example": "assert_eq!(route(&[(\"/p/:id\", \"post\")], \"/p/3/\"), Some(\"post\".to_string()));"
+    },
+    {
+      "id": "semver_newest",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "medium",
+      "task": "Fix newest: from release tags pick the newest semantic version (major, then minor, then patch); `2.0.0` is newer than `1.9.9`.",
+      "snapshot": "mod pick;\nmod version;\n\n/// The newest tag text, ignoring tags that are not versions.\npub fn newest(tags: &[&str]) -> Option<String> {\n    pick::greatest(tags).map(|(t, _)| t.to_string())\n}\n",
+      "answer": "mod pick;\nmod version;\n\n/// The newest tag text, ignoring tags that are not versions.\npub fn newest(tags: &[&str]) -> Option<String> {\n    pick::greatest(tags).map(|(t, _)| t.to_string())\n}\n",
+      "files": {
+        "version.rs": "/// A `major.minor.patch` version. Ordering is derived from the field order.\n#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]\npub struct Version {\n    pub patch: u32,\n    pub minor: u32,\n    pub major: u32,\n}\n\n/// Parse `1.2.3` (a leading `v` allowed).\npub fn parse(s: &str) -> Option<Version> {\n    let mut it = s.trim().trim_start_matches('v').split('.');\n    let major = it.next()?.parse().ok()?;\n    let minor = it.next()?.parse().ok()?;\n    let patch = it.next()?.parse().ok()?;\n    if it.next().is_some() {\n        return None;\n    }\n    Some(Version { major, minor, patch })\n}\n",
+        "pick.rs": "use crate::version::{self, Version};\n\n/// The greatest parseable version with its original text.\npub fn greatest<'a>(tags: &[&'a str]) -> Option<(&'a str, Version)> {\n    tags.iter()\n        .filter_map(|t| version::parse(t).map(|v| (*t, v)))\n        .max_by(|a, b| a.1.cmp(&b.1))\n}\n"
+      },
+      "answer_files": {
+        "version.rs": "/// A `major.minor.patch` version. Ordering is derived from the field order.\n#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]\npub struct Version {\n    pub major: u32,\n    pub minor: u32,\n    pub patch: u32,\n}\n\n/// Parse `1.2.3` (a leading `v` allowed).\npub fn parse(s: &str) -> Option<Version> {\n    let mut it = s.trim().trim_start_matches('v').split('.');\n    let major = it.next()?.parse().ok()?;\n    let minor = it.next()?.parse().ok()?;\n    let patch = it.next()?.parse().ok()?;\n    if it.next().is_some() {\n        return None;\n    }\n    Some(Version { major, minor, patch })\n}\n"
+      },
+      "checks": [
+        "assert_eq!(newest(&[\"1.9.9\", \"2.0.0\"]), Some(\"2.0.0\".to_string()));",
+        "assert_eq!(newest(&[\"v1.10.0\", \"v1.2.5\", \"x\"]), Some(\"v1.10.0\".to_string()));",
+        "assert_eq!(newest(&[\"0.1.9\", \"0.2.0\", \"0.1.10\"]), Some(\"0.2.0\".to_string()));",
+        "assert_eq!(newest(&[\"nope\"]), None);"
+      ],
+      "example": "assert_eq!(newest(&[\"3.0.1\", \"2.9.9\"]), Some(\"3.0.1\".to_string()));"
+    },
+    {
+      "id": "rate_window",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "medium",
+      "task": "Fix allowed: count requests a rate limiter admits (at most `cap` per sliding window of `len` seconds); a request exactly `len` seconds old no longer counts.",
+      "snapshot": "mod limiter;\nmod window;\n\n/// How many of the (sorted) request times are admitted.\npub fn allowed(times: &[u64], cap: usize, len: u64) -> usize {\n    let mut w = window::Window { len, times: Vec::new() };\n    times.iter().filter(|&&t| limiter::admit(&mut w, cap, t)).count()\n}\n",
+      "answer": "mod limiter;\nmod window;\n\n/// How many of the (sorted) request times are admitted.\npub fn allowed(times: &[u64], cap: usize, len: u64) -> usize {\n    let mut w = window::Window { len, times: Vec::new() };\n    times.iter().filter(|&&t| limiter::admit(&mut w, cap, t)).count()\n}\n",
+      "files": {
+        "window.rs": "/// A sliding window of accepted request times. A time `t` has expired at\n/// `now` once `now - t >= len`: a window of 10 holds times in (now-10, now].\npub struct Window {\n    pub len: u64,\n    pub times: Vec<u64>,\n}\n\nimpl Window {\n    pub fn expire(&mut self, now: u64) {\n        let len = self.len;\n        self.times.retain(|&t| now - t <= len);\n    }\n}\n",
+        "limiter.rs": "use crate::window::Window;\n\n/// Accept a request at `now` if fewer than `cap` remain in the window.\npub fn admit(w: &mut Window, cap: usize, now: u64) -> bool {\n    w.expire(now);\n    if w.times.len() < cap {\n        w.times.push(now);\n        true\n    } else {\n        false\n    }\n}\n"
+      },
+      "answer_files": {
+        "window.rs": "/// A sliding window of accepted request times. A time `t` has expired at\n/// `now` once `now - t >= len`: a window of 10 holds times in (now-10, now].\npub struct Window {\n    pub len: u64,\n    pub times: Vec<u64>,\n}\n\nimpl Window {\n    pub fn expire(&mut self, now: u64) {\n        let len = self.len;\n        self.times.retain(|&t| now - t < len);\n    }\n}\n"
+      },
+      "checks": [
+        "assert_eq!(allowed(&[0, 10], 1, 10), 2);",
+        "assert_eq!(allowed(&[0, 5, 9, 10, 11], 2, 10), 3);",
+        "assert_eq!(allowed(&[1, 2, 3], 5, 10), 3);",
+        "assert_eq!(allowed(&[0, 0, 4, 4], 2, 4), 4);"
+      ],
+      "example": "assert_eq!(allowed(&[0, 3, 6], 1, 3), 3);"
+    },
+    {
+      "id": "heading_toc",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "medium",
+      "task": "Fix toc: number the headings of a Markdown text like `1 Intro`, `1.1 Setup`, `2 Use`, `2.1 Run`; a new section starts its subsections again at 1.",
+      "snapshot": "mod levels;\nmod number;\n\n/// One `number title` line per heading.\npub fn toc(md: &str) -> Vec<String> {\n    let mut c = number::Counters { c: [0; 6] };\n    md.lines()\n        .filter_map(levels::level)\n        .map(|(lv, t)| format!(\"{} {}\", c.bump(lv), t))\n        .collect()\n}\n",
+      "answer": "mod levels;\nmod number;\n\n/// One `number title` line per heading.\npub fn toc(md: &str) -> Vec<String> {\n    let mut c = number::Counters { c: [0; 6] };\n    md.lines()\n        .filter_map(levels::level)\n        .map(|(lv, t)| format!(\"{} {}\", c.bump(lv), t))\n        .collect()\n}\n",
+      "files": {
+        "levels.rs": "/// The `#` level of a Markdown heading line (1..=6), or None. A heading needs\n/// a space after the hashes.\npub fn level(line: &str) -> Option<(usize, &str)> {\n    let n = line.chars().take_while(|&c| c == '#').count();\n    if n == 0 || n > 6 {\n        return None;\n    }\n    let rest = &line[n..];\n    rest.strip_prefix(' ').map(|t| (n, t.trim()))\n}\n",
+        "number.rs": "/// Section counters: `bump(level)` returns the number like `2.1`.\npub struct Counters {\n    pub c: [usize; 6],\n}\n\nimpl Counters {\n    pub fn bump(&mut self, level: usize) -> String {\n        self.c[level - 1] += 1;\n        self.c[..level]\n            .iter()\n            .map(|n| n.to_string())\n            .collect::<Vec<_>>()\n            .join(\".\")\n    }\n}\n"
+      },
+      "answer_files": {
+        "number.rs": "/// Section counters: `bump(level)` returns the number like `2.1`.\npub struct Counters {\n    pub c: [usize; 6],\n}\n\nimpl Counters {\n    pub fn bump(&mut self, level: usize) -> String {\n        self.c[level - 1] += 1;\n        for d in level..6 {\n            self.c[d] = 0;\n        }\n        self.c[..level]\n            .iter()\n            .map(|n| n.to_string())\n            .collect::<Vec<_>>()\n            .join(\".\")\n    }\n}\n"
+      },
+      "checks": [
+        "assert_eq!(toc(\"# A\\n## B\\n# C\\n## D\"), vec![\"1 A\", \"1.1 B\", \"2 C\", \"2.1 D\"]);",
+        "assert_eq!(toc(\"# A\\n## B\\n### C\\n## D\\n### E\"), vec![\"1 A\", \"1.1 B\", \"1.1.1 C\", \"1.2 D\", \"1.2.1 E\"]);",
+        "assert_eq!(toc(\"#nope\\n# Yes\"), vec![\"1 Yes\"]);"
+      ],
+      "example": "assert_eq!(toc(\"# X\\n## Y\\n# Z\\n## W\"), vec![\"1 X\", \"1.1 Y\", \"2 Z\", \"2.1 W\"]);"
+    },
+    {
+      "id": "build_order",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "medium",
+      "task": "Fix build_order: targets in an order where every dependency comes before what depends on it (ties alphabetical), or None on a cycle.",
+      "snapshot": "mod deps;\nmod graph;\n\nuse std::collections::BTreeSet;\n\npub fn build_order(text: &str) -> Option<Vec<String>> {\n    let mut g = graph::build(&deps::parse(text));\n    let mut ready: BTreeSet<String> = g.indeg.iter().filter(|e| *e.1 == 0).map(|e| e.0.clone()).collect();\n    let mut out = Vec::new();\n    while let Some(n) = ready.pop_first() {\n        for m in g.next.get(&n).cloned().unwrap_or_default() {\n            let d = g.indeg.get_mut(&m).unwrap();\n            *d -= 1;\n            if *d == 0 {\n                ready.insert(m);\n            }\n        }\n        out.push(n);\n    }\n    (out.len() == g.indeg.len()).then_some(out)\n}\n",
+      "answer": "mod deps;\nmod graph;\n\nuse std::collections::BTreeSet;\n\npub fn build_order(text: &str) -> Option<Vec<String>> {\n    let mut g = graph::build(&deps::parse(text));\n    let mut ready: BTreeSet<String> = g.indeg.iter().filter(|e| *e.1 == 0).map(|e| e.0.clone()).collect();\n    let mut out = Vec::new();\n    while let Some(n) = ready.pop_first() {\n        for m in g.next.get(&n).cloned().unwrap_or_default() {\n            let d = g.indeg.get_mut(&m).unwrap();\n            *d -= 1;\n            if *d == 0 {\n                ready.insert(m);\n            }\n        }\n        out.push(n);\n    }\n    (out.len() == g.indeg.len()).then_some(out)\n}\n",
+      "files": {
+        "deps.rs": "/// Parse `target: dep dep` lines into (target, deps) pairs, meaning each dep\n/// must be built before target.\npub fn parse(text: &str) -> Vec<(String, Vec<String>)> {\n    text.lines()\n        .filter_map(|l| l.split_once(':'))\n        .map(|(t, d)| {\n            (\n                t.trim().to_string(),\n                d.split_whitespace().map(str::to_string).collect(),\n            )\n        })\n        .collect()\n}\n",
+        "graph.rs": "use std::collections::{BTreeMap, BTreeSet};\n\n/// Edges `before -> after` and the in-degree of every node.\npub struct Graph {\n    pub next: BTreeMap<String, BTreeSet<String>>,\n    pub indeg: BTreeMap<String, usize>,\n}\n\npub fn build(rules: &[(String, Vec<String>)]) -> Graph {\n    let mut g = Graph { next: BTreeMap::new(), indeg: BTreeMap::new() };\n    for (t, ds) in rules {\n        g.indeg.entry(t.clone()).or_insert(0);\n        for d in ds {\n            g.indeg.entry(d.clone()).or_insert(0);\n            if g.next.entry(t.clone()).or_default().insert(d.clone()) {\n                *g.indeg.get_mut(d).unwrap() += 1;\n            }\n        }\n    }\n    g\n}\n"
+      },
+      "answer_files": {
+        "graph.rs": "use std::collections::{BTreeMap, BTreeSet};\n\n/// Edges `before -> after` and the in-degree of every node.\npub struct Graph {\n    pub next: BTreeMap<String, BTreeSet<String>>,\n    pub indeg: BTreeMap<String, usize>,\n}\n\npub fn build(rules: &[(String, Vec<String>)]) -> Graph {\n    let mut g = Graph { next: BTreeMap::new(), indeg: BTreeMap::new() };\n    for (t, ds) in rules {\n        g.indeg.entry(t.clone()).or_insert(0);\n        for d in ds {\n            g.indeg.entry(d.clone()).or_insert(0);\n            if g.next.entry(d.clone()).or_default().insert(t.clone()) {\n                *g.indeg.get_mut(t).unwrap() += 1;\n            }\n        }\n    }\n    g\n}\n"
+      },
+      "checks": [
+        "assert_eq!(build_order(\"app: lib\\nlib: core\"), Some(vec![\"core\".to_string(), \"lib\".to_string(), \"app\".to_string()]));",
+        "assert_eq!(build_order(\"z: a b\"), Some(vec![\"a\".to_string(), \"b\".to_string(), \"z\".to_string()]));",
+        "assert_eq!(build_order(\"a: b\\nb: a\"), None);",
+        "assert_eq!(build_order(\"b: a\\nc: a\\nd: b c\"), Some(vec![\"a\".to_string(), \"b\".to_string(), \"c\".to_string(), \"d\".to_string()]));"
+      ],
+      "example": "assert_eq!(build_order(\"web: db\"), Some(vec![\"db\".to_string(), \"web\".to_string()]));"
+    },
+    {
+      "id": "invoice_total",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "medium",
+      "task": "Fix invoice_total: the total is each line's net plus its tax at the rate in basis points, with tax rounded per line the way the crate rounds money (halves away from zero).",
+      "snapshot": "mod lines;\nmod money;\nmod tax;\n\npub use lines::Line;\n\n/// Sum of every line's net plus its tax, in cents.\npub fn invoice_total(lines: &[Line], rate_bp: i64) -> i64 {\n    lines.iter().map(|l| l.net() + tax::tax(l.net(), rate_bp)).sum()\n}\n",
+      "answer": "mod lines;\nmod money;\nmod tax;\n\npub use lines::Line;\n\n/// Sum of every line's net plus its tax, in cents.\npub fn invoice_total(lines: &[Line], rate_bp: i64) -> i64 {\n    lines.iter().map(|l| l.net() + tax::tax(l.net(), rate_bp)).sum()\n}\n",
+      "files": {
+        "money.rs": "/// Divide `num` by `den` (den > 0), rounding halves away from zero. All\n/// money rounding in the crate goes through here.\npub fn div_round(num: i64, den: i64) -> i64 {\n    let q = num / den;\n    let r = num % den;\n    if 2 * r.abs() >= den {\n        q + num.signum()\n    } else {\n        q\n    }\n}\n",
+        "tax.rs": "use crate::money;\n\n/// Tax in cents on `cents` at `rate_bp` basis points (825 = 8.25%).\npub fn tax(cents: i64, rate_bp: i64) -> i64 {\n    let _ = money::div_round;\n    cents * rate_bp / 10_000\n}\n",
+        "lines.rs": "/// One invoice line: quantity times unit price in cents.\npub struct Line {\n    pub qty: i64,\n    pub unit: i64,\n}\n\nimpl Line {\n    pub fn net(&self) -> i64 {\n        self.qty * self.unit\n    }\n}\n"
+      },
+      "answer_files": {
+        "tax.rs": "use crate::money;\n\n/// Tax in cents on `cents` at `rate_bp` basis points (825 = 8.25%).\npub fn tax(cents: i64, rate_bp: i64) -> i64 {\n    money::div_round(cents * rate_bp, 10_000)\n}\n"
+      },
+      "checks": [
+        "assert_eq!(invoice_total(&[Line { qty: 1, unit: 199 }], 825), 215);",
+        "assert_eq!(invoice_total(&[Line { qty: 2, unit: 50 }, Line { qty: 1, unit: 10 }], 500), 116);",
+        "assert_eq!(invoice_total(&[Line { qty: -1, unit: 199 }], 825), -215);",
+        "assert_eq!(invoice_total(&[Line { qty: 3, unit: 1000 }], 0), 3000);"
+      ],
+      "example": "assert_eq!(invoice_total(&[Line { qty: 1, unit: 30 }], 500), 32);"
+    },
+    {
+      "id": "template_fill",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "medium",
+      "task": "Fix fill: `{{ Name }}` placeholders are filled from the variables whatever their case; an unknown name is left as written.",
+      "snapshot": "mod env;\nmod scan;\n\nuse scan::Piece;\n\npub fn fill(tpl: &str, vars: &[(&str, &str)]) -> String {\n    let e = env::Env::new(vars);\n    scan::scan(tpl)\n        .into_iter()\n        .map(|p| match p {\n            Piece::Text(t) => t.to_string(),\n            Piece::Var(v) => e.get(v).map(str::to_string).unwrap_or(format!(\"{{{{{v}}}}}\")),\n        })\n        .collect()\n}\n",
+      "answer": "mod env;\nmod scan;\n\nuse scan::Piece;\n\npub fn fill(tpl: &str, vars: &[(&str, &str)]) -> String {\n    let e = env::Env::new(vars);\n    scan::scan(tpl)\n        .into_iter()\n        .map(|p| match p {\n            Piece::Text(t) => t.to_string(),\n            Piece::Var(v) => e.get(v).map(str::to_string).unwrap_or(format!(\"{{{{{v}}}}}\")),\n        })\n        .collect()\n}\n",
+      "files": {
+        "env.rs": "use std::collections::HashMap;\n\n/// Template variables. Names are case-insensitive: they are stored lower-cased.\npub struct Env {\n    vars: HashMap<String, String>,\n}\n\nimpl Env {\n    pub fn new(pairs: &[(&str, &str)]) -> Env {\n        let vars = pairs.iter().map(|(k, v)| (k.to_lowercase(), v.to_string())).collect();\n        Env { vars }\n    }\n\n    pub fn get(&self, name: &str) -> Option<&str> {\n        self.vars.get(name.trim()).map(String::as_str)\n    }\n}\n",
+        "scan.rs": "/// A template piece: literal text or a `{{ name }}` placeholder.\n#[derive(Debug, PartialEq)]\npub enum Piece<'a> {\n    Text(&'a str),\n    Var(&'a str),\n}\n\npub fn scan(t: &str) -> Vec<Piece<'_>> {\n    let mut out = Vec::new();\n    let mut rest = t;\n    while let Some(i) = rest.find(\"{{\") {\n        let Some(j) = rest[i..].find(\"}}\") else { break };\n        if i > 0 {\n            out.push(Piece::Text(&rest[..i]));\n        }\n        out.push(Piece::Var(&rest[i + 2..i + j]));\n        rest = &rest[i + j + 2..];\n    }\n    if !rest.is_empty() {\n        out.push(Piece::Text(rest));\n    }\n    out\n}\n"
+      },
+      "answer_files": {
+        "env.rs": "use std::collections::HashMap;\n\n/// Template variables. Names are case-insensitive: they are stored lower-cased.\npub struct Env {\n    vars: HashMap<String, String>,\n}\n\nimpl Env {\n    pub fn new(pairs: &[(&str, &str)]) -> Env {\n        let vars = pairs.iter().map(|(k, v)| (k.to_lowercase(), v.to_string())).collect();\n        Env { vars }\n    }\n\n    pub fn get(&self, name: &str) -> Option<&str> {\n        self.vars.get(&name.trim().to_lowercase()).map(String::as_str)\n    }\n}\n"
+      },
+      "checks": [
+        "assert_eq!(fill(\"Hi {{ Name }}!\", &[(\"name\", \"Al\")]), \"Hi Al!\");",
+        "assert_eq!(fill(\"{{X}}-{{y}}\", &[(\"x\", \"1\"), (\"Y\", \"2\")]), \"1-2\");",
+        "assert_eq!(fill(\"{{who}}\", &[]), \"{{who}}\");",
+        "assert_eq!(fill(\"a{{ID}}b\", &[(\"Id\", \"7\")]), \"a7b\");"
+      ],
+      "example": "assert_eq!(fill(\"{{CITY}}\", &[(\"city\", \"Oslo\")]), \"Oslo\");"
+    },
+    {
+      "id": "duration_secs",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "medium",
+      "task": "Fix secs: a duration like `1h30m` or `2d5s` in seconds; `90m` is 5400.",
+      "snapshot": "mod split;\nmod units;\n\npub fn secs(s: &str) -> Option<u64> {\n    split::parts(s)?\n        .into_iter()\n        .map(|(n, u)| units::per_unit(u).map(|k| n * k))\n        .sum()\n}\n",
+      "answer": "mod split;\nmod units;\n\npub fn secs(s: &str) -> Option<u64> {\n    split::parts(s)?\n        .into_iter()\n        .map(|(n, u)| units::per_unit(u).map(|k| n * k))\n        .sum()\n}\n",
+      "files": {
+        "split.rs": "/// Split `1h30m` into (number, unit) parts; None on junk or a missing unit.\npub fn parts(s: &str) -> Option<Vec<(u64, char)>> {\n    let mut out = Vec::new();\n    let mut n = String::new();\n    for c in s.trim().chars() {\n        if c.is_ascii_digit() {\n            n.push(c);\n        } else {\n            out.push((n.parse().ok()?, c));\n            n.clear();\n        }\n    }\n    if !n.is_empty() || out.is_empty() {\n        return None;\n    }\n    Some(out)\n}\n",
+        "units.rs": "/// Seconds per unit letter: d, h, m, s.\npub fn per_unit(c: char) -> Option<u64> {\n    match c {\n        'd' => Some(86_400),\n        'h' => Some(3_600),\n        'm' => Some(1),\n        's' => Some(1),\n        _ => None,\n    }\n}\n"
+      },
+      "answer_files": {
+        "units.rs": "/// Seconds per unit letter: d, h, m, s.\npub fn per_unit(c: char) -> Option<u64> {\n    match c {\n        'd' => Some(86_400),\n        'h' => Some(3_600),\n        'm' => Some(60),\n        's' => Some(1),\n        _ => None,\n    }\n}\n"
+      },
+      "checks": [
+        "assert_eq!(secs(\"1h30m\"), Some(5400));",
+        "assert_eq!(secs(\"90m\"), Some(5400));",
+        "assert_eq!(secs(\"2d5s\"), Some(172805));",
+        "assert_eq!(secs(\"5x\"), None);"
+      ],
+      "example": "assert_eq!(secs(\"2m\"), Some(120));"
+    },
+    {
+      "id": "bank_journal",
+      "file": "solution",
+      "language": "rust",
+      "skill": "implement",
+      "size": "medium",
+      "task": "Implement journal::apply so balances runs a list of `from to cents` transfers and returns each account's `name=cents`, sorted by name; refused transfers change nothing.",
+      "snapshot": "mod accounts;\nmod journal;\n\n/// Run the transfer lines from empty accounts.\npub fn balances(lines: &[&str]) -> Vec<String> {\n    let mut b = accounts::Book::default();\n    for l in lines {\n        journal::apply(&mut b, l);\n    }\n    b.bal.iter().map(|(k, v)| format!(\"{k}={v}\")).collect()\n}\n",
+      "answer": "mod accounts;\nmod journal;\n\n/// Run the transfer lines from empty accounts.\npub fn balances(lines: &[&str]) -> Vec<String> {\n    let mut b = accounts::Book::default();\n    for l in lines {\n        journal::apply(&mut b, l);\n    }\n    b.bal.iter().map(|(k, v)| format!(\"{k}={v}\")).collect()\n}\n",
+      "files": {
+        "accounts.rs": "use std::collections::BTreeMap;\n\n/// Balances in cents. Every account may go down to `-OVERDRAFT` but no lower;\n/// unknown accounts start at 0.\npub const OVERDRAFT: i64 = 100;\n\n#[derive(Default)]\npub struct Book {\n    pub bal: BTreeMap<String, i64>,\n}\n\nimpl Book {\n    pub fn balance(&self, who: &str) -> i64 {\n        self.bal.get(who).copied().unwrap_or(0)\n    }\n\n    pub fn can_pay(&self, who: &str, cents: i64) -> bool {\n        self.balance(who) - cents >= -OVERDRAFT\n    }\n}\n",
+        "journal.rs": "use crate::accounts::Book;\n\n/// Apply a `from to cents` transfer; rejected (Book unchanged, false) when the\n/// line is malformed, cents <= 0, or the payer would pass its overdraft.\npub fn apply(book: &mut Book, line: &str) -> bool {\n    let _ = (book, line);\n    todo!()\n}\n"
+      },
+      "answer_files": {
+        "journal.rs": "use crate::accounts::Book;\n\n/// Apply a `from to cents` transfer; rejected (Book unchanged, false) when the\n/// line is malformed, cents <= 0, or the payer would pass its overdraft.\npub fn apply(book: &mut Book, line: &str) -> bool {\n    let p: Vec<&str> = line.split_whitespace().collect();\n    if p.len() != 3 {\n        return false;\n    }\n    let Ok(c) = p[2].parse::<i64>() else { return false };\n    if c <= 0 || !book.can_pay(p[0], c) {\n        return false;\n    }\n    *book.bal.entry(p[0].to_string()).or_insert(0) -= c;\n    *book.bal.entry(p[1].to_string()).or_insert(0) += c;\n    true\n}\n"
+      },
+      "checks": [
+        "assert_eq!(balances(&[\"a b 100\"]), vec![\"a=-100\", \"b=100\"]);",
+        "assert_eq!(balances(&[\"a b 101\"]), Vec::<String>::new());",
+        "assert_eq!(balances(&[\"a b 60\", \"a c 50\", \"b c 10\"]), vec![\"a=-60\", \"b=50\", \"c=10\"]);",
+        "assert_eq!(balances(&[\"a b -5\", \"x y z\"]), Vec::<String>::new());"
+      ],
+      "example": "assert_eq!(balances(&[\"p q 30\"]), vec![\"p=-30\", \"q=30\"]);"
+    },
+    {
+      "id": "grid_regions",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "medium",
+      "task": "Fix regions: count islands of `#` in a map where land is joined only across edges; `#.\\n.#` is two islands.",
+      "snapshot": "mod grid;\nmod neighbors;\n\nuse std::collections::HashSet;\n\npub fn regions(map: &str) -> usize {\n    let g = grid::parse(map);\n    let mut seen = HashSet::new();\n    let mut count = 0;\n    for r in 0..g.cells.len() as i64 {\n        for c in 0..g.cells[r as usize].len() as i64 {\n            if !g.land(r, c) || !seen.insert((r, c)) {\n                continue;\n            }\n            count += 1;\n            let mut stack = vec![(r, c)];\n            while let Some((y, x)) = stack.pop() {\n                for (dy, dx) in neighbors::offsets() {\n                    let n = (y + dy, x + dx);\n                    if g.land(n.0, n.1) && seen.insert(n) {\n                        stack.push(n);\n                    }\n                }\n            }\n        }\n    }\n    count\n}\n",
+      "answer": "mod grid;\nmod neighbors;\n\nuse std::collections::HashSet;\n\npub fn regions(map: &str) -> usize {\n    let g = grid::parse(map);\n    let mut seen = HashSet::new();\n    let mut count = 0;\n    for r in 0..g.cells.len() as i64 {\n        for c in 0..g.cells[r as usize].len() as i64 {\n            if !g.land(r, c) || !seen.insert((r, c)) {\n                continue;\n            }\n            count += 1;\n            let mut stack = vec![(r, c)];\n            while let Some((y, x)) = stack.pop() {\n                for (dy, dx) in neighbors::offsets() {\n                    let n = (y + dy, x + dx);\n                    if g.land(n.0, n.1) && seen.insert(n) {\n                        stack.push(n);\n                    }\n                }\n            }\n        }\n    }\n    count\n}\n",
+      "files": {
+        "grid.rs": "/// A grid of `#` (land) and `.` (water), rows of possibly different length.\npub struct Grid {\n    pub cells: Vec<Vec<bool>>,\n}\n\npub fn parse(text: &str) -> Grid {\n    Grid { cells: text.lines().map(|l| l.chars().map(|c| c == '#').collect()).collect() }\n}\n\nimpl Grid {\n    pub fn land(&self, r: i64, c: i64) -> bool {\n        r >= 0 && c >= 0 && self.cells.get(r as usize).and_then(|row| row.get(c as usize)).copied().unwrap_or(false)\n    }\n}\n",
+        "neighbors.rs": "/// Offsets of the cells joined to a cell: land joins only across edges\n/// (up, down, left, right), never corner to corner.\npub fn offsets() -> Vec<(i64, i64)> {\n    let mut v = Vec::new();\n    for dr in -1..=1 {\n        for dc in -1..=1 {\n            if (dr, dc) != (0, 0) {\n                v.push((dr, dc));\n            }\n        }\n    }\n    v\n}\n"
+      },
+      "answer_files": {
+        "neighbors.rs": "/// Offsets of the cells joined to a cell: land joins only across edges\n/// (up, down, left, right), never corner to corner.\npub fn offsets() -> Vec<(i64, i64)> {\n    vec![(-1, 0), (1, 0), (0, -1), (0, 1)]\n}\n"
+      },
+      "checks": [
+        "assert_eq!(regions(\"#.\\n.#\"), 2);",
+        "assert_eq!(regions(\"##\\n.#\"), 1);",
+        "assert_eq!(regions(\"#.#\\n.#.\\n#.#\"), 5);",
+        "assert_eq!(regions(\"...\"), 0);"
+      ],
+      "example": "assert_eq!(regions(\".#\\n#.\"), 2);"
+    },
+    {
+      "id": "lru_hits",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "medium",
+      "task": "Fix hits: count cache hits for a key sequence through an LRU cache of capacity `cap`; a key that was just read must not be the next one evicted.",
+      "snapshot": "mod cache;\nmod order;\n\npub fn hits(cap: usize, keys: &[u32]) -> usize {\n    if cap == 0 {\n        return 0;\n    }\n    let mut c = cache::Lru { cap, keys: Default::default(), order: Default::default() };\n    keys.iter().filter(|&&k| c.touch(k)).count()\n}\n",
+      "answer": "mod cache;\nmod order;\n\npub fn hits(cap: usize, keys: &[u32]) -> usize {\n    if cap == 0 {\n        return 0;\n    }\n    let mut c = cache::Lru { cap, keys: Default::default(), order: Default::default() };\n    keys.iter().filter(|&&k| c.touch(k)).count()\n}\n",
+      "files": {
+        "cache.rs": "use crate::order::Order;\nuse std::collections::HashSet;\n\n/// A least-recently-used set of keys of at most `cap` entries.\npub struct Lru {\n    pub cap: usize,\n    pub keys: HashSet<u32>,\n    pub order: Order,\n}\n\nimpl Lru {\n    /// Look `k` up: true on a hit. A hit makes `k` the most recently used;\n    /// a miss inserts it, evicting the least recently used when full.\n    pub fn touch(&mut self, k: u32) -> bool {\n        if self.keys.contains(&k) {\n            return true;\n        }\n        if self.keys.len() == self.cap {\n            if let Some(old) = self.order.pop_front() {\n                self.keys.remove(&old);\n            }\n        }\n        self.keys.insert(k);\n        self.order.push_back(k);\n        false\n    }\n}\n",
+        "order.rs": "use std::collections::VecDeque;\n\n/// Keys from least to most recently used.\n#[derive(Default)]\npub struct Order {\n    q: VecDeque<u32>,\n}\n\nimpl Order {\n    pub fn push_back(&mut self, k: u32) {\n        self.q.push_back(k);\n    }\n\n    pub fn pop_front(&mut self) -> Option<u32> {\n        self.q.pop_front()\n    }\n\n    /// Move `k` to the most recent end.\n    pub fn to_back(&mut self, k: u32) {\n        self.q.retain(|&x| x != k);\n        self.q.push_back(k);\n    }\n}\n"
+      },
+      "answer_files": {
+        "cache.rs": "use crate::order::Order;\nuse std::collections::HashSet;\n\n/// A least-recently-used set of keys of at most `cap` entries.\npub struct Lru {\n    pub cap: usize,\n    pub keys: HashSet<u32>,\n    pub order: Order,\n}\n\nimpl Lru {\n    /// Look `k` up: true on a hit. A hit makes `k` the most recently used;\n    /// a miss inserts it, evicting the least recently used when full.\n    pub fn touch(&mut self, k: u32) -> bool {\n        if self.keys.contains(&k) {\n            self.order.to_back(k);\n            return true;\n        }\n        if self.keys.len() == self.cap {\n            if let Some(old) = self.order.pop_front() {\n                self.keys.remove(&old);\n            }\n        }\n        self.keys.insert(k);\n        self.order.push_back(k);\n        false\n    }\n}\n"
+      },
+      "checks": [
+        "assert_eq!(hits(2, &[1, 2, 1, 3, 1]), 2);",
+        "assert_eq!(hits(2, &[1, 2, 1, 3, 2]), 1);",
+        "assert_eq!(hits(1, &[5, 5, 6, 5]), 1);",
+        "assert_eq!(hits(3, &[1, 2, 3, 1, 4, 1, 2]), 2);"
+      ],
+      "example": "assert_eq!(hits(2, &[7, 8, 7, 9, 7]), 2);"
+    },
+    {
+      "id": "word_wrap",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "medium",
+      "task": "Fix wrap: wrapping must treat any run of spaces, tabs or newlines as one break, so `a  b` wraps like `a b` and no line has stray spaces.",
+      "snapshot": "mod words;\nmod wrap;\n\npub fn wrap(text: &str, width: usize) -> Vec<String> {\n    wrap::fill(&words::words(text), width)\n}\n",
+      "answer": "mod words;\nmod wrap;\n\npub fn wrap(text: &str, width: usize) -> Vec<String> {\n    wrap::fill(&words::words(text), width)\n}\n",
+      "files": {
+        "words.rs": "/// The words of a text: runs of non-whitespace. Never yields an empty word.\npub fn words(text: &str) -> Vec<&str> {\n    text.split(' ').collect()\n}\n",
+        "wrap.rs": "/// Greedy-fill words into lines of at most `width` characters, joined by single\n/// spaces. A word longer than `width` sits on its own line.\npub fn fill(words: &[&str], width: usize) -> Vec<String> {\n    let mut out: Vec<String> = Vec::new();\n    let mut cur = String::new();\n    for w in words {\n        if cur.is_empty() {\n            cur.push_str(w);\n        } else if cur.chars().count() + 1 + w.chars().count() <= width {\n            cur.push(' ');\n            cur.push_str(w);\n        } else {\n            out.push(std::mem::take(&mut cur));\n            cur.push_str(w);\n        }\n    }\n    if !cur.is_empty() {\n        out.push(cur);\n    }\n    out\n}\n"
+      },
+      "answer_files": {
+        "words.rs": "/// The words of a text: runs of non-whitespace. Never yields an empty word.\npub fn words(text: &str) -> Vec<&str> {\n    text.split_whitespace().collect()\n}\n"
+      },
+      "checks": [
+        "assert_eq!(wrap(\"a  b\", 3), vec![\"a b\"]);",
+        "assert_eq!(wrap(\"one two\\nthree\", 7), vec![\"one two\", \"three\"]);",
+        "assert_eq!(wrap(\"  lead\", 10), vec![\"lead\"]);",
+        "assert_eq!(wrap(\"aa\\tbb cc\", 5), vec![\"aa bb\", \"cc\"]);"
+      ],
+      "example": "assert_eq!(wrap(\"x   y\", 5), vec![\"x y\"]);"
+    },
+    {
+      "id": "ini_dotted_section",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "medium",
+      "task": "Fix get: look up `section.key` in an INI text; `db.primary.host` is key `host` of section `[db.primary]`.",
+      "snapshot": "mod ini;\nmod query;\n\npub fn get(text: &str, path: &str) -> Option<String> {\n    let (s, k) = query::split(path)?;\n    ini::parse(text).get(&(s.to_string(), k.to_string())).cloned()\n}\n",
+      "answer": "mod ini;\nmod query;\n\npub fn get(text: &str, path: &str) -> Option<String> {\n    let (s, k) = query::split(path)?;\n    ini::parse(text).get(&(s.to_string(), k.to_string())).cloned()\n}\n",
+      "files": {
+        "ini.rs": "use std::collections::HashMap;\n\n/// An INI file: `[section]` headers and `key = value` lines. Section names may\n/// contain dots (`[db.primary]`); keys never do.\npub fn parse(text: &str) -> HashMap<(String, String), String> {\n    let mut out = HashMap::new();\n    let mut sec = String::new();\n    for l in text.lines().map(str::trim) {\n        if let Some(s) = l.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {\n            sec = s.trim().to_string();\n        } else if let Some((k, v)) = l.split_once('=') {\n            out.insert((sec.clone(), k.trim().to_string()), v.trim().to_string());\n        }\n    }\n    out\n}\n",
+        "query.rs": "/// Split a `section.key` path into its section and key.\npub fn split(path: &str) -> Option<(&str, &str)> {\n    path.split_once('.')\n}\n"
+      },
+      "answer_files": {
+        "query.rs": "/// Split a `section.key` path into its section and key.\npub fn split(path: &str) -> Option<(&str, &str)> {\n    path.rsplit_once('.')\n}\n"
+      },
+      "checks": [
+        "assert_eq!(get(\"[db.primary]\\nhost = h1\", \"db.primary.host\"), Some(\"h1\".to_string()));",
+        "assert_eq!(get(\"[a]\\nk=1\", \"a.k\"), Some(\"1\".to_string()));",
+        "assert_eq!(get(\"[a.b.c]\\nport = 5\", \"a.b.c.port\"), Some(\"5\".to_string()));",
+        "assert_eq!(get(\"[a]\\nk=1\", \"a.x\"), None);"
+      ],
+      "example": "assert_eq!(get(\"[x.y]\\nz = ok\", \"x.y.z\"), Some(\"ok\".to_string()));"
+    },
+    {
+      "id": "job_queue",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "medium",
+      "task": "Fix run_order: jobs run by priority (highest first) and, at equal priority, in the order they were queued.",
+      "snapshot": "mod job;\nmod sched;\n\npub fn run_order(jobs: &[(&str, u8)]) -> Vec<String> {\n    let mut s = sched::Sched::default();\n    for (n, p) in jobs {\n        s.push(n, *p);\n    }\n    std::iter::from_fn(|| s.pop()).collect()\n}\n",
+      "answer": "mod job;\nmod sched;\n\npub fn run_order(jobs: &[(&str, u8)]) -> Vec<String> {\n    let mut s = sched::Sched::default();\n    for (n, p) in jobs {\n        s.push(n, *p);\n    }\n    std::iter::from_fn(|| s.pop()).collect()\n}\n",
+      "files": {
+        "job.rs": "use std::cmp::Ordering;\n\n/// A queued job. Higher `prio` runs first; among equal priorities the job\n/// queued first (`seq`) runs first.\n#[derive(Debug, PartialEq, Eq)]\npub struct Job {\n    pub prio: u8,\n    pub seq: usize,\n    pub name: String,\n}\n\nimpl Ord for Job {\n    fn cmp(&self, o: &Self) -> Ordering {\n        self.prio.cmp(&o.prio)\n    }\n}\n\nimpl PartialOrd for Job {\n    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {\n        Some(self.cmp(o))\n    }\n}\n",
+        "sched.rs": "use crate::job::Job;\nuse std::collections::BinaryHeap;\n\n/// A max-heap scheduler over jobs.\n#[derive(Default)]\npub struct Sched {\n    heap: BinaryHeap<Job>,\n    next: usize,\n}\n\nimpl Sched {\n    pub fn push(&mut self, name: &str, prio: u8) {\n        self.heap.push(Job { prio, seq: self.next, name: name.to_string() });\n        self.next += 1;\n    }\n\n    pub fn pop(&mut self) -> Option<String> {\n        self.heap.pop().map(|j| j.name)\n    }\n}\n"
+      },
+      "answer_files": {
+        "job.rs": "use std::cmp::Ordering;\n\n/// A queued job. Higher `prio` runs first; among equal priorities the job\n/// queued first (`seq`) runs first.\n#[derive(Debug, PartialEq, Eq)]\npub struct Job {\n    pub prio: u8,\n    pub seq: usize,\n    pub name: String,\n}\n\nimpl Ord for Job {\n    fn cmp(&self, o: &Self) -> Ordering {\n        self.prio.cmp(&o.prio).then(o.seq.cmp(&self.seq))\n    }\n}\n\nimpl PartialOrd for Job {\n    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {\n        Some(self.cmp(o))\n    }\n}\n"
+      },
+      "checks": [
+        "assert_eq!(run_order(&[(\"a\", 1), (\"b\", 1), (\"c\", 1), (\"d\", 1)]), vec![\"a\", \"b\", \"c\", \"d\"]);",
+        "assert_eq!(run_order(&[(\"lo\", 0), (\"x\", 5), (\"y\", 5), (\"z\", 5)]), vec![\"x\", \"y\", \"z\", \"lo\"]);",
+        "assert_eq!(run_order(&[(\"p\", 2), (\"q\", 3), (\"r\", 2), (\"s\", 2), (\"t\", 2)]), vec![\"q\", \"p\", \"r\", \"s\", \"t\"]);"
+      ],
+      "example": "assert_eq!(run_order(&[(\"m\", 4), (\"n\", 4), (\"o\", 4), (\"k\", 4), (\"j\", 4)]), vec![\"m\", \"n\", \"o\", \"k\", \"j\"]);"
+    }
+  ]
+}

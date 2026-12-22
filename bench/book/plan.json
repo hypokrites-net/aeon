@@ -1,0 +1,27 @@
+{
+  "seed": 952,
+  "cutoff": "2026-06-30",
+  "cells": {
+    "coder/conform/S1": 120,
+    "coder/conform/S2": 80,
+    "coder/feature/S2": 100,
+    "coder/feature/S3": 80,
+    "coder/feature/S4": 40,
+    "coder/harden/S2": 40,
+    "coder/harden/S3": 40,
+    "reviewer/audit/S1": 100,
+    "reviewer/audit/S2": 80,
+    "reviewer/audit/S3": 80,
+    "reviewer/audit/S4": 40,
+    "tester/tests/S1": 100,
+    "tester/tests/S2": 80,
+    "tester/tests/S3": 80,
+    "tester/tests/S4": 31,
+    "ui-docs/docs-ui/S1": 60,
+    "ui-docs/docs-ui/S2": 60,
+    "ui-docs/docs-ui/S3": 60,
+    "research/audit/S1": 100,
+    "research/audit/S2": 80,
+    "research/audit/S3": 80
+  }
+}

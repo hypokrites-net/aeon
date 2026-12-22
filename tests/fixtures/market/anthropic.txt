@@ -1,0 +1,2 @@
+Name Input Output
+Claude Sonnet 5.5 $2 / MTok $10 / MTok

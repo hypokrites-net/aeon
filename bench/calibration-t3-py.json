@@ -1,0 +1,122 @@
+{
+  "suite": "calibration-t3-py",
+  "version": 1,
+  "note": "A1-BENCH T3 calibration set, Python part (aeon tune): the five Python tasks of bench/calibration.json whose idea no Rust task repeats and whose example fails on the snapshot; with calibration-rust it makes the T3 set (80% Rust).",
+  "tasks": [
+    {
+      "id": "tally_votes",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix tally_votes: names are counted after trimming spaces and ignoring case (stored lower-case); blank ballots are skipped.",
+      "snapshot": "from names import normalize\nfrom counting import tally\n\ndef tally_votes(ballots):\n    return tally(normalize(b) for b in ballots)\n",
+      "files": {
+        "names.py": "def normalize(name):\n    return name\n",
+        "counting.py": "def tally(names):\n    out = {}\n    for name in names:\n        out[name] = out.get(name, 0) + 1\n    return out\n"
+      },
+      "answer": "from names import normalize\nfrom counting import tally\n\ndef tally_votes(ballots):\n    return tally(normalize(b) for b in ballots)\n",
+      "answer_files": {
+        "names.py": "def normalize(name):\n    return name.strip().lower()\n",
+        "counting.py": "def tally(names):\n    out = {}\n    for name in names:\n        if name:\n            out[name] = out.get(name, 0) + 1\n    return out\n"
+      },
+      "checks": [
+        "assert tally_votes([' Ann', 'ann ', 'BO', '', '  ']) == {'ann': 2, 'bo': 1}",
+        "assert tally_votes([]) == {}"
+      ],
+      "example": "assert tally_votes(['Kim', 'kim', ' ']) == {'kim': 2}"
+    },
+    {
+      "id": "due_soon",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix due_soon: return the names whose day is from today to today+days inclusive, ordered by day then name.",
+      "snapshot": "from window import in_window\nfrom ordering import ordered_names\n\ndef due_soon(items, today, days):\n    return ordered_names((n, d) for n, d in items if in_window(d, today, days))\n",
+      "files": {
+        "window.py": "def in_window(day, today, days):\n    return today < day < today + days\n",
+        "ordering.py": "def ordered_names(items):\n    return [n for n, d in items]\n"
+      },
+      "answer": "from window import in_window\nfrom ordering import ordered_names\n\ndef due_soon(items, today, days):\n    return ordered_names((n, d) for n, d in items if in_window(d, today, days))\n",
+      "answer_files": {
+        "window.py": "def in_window(day, today, days):\n    return today <= day <= today + days\n",
+        "ordering.py": "def ordered_names(items):\n    return [n for n, d in sorted(items, key=lambda pair: (pair[1], pair[0]))]\n"
+      },
+      "checks": [
+        "assert due_soon([('b', 5), ('a', 5), ('c', 3), ('z', 9)], 3, 2) == ['c', 'a', 'b']",
+        "assert due_soon([('x', 1)], 2, 5) == []"
+      ],
+      "example": "assert due_soon([('rent', 10), ('tax', 12)], 10, 1) == ['rent']"
+    },
+    {
+      "id": "percent_change",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix percent_change: the change from old to new in percent of old, rounded to one decimal; None when old is 0.",
+      "snapshot": "from ratio import change\nfrom formatting import rounded_percent\n\ndef percent_change(old, new):\n    return rounded_percent(change(old, new))\n",
+      "files": {
+        "ratio.py": "def change(old, new):\n    return (new - old) / new\n",
+        "formatting.py": "def rounded_percent(ratio):\n    return round(ratio * 100, 1)\n"
+      },
+      "answer": "from ratio import change\nfrom formatting import rounded_percent\n\ndef percent_change(old, new):\n    return rounded_percent(change(old, new))\n",
+      "answer_files": {
+        "ratio.py": "def change(old, new):\n    return None if old == 0 else (new - old) / old\n",
+        "formatting.py": "def rounded_percent(ratio):\n    return None if ratio is None else round(ratio * 100, 1)\n"
+      },
+      "checks": [
+        "assert percent_change(50, 75) == 50.0",
+        "assert percent_change(80, 60) == -25.0",
+        "assert percent_change(0, 5) is None"
+      ],
+      "example": "assert percent_change(200, 250) == 25.0"
+    },
+    {
+      "id": "per_hour",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix per_hour: times are 'HH:MM' strings; return {hour: count} with int hours (e.g. '09:15' -> 9, '23:00' -> 23).",
+      "snapshot": "from hours import hour\nfrom frequency import counts\n\ndef per_hour(times):\n    return counts(hour(t) for t in times)\n",
+      "files": {
+        "hours.py": "def hour(time):\n    return int(time[:1])\n",
+        "frequency.py": "def counts(hours):\n    out = {}\n    for h in hours:\n        out[h] = out.get(h, 0) + 1\n    return out\n"
+      },
+      "answer": "from hours import hour\nfrom frequency import counts\n\ndef per_hour(times):\n    return counts(hour(t) for t in times)\n",
+      "answer_files": {
+        "hours.py": "def hour(time):\n    return int(time.split(':')[0])\n"
+      },
+      "checks": [
+        "assert per_hour(['23:00', '23:59', '07:00']) == {23: 2, 7: 1}",
+        "assert per_hour([]) == {}"
+      ],
+      "example": "assert per_hour(['09:15', '09:40', '10:00']) == {9: 2, 10: 1}"
+    },
+    {
+      "id": "latest_by_id",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix latest_by_id: items are dicts with 'id' and 'v'; return one dict per id holding the LAST v seen for it, in order of each id's first appearance.",
+      "snapshot": "from indexing import index_items\n\ndef latest_by_id(items):\n    return list(index_items(items).values())\n",
+      "files": {
+        "records.py": "def record(item):\n    return item\n",
+        "indexing.py": "from records import record\n\ndef index_items(items):\n    seen = {}\n    for it in items:\n        seen.setdefault(it['id'], record(it))\n    return seen\n"
+      },
+      "answer": "from indexing import index_items\n\ndef latest_by_id(items):\n    return list(index_items(items).values())\n",
+      "answer_files": {
+        "records.py": "def record(item):\n    return {'id': item['id'], 'v': item['v']}\n",
+        "indexing.py": "from records import record\n\ndef index_items(items):\n    seen = {}\n    for it in items:\n        seen[it['id']] = record(it)\n    return seen\n"
+      },
+      "checks": [
+        "assert latest_by_id([{'id': 1, 'v': 'a'}, {'id': 2, 'v': 'b'}, {'id': 1, 'v': 'c'}]) == [{'id': 1, 'v': 'c'}, {'id': 2, 'v': 'b'}]",
+        "assert latest_by_id([]) == []"
+      ],
+      "example": "assert latest_by_id([{'id': 'k', 'v': 1}, {'id': 'k', 'v': 2}]) == [{'id': 'k', 'v': 2}]"
+    }
+  ]
+}

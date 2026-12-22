@@ -1,0 +1,3 @@
+{"version":1,"type":"user","sessionId":"s-one","id":"u1","timestamp":"2026-01-01T00:00:00Z"}
+{"version":1,"type":"gemini","sessionId":"s-one","id":"m1","timestamp":"2026-01-01T00:00:01Z","model":"model-x","tokens":{"input":100,"cached":40,"output":10,"thoughts":3}}
+{"version":1,"type":"gemini","sessionId":"s-one","id":"m2","timestamp":"2026-01-01T00:00:05Z","model":"model-x","tokens":{"input":200,"cached":50,"output":20,"thoughts":7}}

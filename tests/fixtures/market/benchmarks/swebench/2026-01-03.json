@@ -1,0 +1,6 @@
+{
+    "source":  "swebench",
+    "url":  "https://raw.githubusercontent.com/SWE-bench/experiments/main/evaluation/verified/20260101_run0/results/results.json",
+    "fetched_at":  "2026-01-03T00:00:00Z",
+    "body":  "{\"resolved\":501}"
+}

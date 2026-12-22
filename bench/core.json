@@ -1,0 +1,646 @@
+{
+  "suite": "core",
+  "version": 2,
+  "tasks": [
+    {
+      "id": "recognition",
+      "commit": "4fd10f1",
+      "parent": "65b24d7b3d8891d7b513247d45d66b62ca4d1cab",
+      "file": "recognition",
+      "task": "Make native and Node launcher executable names case insensitive even without .exe. Preserve script and option handling.",
+      "language": "rust",
+      "snapshot": "// SPDX-License-Identifier: 0BSD\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub enum Agent {\n    ClaudeCode,\n    Codex,\n    Grok,\n    GeminiAg,\n    GeminiCli,\n    Other,\n}\n\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub enum Entry {\n    Native(Agent),\n    Launcher(Agent),\n    Manual(Agent),\n}\n\nimpl Entry {\n    pub fn agent(self) -> Agent {\n        match self {\n            Self::Native(a) | Self::Launcher(a) | Self::Manual(a) => a,\n        }\n    }\n}\n\n/// Supply the image and parsed arguments *excluding* argv[0]. Only inspect\n/// Node's script position. Unknown Node options deliberately fail closed.\npub fn recognize(image: &str, args: &[&str]) -> Option<Entry> {\n    let file = image.rsplit(['/', '\\\\']).next()?;\n    let lower = file.to_ascii_lowercase();\n    let name = lower.strip_suffix(\".exe\").unwrap_or(file);\n    let agent = match name {\n        \"claude\" => Agent::ClaudeCode,\n        \"codex\" => Agent::Codex,\n        \"grok\" => Agent::Grok,\n        \"agy\" => Agent::GeminiAg,\n        \"gemini\" => Agent::GeminiCli,\n        \"node\" => {\n            let script = match args {\n                [\"--\", script, ..] | [script, ..] => script,\n                [] => return None,\n            };\n            if script.starts_with('-') {\n                return None;\n            }\n            let path = script.replace('\\\\', \"/\");\n            for (suffix, agent) in [\n                (\"@anthropic-ai/claude-code/cli.js\", Agent::ClaudeCode),\n                (\"@openai/codex/bin/codex.js\", Agent::Codex),\n                (\"@google/gemini-cli/dist/index.js\", Agent::GeminiCli),\n            ] {\n                if path\n                    .strip_suffix(suffix)\n                    .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('/'))\n                {\n                    return Some(Entry::Launcher(agent));\n                }\n            }\n            return None;\n        }\n        _ => return None,\n    };\n    Some(Entry::Native(agent))\n}",
+      "checks": [
+        "assert_eq!(",
+        "recognize(\"Claude\", &[]),",
+        "Some(Entry::Native(Agent::ClaudeCode))",
+        ");",
+        "assert_eq!(",
+        "recognize(\"CODEX.exe\", &[]),",
+        "Some(Entry::Native(Agent::Codex))",
+        ");",
+        "assert_eq!(recognize(\"Agy\", &[]), Some(Entry::Native(Agent::GeminiAg)));",
+        "",
+        "assert_eq!(",
+        "recognize(\"/opt\\\\bin/Grok\", &[]),",
+        "Some(Entry::Native(Agent::Grok))",
+        ");",
+        "",
+        "assert_eq!(",
+        "recognize(\"node\", &[\"--\", \"/x/@openai/codex/bin/codex.js\"]),",
+        "Some(Entry::Launcher(Agent::Codex))",
+        ");",
+        "assert_eq!(",
+        "recognize(\"node\", &[\"/y/@anthropic-ai/claude-code/cli.js\"]),",
+        "Some(Entry::Launcher(Agent::ClaudeCode))",
+        ");",
+        "",
+        "assert_eq!(recognize(\"node\", &[\"--inspect\", \"x\"]), None);",
+        "",
+        "assert_eq!(recognize(\"Slack.exe\", &[]), None);"
+      ],
+      "skill": "bug-fix",
+      "size": "small"
+    },
+    {
+      "id": "cell",
+      "commit": "1994646",
+      "parent": "b031130230b43dc42586496b701edde5995c53bc",
+      "file": "terminal",
+      "task": "Append exactly width Unicode characters, skipping offset characters of text, clipping and padding on the right with spaces.",
+      "language": "rust",
+      "snapshot": "fn put(row: &mut String, width: usize, text: &str, offset: usize) { todo!() }",
+      "checks": [
+        "let mut row = String::new();",
+        "put(&mut row, 4, \"hi\", 0);",
+        "assert_eq!(row, \"hi  \");",
+        "",
+        "let mut row = String::new();",
+        "put(&mut row, 2, \"abcdef\", 0);",
+        "assert_eq!(row, \"ab\");",
+        "",
+        "let mut row = String::from(\"ab\");",
+        "put(&mut row, 5, \"abcdef\", 1);",
+        "assert_eq!(row, \"abbcdef\");",
+        "",
+        "let mut row = String::from(\"ab\");",
+        "put(&mut row, 2, \"xyz\", 5);",
+        "assert_eq!(row, \"ab  \");",
+        "let mut s = String::new();",
+        "put(&mut s, 3, \"abΩλ\", 2);",
+        "assert_eq!(s, \"Ωλ \");"
+      ],
+      "skill": "bug-fix",
+      "size": "small"
+    },
+    {
+      "id": "oid",
+      "commit": "ba097ef",
+      "parent": "19946468281d1bcc84ff3d852c57f1b1ed069011",
+      "file": "git/parse",
+      "task": "Accept only 40 or 64 ASCII hex digits, either case.",
+      "language": "rust",
+      "snapshot": "fn oid(s: &str) -> bool { todo!() }",
+      "checks": [
+        "assert!(oid(&\"a\".repeat(40)));",
+        "assert!(oid(&\"A\".repeat(40)));",
+        "assert!(oid(&\"aB\".repeat(20)));",
+        "assert!(oid(&\"f\".repeat(64)));",
+        "assert!(oid(&\"F\".repeat(64)));",
+        "assert!(oid(&\"fF\".repeat(32)));",
+        "",
+        "assert!(!oid(\"\"));",
+        "assert!(!oid(&\"a\".repeat(39)));",
+        "assert!(!oid(&\"a\".repeat(41)));",
+        "assert!(!oid(&\"a\".repeat(63)));",
+        "assert!(!oid(&\"a\".repeat(65)));",
+        "assert!(!oid(&\"g\".repeat(40)));",
+        "assert!(!oid(&format!(\"{}g\", \"a\".repeat(39))));",
+        "assert!(!oid(&format!(\"{}g\", \"a\".repeat(63))));"
+      ],
+      "skill": "bug-fix",
+      "size": "small"
+    },
+    {
+      "id": "ratio",
+      "commit": "26b21e5",
+      "parent": "cc9e102a1e971146caa9457127697d27e708a529",
+      "file": "history",
+      "task": "Divide a present total by a positive divisor. Return None for missing total, invalid divisor or nonfinite result.",
+      "language": "rust",
+      "snapshot": "fn ratio(total: Option<f64>, divisor: f64) -> Option<f64> { todo!() }",
+      "checks": [
+        "assert_eq!(ratio(Some(10.0), 4.0), Some(2.5));",
+        "",
+        "assert_eq!(ratio(Some(10.0), 0.0), None);",
+        "assert_eq!(ratio(Some(10.0), -1.0), None);",
+        "",
+        "assert_eq!(ratio(None, 4.0), None);",
+        "",
+        "assert_eq!(ratio(Some(f64::INFINITY), 1.0), None);"
+      ],
+      "skill": "bug-fix",
+      "size": "small"
+    },
+    {
+      "id": "usd",
+      "commit": "40cf634",
+      "parent": "6769fbe668be8b3cb85265cd61d69bb721abcd84",
+      "file": "market/pages",
+      "task": "Parse a dollar sign followed by a decimal f64 using only ASCII digits and at most one decimal point. Reject all other input.",
+      "language": "rust",
+      "snapshot": "fn dollars(value: &str) -> Option<f64> { todo!() }",
+      "checks": [
+        "assert_eq!(dollars(\"$3\"), Some(3.0));",
+        "assert_eq!(dollars(\"$0.15\"), Some(0.15));",
+        "",
+        "assert_eq!(dollars(\"3\"), None);",
+        "assert_eq!(dollars(\"$\"), None);",
+        "assert_eq!(dollars(\"$1,000\"), None);",
+        "assert_eq!(dollars(\"$-1\"), None);",
+        "assert_eq!(dollars(\"$1e3\"), None);"
+      ],
+      "skill": "bug-fix",
+      "size": "small"
+    },
+    {
+      "id": "leap",
+      "language": "js",
+      "task": "Return whether an integer Gregorian year is a leap year (divisible by four, except centuries unless divisible by 400).",
+      "snapshot": "export function leap(year) { throw Error(\"TODO\") }",
+      "checks": [
+        "equal(leap(1900), false);",
+        "equal(leap(2000), true);",
+        "equal(leap(2024), true);",
+        "equal(leap(2023), false);",
+        "equal(leap(2100), false);"
+      ],
+      "skill": "algorithm",
+      "size": "small"
+    },
+    {
+      "id": "hamming",
+      "language": "js",
+      "task": "Count differing positions of equal-length DNA strings. Return null for unequal lengths.",
+      "snapshot": "export function hamming(a, b) { throw Error(\"TODO\") }",
+      "checks": [
+        "equal(hamming(\"\", \"\"), 0);",
+        "equal(hamming(\"AGCT\", \"ATCA\"), 2);",
+        "equal(hamming(\"GG\", \"G\"), null);",
+        "equal(hamming(\"A\", \"AC\"), null);",
+        "equal(hamming(\"AAC\", \"TTG\"), 3);"
+      ],
+      "skill": "algorithm",
+      "size": "small"
+    },
+    {
+      "id": "isogram",
+      "language": "js",
+      "task": "Return whether ASCII letters occur at most once ignoring case and all nonletters.",
+      "snapshot": "export function isogram(text) { throw Error(\"TODO\") }",
+      "checks": [
+        "equal(isogram(\"\"), true);",
+        "equal(isogram(\"six-year-old\"), true);",
+        "equal(isogram(\"A cat\"), false);",
+        "equal(isogram(\"  --  \"), true);",
+        "equal(isogram(\"Letter\"), false);"
+      ],
+      "skill": "algorithm",
+      "size": "small"
+    },
+    {
+      "id": "raindrops",
+      "language": "js",
+      "task": "For a positive integer concatenate Pling for factor 3, Plang for 5 and Plong for 7 in that order. With none return the decimal string.",
+      "snapshot": "export function raindrops(n) { throw Error(\"TODO\") }",
+      "checks": [
+        "equal(raindrops(1), \"1\");",
+        "equal(raindrops(105), \"PlingPlangPlong\");",
+        "equal(raindrops(28), \"Plong\");",
+        "equal(raindrops(45), \"PlingPlang\");",
+        "equal(raindrops(25), \"Plang\");",
+        "equal(raindrops(9), \"Pling\");"
+      ],
+      "skill": "algorithm",
+      "size": "small"
+    },
+    {
+      "id": "rotate",
+      "language": "js",
+      "task": "Rotate ASCII letters forward by the signed integer shift, wrapping within each case. Keep other characters unchanged.",
+      "snapshot": "export function rotate(text, shift) { throw Error(\"TODO\") }",
+      "checks": [
+        "equal(rotate(\"Az-X!\", 3), \"Dc-A!\");",
+        "equal(rotate(\"abc\", -27), \"zab\");",
+        "equal(rotate(\"Zé9\", 52), \"Zé9\");",
+        "equal(rotate(\"Hello\", 13), \"Uryyb\");",
+        "equal(rotate(\"\", 3), \"\");"
+      ],
+      "skill": "algorithm",
+      "size": "small"
+    },
+    {
+      "id": "compact",
+      "language": "python",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Collapse consecutive equal list items, preserving order.",
+      "snapshot": "def compact(xs):\n    raise NotImplementedError\n",
+      "checks": [
+        "assert compact([]) == []",
+        "assert compact([1, 1, 2, 1]) == [1, 2, 1]",
+        "assert compact([0, 0]) == [0]",
+        "assert compact(['', 'a', 'a']) == ['', 'a']"
+      ]
+    },
+    {
+      "id": "balanced",
+      "language": "python",
+      "skill": "parsing",
+      "size": "small",
+      "task": "Check nested () and [] ignoring other characters.",
+      "snapshot": "def balanced(s):\n    raise NotImplementedError\n",
+      "checks": [
+        "assert balanced('') == True",
+        "assert balanced('a[b()]') == True",
+        "assert balanced('([)]') == False",
+        "assert balanced(']') == False",
+        "assert balanced('(') == False"
+      ]
+    },
+    {
+      "id": "transpose",
+      "language": "python",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Transpose rectangular list of lists to lists. Empty gives [].",
+      "snapshot": "def transpose(rows):\n    raise NotImplementedError\n",
+      "checks": [
+        "assert transpose([]) == []",
+        "assert transpose([[1], [2]]) == [[1, 2]]",
+        "assert transpose([[1, 2]]) == [[1], [2]]",
+        "assert transpose([[1, 2], [3, 4]]) == [[1, 3], [2, 4]]"
+      ]
+    },
+    {
+      "id": "missing",
+      "language": "python",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Find the smallest missing positive integer from a list.",
+      "snapshot": "def missing(xs):\n    raise NotImplementedError\n",
+      "checks": [
+        "assert missing([]) == 1",
+        "assert missing([0, -1, 2]) == 1",
+        "assert missing([1, 2, 2]) == 3",
+        "assert missing([3, 1]) == 2"
+      ]
+    },
+    {
+      "id": "histogram",
+      "language": "python",
+      "skill": "parsing",
+      "size": "small",
+      "task": "Count whitespace-separated words case insensitively using lower(), retaining punctuation.",
+      "snapshot": "def histogram(s):\n    raise NotImplementedError\n",
+      "checks": [
+        "assert histogram('') == {}",
+        "assert histogram('A a') == {'a': 2}",
+        "assert histogram(' a\\tb ') == {'a': 1, 'b': 1}",
+        "assert histogram('A! a') == {'a!': 1, 'a': 1}"
+      ]
+    },
+    {
+      "id": "merge",
+      "language": "python",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Merge overlapping closed integer intervals (pairs as lists), sorted by start.",
+      "snapshot": "def merge(rows):\n    raise NotImplementedError\n",
+      "checks": [
+        "assert merge([]) == []",
+        "assert merge([[2, 4], [1, 2]]) == [[1, 4]]",
+        "assert merge([[0, 5], [1, 2]]) == [[0, 5]]",
+        "assert merge([[2, 3], [0, 1]]) == [[0, 1], [2, 3]]"
+      ]
+    },
+    {
+      "id": "unpair",
+      "language": "python",
+      "skill": "parsing",
+      "size": "small",
+      "task": "Split string on first = and strip both sides, returning a tuple or None if absent.",
+      "snapshot": "def unpair(s):\n    raise NotImplementedError\n",
+      "checks": [
+        "assert unpair('') == None",
+        "assert unpair('a=b=c') == ('a', 'b=c')",
+        "assert unpair(' x = ') == ('x', '')",
+        "assert unpair('=1') == ('', '1')"
+      ]
+    },
+    {
+      "id": "flatten",
+      "language": "python",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Recursively flatten nested lists into a list, treating all other objects as leaves.",
+      "snapshot": "def flatten(xs):\n    raise NotImplementedError\n",
+      "checks": [
+        "assert flatten([]) == []",
+        "assert flatten([[1, [2]], 3]) == [1, 2, 3]",
+        "assert flatten(['ab', []]) == ['ab']",
+        "assert flatten([None, [0]]) == [None, 0]"
+      ]
+    },
+    {
+      "id": "fibonacci",
+      "language": "go",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Return Fibonacci number n, F(0)=0, F(1)=1, n in 0..40.",
+      "snapshot": "package main\n\nfunc fibonacci(n int) int {\n    panic(\"TODO\")\n}\n",
+      "checks": [
+        "if fibonacci(0) != 0 { panic(\"wrong\") }",
+        "if fibonacci(1) != 1 { panic(\"wrong\") }",
+        "if fibonacci(6) != 8 { panic(\"wrong\") }",
+        "if fibonacci(15) != 610 { panic(\"wrong\") }"
+      ]
+    },
+    {
+      "id": "ones",
+      "language": "go",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Count set bits in nonnegative n.",
+      "snapshot": "package main\n\nfunc ones(n int) int {\n    panic(\"TODO\")\n}\n",
+      "checks": [
+        "if ones(0) != 0 { panic(\"wrong\") }",
+        "if ones(1) != 1 { panic(\"wrong\") }",
+        "if ones(255) != 8 { panic(\"wrong\") }",
+        "if ones(1025) != 2 { panic(\"wrong\") }"
+      ]
+    },
+    {
+      "id": "reverse",
+      "language": "go",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Reverse decimal digits, preserving sign, abs(n) <= 1000000.",
+      "snapshot": "package main\n\nfunc reverse(n int) int {\n    panic(\"TODO\")\n}\n",
+      "checks": [
+        "if reverse(0) != 0 { panic(\"wrong\") }",
+        "if reverse(10) != 1 { panic(\"wrong\") }",
+        "if reverse(-321) != -123 { panic(\"wrong\") }",
+        "if reverse(1002) != 2001 { panic(\"wrong\") }"
+      ]
+    },
+    {
+      "id": "prime",
+      "language": "go",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Return 1 for prime n, 0 otherwise, |n| <= 100000.",
+      "snapshot": "package main\n\nfunc prime(n int) int {\n    panic(\"TODO\")\n}\n",
+      "checks": [
+        "if prime(-3) != 0 { panic(\"wrong\") }",
+        "if prime(1) != 0 { panic(\"wrong\") }",
+        "if prime(2) != 1 { panic(\"wrong\") }",
+        "if prime(49) != 0 { panic(\"wrong\") }",
+        "if prime(97) != 1 { panic(\"wrong\") }"
+      ]
+    },
+    {
+      "id": "triangular",
+      "language": "go",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Return sum of integers 1 through n, 0 for n <= 0, n <= 10000.",
+      "snapshot": "package main\n\nfunc triangular(n int) int {\n    panic(\"TODO\")\n}\n",
+      "checks": [
+        "if triangular(-2) != 0 { panic(\"wrong\") }",
+        "if triangular(0) != 0 { panic(\"wrong\") }",
+        "if triangular(1) != 1 { panic(\"wrong\") }",
+        "if triangular(10) != 55 { panic(\"wrong\") }"
+      ]
+    },
+    {
+      "id": "root",
+      "language": "go",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Return floor square root of n in 0..1000000.",
+      "snapshot": "package main\n\nfunc root(n int) int {\n    panic(\"TODO\")\n}\n",
+      "checks": [
+        "if root(0) != 0 { panic(\"wrong\") }",
+        "if root(2) != 1 { panic(\"wrong\") }",
+        "if root(49) != 7 { panic(\"wrong\") }",
+        "if root(99) != 9 { panic(\"wrong\") }"
+      ]
+    },
+    {
+      "id": "zeros",
+      "language": "go",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Count trailing decimal zeroes in n factorial for n in 0..10000.",
+      "snapshot": "package main\n\nfunc zeros(n int) int {\n    panic(\"TODO\")\n}\n",
+      "checks": [
+        "if zeros(0) != 0 { panic(\"wrong\") }",
+        "if zeros(4) != 0 { panic(\"wrong\") }",
+        "if zeros(10) != 2 { panic(\"wrong\") }",
+        "if zeros(25) != 6 { panic(\"wrong\") }"
+      ]
+    },
+    {
+      "id": "clock",
+      "language": "go",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Normalize signed minute offset from midnight to 0..1439.",
+      "snapshot": "package main\n\nfunc clock(n int) int {\n    panic(\"TODO\")\n}\n",
+      "checks": [
+        "if clock(-1) != 1439 { panic(\"wrong\") }",
+        "if clock(0) != 0 { panic(\"wrong\") }",
+        "if clock(1440) != 0 { panic(\"wrong\") }",
+        "if clock(3001) != 121 { panic(\"wrong\") }"
+      ]
+    },
+    {
+      "id": "digits",
+      "language": "c",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Count decimal digits excluding sign, including one digit for zero.",
+      "snapshot": "int digits(int n) {\n    return -999;\n}\n",
+      "checks": [
+        "if (digits(0) != 1) return 1;",
+        "if (digits(-10) != 2) return 1;",
+        "if (digits(9) != 1) return 1;",
+        "if (digits(1000) != 4) return 1;"
+      ]
+    },
+    {
+      "id": "power",
+      "language": "c",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Return 1 for positive powers of two including 1, else 0.",
+      "snapshot": "int power(int n) {\n    return -999;\n}\n",
+      "checks": [
+        "if (power(-2) != 0) return 1;",
+        "if (power(0) != 0) return 1;",
+        "if (power(1) != 1) return 1;",
+        "if (power(16) != 1) return 1;",
+        "if (power(18) != 0) return 1;"
+      ]
+    },
+    {
+      "id": "parity",
+      "language": "c",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Return 1 for odd integers, 0 for even.",
+      "snapshot": "int parity(int n) {\n    return -999;\n}\n",
+      "checks": [
+        "if (parity(0) != 0) return 1;",
+        "if (parity(-3) != 1) return 1;",
+        "if (parity(4) != 0) return 1;",
+        "if (parity(7) != 1) return 1;"
+      ]
+    },
+    {
+      "id": "factor",
+      "language": "c",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Return smallest divisor greater than 1 of n in 2..100000.",
+      "snapshot": "int factor(int n) {\n    return -999;\n}\n",
+      "checks": [
+        "if (factor(2) != 2) return 1;",
+        "if (factor(9) != 3) return 1;",
+        "if (factor(35) != 5) return 1;",
+        "if (factor(97) != 97) return 1;"
+      ]
+    },
+    {
+      "id": "sumdigits",
+      "language": "c",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Sum decimal digits ignoring sign.",
+      "snapshot": "int sumdigits(int n) {\n    return -999;\n}\n",
+      "checks": [
+        "if (sumdigits(0) != 0) return 1;",
+        "if (sumdigits(-19) != 10) return 1;",
+        "if (sumdigits(100) != 1) return 1;",
+        "if (sumdigits(987) != 24) return 1;"
+      ]
+    },
+    {
+      "id": "ceildiv",
+      "language": "c",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Round n/10 towards positive infinity, including negative inputs.",
+      "snapshot": "int ceildiv(int n) {\n    return -999;\n}\n",
+      "checks": [
+        "if (ceildiv(-19) != -1) return 1;",
+        "if (ceildiv(0) != 0) return 1;",
+        "if (ceildiv(20) != 2) return 1;",
+        "if (ceildiv(21) != 3) return 1;"
+      ]
+    },
+    {
+      "id": "swapbyte",
+      "language": "c",
+      "skill": "systems",
+      "size": "small",
+      "task": "Swap high and low nibbles of an unsigned byte n in 0..255.",
+      "snapshot": "int swapbyte(int n) {\n    return -999;\n}\n",
+      "checks": [
+        "if (swapbyte(0) != 0) return 1;",
+        "if (swapbyte(1) != 16) return 1;",
+        "if (swapbyte(171) != 186) return 1;",
+        "if (swapbyte(240) != 15) return 1;"
+      ]
+    },
+    {
+      "id": "leaf",
+      "language": "shell",
+      "skill": "parsing",
+      "size": "small",
+      "task": "Bash function with one string argument. Print one line. Return text after the last slash, empty for trailing slash.",
+      "snapshot": "leaf() {\n    return 1\n}\n",
+      "checks": [
+        "actual=$(leaf 'a/b/c' && printf .) && [[ $actual == 'c'$'\\n.' ]] || exit 1",
+        "actual=$(leaf 'x' && printf .) && [[ $actual == 'x'$'\\n.' ]] || exit 1",
+        "actual=$(leaf 'a/' && printf .) && [[ $actual == ''$'\\n.' ]] || exit 1",
+        "actual=$(leaf 'a/b c' && printf .) && [[ $actual == 'b c'$'\\n.' ]] || exit 1"
+      ]
+    },
+    {
+      "id": "suffix",
+      "language": "shell",
+      "skill": "parsing",
+      "size": "small",
+      "task": "Bash function with one string argument. Print one line. Return text after last dot or empty when absent.",
+      "snapshot": "suffix() {\n    return 1\n}\n",
+      "checks": [
+        "actual=$(suffix 'x' && printf .) && [[ $actual == ''$'\\n.' ]] || exit 1",
+        "actual=$(suffix '.env' && printf .) && [[ $actual == 'env'$'\\n.' ]] || exit 1",
+        "actual=$(suffix 'a.b.c' && printf .) && [[ $actual == 'c'$'\\n.' ]] || exit 1",
+        "actual=$(suffix 'a.' && printf .) && [[ $actual == ''$'\\n.' ]] || exit 1"
+      ]
+    },
+    {
+      "id": "lowercase",
+      "language": "shell",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Bash function with one string argument. Print one line. Lowercase ASCII letters.",
+      "snapshot": "lowercase() {\n    return 1\n}\n",
+      "checks": [
+        "actual=$(lowercase 'ABC' && printf .) && [[ $actual == 'abc'$'\\n.' ]] || exit 1",
+        "actual=$(lowercase 'A b' && printf .) && [[ $actual == 'a b'$'\\n.' ]] || exit 1",
+        "actual=$(lowercase '' && printf .) && [[ $actual == ''$'\\n.' ]] || exit 1",
+        "actual=$(lowercase '-X1' && printf .) && [[ $actual == '-x1'$'\\n.' ]] || exit 1"
+      ]
+    },
+    {
+      "id": "mask",
+      "language": "shell",
+      "skill": "algorithm",
+      "size": "small",
+      "task": "Bash function with one string argument. Print one line. Replace each ASCII digit with #.",
+      "snapshot": "mask() {\n    return 1\n}\n",
+      "checks": [
+        "actual=$(mask 'a12' && printf .) && [[ $actual == 'a##'$'\\n.' ]] || exit 1",
+        "actual=$(mask '0' && printf .) && [[ $actual == '#'$'\\n.' ]] || exit 1",
+        "actual=$(mask '' && printf .) && [[ $actual == ''$'\\n.' ]] || exit 1",
+        "actual=$(mask 'a b' && printf .) && [[ $actual == 'a b'$'\\n.' ]] || exit 1"
+      ]
+    },
+    {
+      "id": "prefix",
+      "language": "shell",
+      "skill": "parsing",
+      "size": "small",
+      "task": "Bash function with one string argument. Print one line. Return text before first colon, or input if absent.",
+      "snapshot": "prefix() {\n    return 1\n}\n",
+      "checks": [
+        "actual=$(prefix 'a:b:c' && printf .) && [[ $actual == 'a'$'\\n.' ]] || exit 1",
+        "actual=$(prefix ':x' && printf .) && [[ $actual == ''$'\\n.' ]] || exit 1",
+        "actual=$(prefix 'x' && printf .) && [[ $actual == 'x'$'\\n.' ]] || exit 1",
+        "actual=$(prefix 'a b:c' && printf .) && [[ $actual == 'a b'$'\\n.' ]] || exit 1"
+      ]
+    },
+    {
+      "id": "canonical",
+      "language": "shell",
+      "skill": "parsing",
+      "size": "small",
+      "task": "Bash function with one string argument. Print one line. Remove all trailing slashes, preserving a single slash for nonempty slash-only inputs.",
+      "snapshot": "canonical() {\n    return 1\n}\n",
+      "checks": [
+        "actual=$(canonical '///' && printf .) && [[ $actual == '/'$'\\n.' ]] || exit 1",
+        "actual=$(canonical 'a//' && printf .) && [[ $actual == 'a'$'\\n.' ]] || exit 1",
+        "actual=$(canonical '' && printf .) && [[ $actual == ''$'\\n.' ]] || exit 1",
+        "actual=$(canonical 'a/b' && printf .) && [[ $actual == 'a/b'$'\\n.' ]] || exit 1"
+      ]
+    },
+    {
+      "id": "decimal",
+      "language": "shell",
+      "skill": "parsing",
+      "size": "small",
+      "task": "Bash function with one string argument. Print one line. Print yes for nonempty strings of ASCII decimal digits, no otherwise.",
+      "snapshot": "decimal() {\n    return 1\n}\n",
+      "checks": [
+        "actual=$(decimal '' && printf .) && [[ $actual == 'no'$'\\n.' ]] || exit 1",
+        "actual=$(decimal '001' && printf .) && [[ $actual == 'yes'$'\\n.' ]] || exit 1",
+        "actual=$(decimal '-1' && printf .) && [[ $actual == 'no'$'\\n.' ]] || exit 1",
+        "actual=$(decimal '1a' && printf .) && [[ $actual == 'no'$'\\n.' ]] || exit 1"
+      ]
+    }
+  ]
+}

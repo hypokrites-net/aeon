@@ -1,0 +1,60 @@
+{
+  "data": {
+    "context": {
+      "id": "r1-0009",
+      "source": "/aeon/run/r1",
+      "specversion": "0.5.0",
+      "timestamp": "2026-12-21T10:00:09.000Z",
+      "type": "dev.cdevents.change.created.0.4.0"
+    },
+    "customData": {
+      "gen_ai.request.model": "gpt-6.3-astra",
+      "gen_ai.usage.cache_read.input_tokens": 120000,
+      "gen_ai.usage.input_tokens": 251004,
+      "gen_ai.usage.output_tokens": 52873,
+      "gen_ai.usage.reasoning.output_tokens": 9000,
+      "liminal.change": {
+        "added": 15,
+        "base": "3e9b51c",
+        "branch": "codex/T1347q",
+        "commit": "abc1234",
+        "commits": 2,
+        "files": [
+          "src/run.rs",
+          "tests/run.rs",
+          "logo.png"
+        ],
+        "removed": 2,
+        "repo": "liminal/incoming/aeon"
+      },
+      "liminal.cost.kind": "exact",
+      "liminal.cost.usd": 0.42
+    },
+    "customDataContentType": "application/json",
+    "subject": {
+      "content": {
+        "description": "T1347q: finished, unreviewed",
+        "repository": {
+          "id": "liminal/incoming/aeon",
+          "source": "/aeon/run/r1"
+        }
+      },
+      "id": "codex/T1347q",
+      "source": "/aeon/run/r1",
+      "type": "change"
+    }
+  },
+  "datacontenttype": "application/json",
+  "id": "r1-0009",
+  "lmagent": "Codex",
+  "lmeffort": "medium",
+  "lmmodel": "gpt-6.3-astra",
+  "lmproject": "AI M&C.Aeon",
+  "lmrun": "r1",
+  "lmtask": "T1347q",
+  "source": "/aeon/run/r1",
+  "specversion": "1.0",
+  "subject": "codex/T1347q",
+  "time": "2026-12-21T10:00:09.000Z",
+  "type": "dev.cdevents.change.created.0.4.0"
+}

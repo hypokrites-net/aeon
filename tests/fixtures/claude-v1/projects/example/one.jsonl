@@ -1,0 +1,5 @@
+{"type":"user","sessionId":"one","message":{"role":"user","content":[]}}
+{"type":"assistant","sessionId":"one","timestamp":"2026-01-01T00:00:01Z","run_id":"run-a","uuid":"block-a","message":{"id":"msg_a","role":"assistant","model":"model-a","content":[],"usage":{"input_tokens":3,"cache_creation_input_tokens":7,"cache_read_input_tokens":50,"output_tokens":1}}}
+{"type":"assistant","sessionId":"one","timestamp":"2026-01-01T00:00:01Z","uuid":"block-b","message":{"id":"msg_a","role":"assistant","model":"model-a","content":[],"usage":{"input_tokens":3,"cache_creation_input_tokens":7,"cache_read_input_tokens":50,"output_tokens":5}}}
+{"type":"assistant","sessionId":"one","timestamp":"2026-01-01T00:00:02Z","message":{"id":"msg_b","role":"assistant","model":"model-a","content":[],"usage":{"input_tokens":4,"cache_creation_input_tokens":0,"cache_read_input_tokens":60,"output_tokens":8}}}
+{"type":"assistant","sessionId":"one","message":

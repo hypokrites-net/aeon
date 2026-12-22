@@ -1,0 +1,104 @@
+{
+  "protocols": [
+    {
+      "artifacts": [
+        "result",
+        "remarks",
+        "change",
+        "logs",
+        "verdict"
+      ],
+      "extensions": [
+        {
+          "fields": [
+            "liminal.project",
+            "liminal.role",
+            "liminal.effort",
+            "liminal.repo",
+            "liminal.files",
+            "liminal.needs",
+            "liminal.after",
+            "liminal.brief",
+            "liminal.size",
+            "liminal.agent",
+            "liminal.model",
+            "liminal.run",
+            "liminal.command"
+          ],
+          "uri": "urn:liminal:a2a:ext:orchestration:0.2",
+          "version": "0.2"
+        }
+      ],
+      "standard": "A2A",
+      "states": [
+        "TASK_STATE_SUBMITTED",
+        "TASK_STATE_WORKING",
+        "TASK_STATE_INPUT_REQUIRED",
+        "TASK_STATE_AUTH_REQUIRED",
+        "TASK_STATE_COMPLETED",
+        "TASK_STATE_FAILED",
+        "TASK_STATE_CANCELED",
+        "TASK_STATE_REJECTED"
+      ],
+      "types": [
+        "a2a.v1.TaskStatusUpdateEvent",
+        "a2a.v1.TaskArtifactUpdateEvent"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "standard": "CDEvents",
+      "types": [
+        "dev.cdevents.change.created.0.4.0",
+        "dev.cdevents.change.updated.0.3.0",
+        "dev.cdevents.change.reviewed.0.3.0",
+        "dev.cdevents.change.merged.0.3.0",
+        "dev.cdevents.change.abandoned.0.3.0",
+        "dev.cdevents.testcaserun.started.0.3.0",
+        "dev.cdevents.testcaserun.finished.0.3.0"
+      ],
+      "version": "0.5.0"
+    },
+    {
+      "extensions": [
+        "lmtask",
+        "lmproject",
+        "lmagent",
+        "lmmodel",
+        "lmeffort",
+        "lmrun",
+        "lmpid"
+      ],
+      "mode": "structured",
+      "standard": "CloudEvents",
+      "version": "1.0.2"
+    },
+    {
+      "cost_kinds": [
+        "exact",
+        "plan-share",
+        "api-estimate"
+      ],
+      "fields": [
+        "gen_ai.request.model",
+        "gen_ai.usage.input_tokens",
+        "gen_ai.usage.output_tokens",
+        "gen_ai.usage.cache_read.input_tokens",
+        "gen_ai.usage.reasoning.output_tokens",
+        "liminal.context.used",
+        "liminal.cost.usd",
+        "liminal.cost.kind",
+        "liminal.remarks",
+        "liminal.reason",
+        "liminal.exit"
+      ],
+      "standard": "OpenTelemetry GenAI semantic conventions",
+      "version": "development"
+    },
+    {
+      "artifact": "result",
+      "standard": "SMF/1",
+      "version": "1"
+    }
+  ]
+}

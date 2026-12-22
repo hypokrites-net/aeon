@@ -1,0 +1,2 @@
+{"event":"start","run_id":"sample","agent":"Grok","task":"T735","ts":"2026-12-17T11:00:00Z"}
+{"event":"progress","run_id":"sample","pid":8,"process_start":50,"context_used":23,"context_window":100,"ts":"2026-12-17T11:59:55Z"}

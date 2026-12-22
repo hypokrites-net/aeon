@@ -1,0 +1,12 @@
+42	exec	sh
+42	open	src/main.rs
+99	write	other
+42	write	main.rs
+42	tcp	192.0.2.1:443
+42	udp	[2001:db8::2]:53
+
+42	write	stale
+99	exit	other
+42	exit	sh
+
+42	exit	sh

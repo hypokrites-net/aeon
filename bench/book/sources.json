@@ -1,0 +1,745 @@
+{
+  "hosts": [
+    "github.com",
+    "raw.githubusercontent.com",
+    "huggingface.co",
+    "samate.nist.gov",
+    "zenodo.org"
+  ],
+  "sources": [
+    {
+      "id": "swe-verified",
+      "url": "https://huggingface.co/datasets/SWE-bench/SWE-bench_Verified",
+      "version": null,
+      "spdx": "MIT",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "coder",
+        "tester",
+        "reviewer",
+        "research"
+      ],
+      "types": [
+        "feature",
+        "tests",
+        "audit"
+      ],
+      "answer_check": {
+        "coder": "tests",
+        "tester": "tests",
+        "reviewer": "gold-lines",
+        "research": "gold-set"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "created_at",
+      "contaminated_before": "2026-06-30",
+      "bundled": true,
+      "conditional": false
+    },
+    {
+      "id": "swe-multilingual",
+      "url": "https://huggingface.co/datasets/SWE-bench/SWE-bench_Multilingual",
+      "version": null,
+      "spdx": "MIT",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "coder",
+        "tester",
+        "reviewer",
+        "research"
+      ],
+      "types": [
+        "feature",
+        "tests",
+        "audit"
+      ],
+      "answer_check": {
+        "coder": "tests",
+        "tester": "tests",
+        "reviewer": "gold-lines",
+        "research": "gold-set"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "created_at",
+      "contaminated_before": "2026-06-30",
+      "bundled": true,
+      "conditional": false
+    },
+    {
+      "id": "swe-live",
+      "url": "https://huggingface.co/datasets/SWE-bench-Live/SWE-bench-Live",
+      "version": null,
+      "spdx": "MIT",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "coder",
+        "tester",
+        "reviewer",
+        "research"
+      ],
+      "types": [
+        "feature",
+        "tests",
+        "audit"
+      ],
+      "answer_check": {
+        "coder": "tests",
+        "tester": "tests",
+        "reviewer": "gold-lines",
+        "research": "gold-set"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "created_at",
+      "contaminated_before": "2026-06-30",
+      "bundled": true,
+      "conditional": false
+    },
+    {
+      "id": "multi-swe",
+      "url": "https://huggingface.co/datasets/ByteDance-Seed/Multi-SWE-bench",
+      "version": null,
+      "spdx": "CC0-1.0",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "coder",
+        "tester",
+        "reviewer",
+        "research"
+      ],
+      "types": [
+        "feature",
+        "tests",
+        "audit"
+      ],
+      "answer_check": {
+        "coder": "tests",
+        "tester": "tests",
+        "reviewer": "gold-lines",
+        "research": "gold-set"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": true,
+      "conditional": false,
+      "ip_approved": false
+    },
+    {
+      "id": "defects4j",
+      "url": "https://github.com/rjust/defects4j",
+      "version": "v3.0.1",
+      "spdx": "MIT",
+      "licence": "license.txt",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "coder",
+        "tester",
+        "reviewer"
+      ],
+      "types": [
+        "feature",
+        "harden",
+        "tests",
+        "audit"
+      ],
+      "answer_check": {
+        "coder": "tests",
+        "tester": "tests",
+        "reviewer": "gold-lines"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": true,
+      "conditional": false
+    },
+    {
+      "id": "quixbugs",
+      "url": "https://github.com/jkoppel/QuixBugs",
+      "version": null,
+      "spdx": "MIT",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "coder",
+        "tester",
+        "reviewer"
+      ],
+      "types": [
+        "conform",
+        "harden",
+        "tests",
+        "audit"
+      ],
+      "answer_check": {
+        "coder": "tests",
+        "tester": "tests",
+        "reviewer": "gold-lines"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": false,
+      "conditional": false
+    },
+    {
+      "id": "bigcodebench",
+      "url": "https://github.com/bigcode-project/bigcodebench",
+      "version": "v0.1.4",
+      "spdx": "Apache-2.0",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "coder"
+      ],
+      "types": [
+        "conform"
+      ],
+      "answer_check": {
+        "coder": "tests"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": false,
+      "conditional": false
+    },
+    {
+      "id": "humaneval",
+      "url": "https://github.com/openai/human-eval",
+      "version": null,
+      "spdx": "MIT",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "coder"
+      ],
+      "types": [
+        "conform"
+      ],
+      "answer_check": {
+        "coder": "tests"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": false,
+      "conditional": false
+    },
+    {
+      "id": "mbpp",
+      "url": "https://huggingface.co/datasets/google-research-datasets/mbpp",
+      "version": null,
+      "spdx": "CC-BY-4.0",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "coder"
+      ],
+      "types": [
+        "conform"
+      ],
+      "answer_check": {
+        "coder": "tests"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": false,
+      "conditional": false
+    },
+    {
+      "id": "humaneval-plus",
+      "url": "https://github.com/evalplus/evalplus",
+      "version": null,
+      "spdx": "Apache-2.0",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "coder"
+      ],
+      "types": [
+        "conform"
+      ],
+      "answer_check": {
+        "coder": "tests"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": false,
+      "conditional": false
+    },
+    {
+      "id": "mbpp-plus",
+      "url": "https://github.com/evalplus/evalplus",
+      "version": null,
+      "spdx": "Apache-2.0",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "coder"
+      ],
+      "types": [
+        "conform"
+      ],
+      "answer_check": {
+        "coder": "tests"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": false,
+      "conditional": false
+    },
+    {
+      "id": "classeval",
+      "url": "https://github.com/FudanSELab/ClassEval",
+      "version": null,
+      "spdx": "MIT",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "coder"
+      ],
+      "types": [
+        "conform"
+      ],
+      "answer_check": {
+        "coder": "tests"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": false,
+      "conditional": false
+    },
+    {
+      "id": "exercism",
+      "url": "https://github.com/exercism/python",
+      "version": null,
+      "spdx": "MIT",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "coder"
+      ],
+      "types": [
+        "conform"
+      ],
+      "answer_check": {
+        "coder": "tests"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": true,
+      "conditional": false
+    },
+    {
+      "id": "aider-polyglot",
+      "url": "https://github.com/exercism/problem-specifications",
+      "version": null,
+      "spdx": "MIT",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "coder"
+      ],
+      "types": [
+        "conform"
+      ],
+      "answer_check": {
+        "coder": "tests"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": true,
+      "conditional": false
+    },
+    {
+      "id": "swt-bench",
+      "url": "https://github.com/logic-star-ai/SWT-Bench",
+      "version": null,
+      "spdx": "MIT",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "tester"
+      ],
+      "types": [
+        "tests"
+      ],
+      "answer_check": {
+        "tester": "tests"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": true,
+      "conditional": false
+    },
+    {
+      "id": "juliet-c",
+      "url": "https://samate.nist.gov/SARD/test-suites/112",
+      "version": "1.3",
+      "spdx": "CC0-1.0",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "reviewer",
+        "tester"
+      ],
+      "types": [
+        "audit",
+        "tests"
+      ],
+      "answer_check": {
+        "reviewer": "gold-lines",
+        "tester": "tests"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": false,
+      "conditional": false
+    },
+    {
+      "id": "juliet-java",
+      "url": "https://samate.nist.gov/SARD/test-suites/111",
+      "version": "1.3",
+      "spdx": "CC0-1.0",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "reviewer",
+        "tester"
+      ],
+      "types": [
+        "audit",
+        "tests"
+      ],
+      "answer_check": {
+        "reviewer": "gold-lines",
+        "tester": "tests"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": false,
+      "conditional": false
+    },
+    {
+      "id": "repoqa",
+      "url": "https://github.com/evalplus/repoqa",
+      "version": null,
+      "spdx": "Apache-2.0",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "research"
+      ],
+      "types": [
+        "audit"
+      ],
+      "answer_check": {
+        "research": "similarity"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": true,
+      "conditional": false
+    },
+    {
+      "id": "cruxeval",
+      "url": "https://github.com/facebookresearch/cruxeval",
+      "version": null,
+      "spdx": "MIT",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "research"
+      ],
+      "types": [
+        "audit"
+      ],
+      "answer_check": {
+        "research": "exact"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": false,
+      "conditional": false
+    },
+    {
+      "id": "devbench",
+      "url": "https://github.com/open-compass/DevBench",
+      "version": null,
+      "spdx": "CC-BY-4.0",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "coder"
+      ],
+      "types": [
+        "feature"
+      ],
+      "answer_check": {
+        "coder": "tests"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": false,
+      "conditional": false
+    },
+    {
+      "id": "mutants",
+      "url": "local:solutions",
+      "version": "1",
+      "spdx": "0BSD",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "tester",
+        "reviewer"
+      ],
+      "types": [
+        "tests",
+        "audit"
+      ],
+      "answer_check": {
+        "tester": "tests",
+        "reviewer": "gold-lines"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": true,
+      "conditional": false
+    },
+    {
+      "id": "pages",
+      "url": "local:pages",
+      "version": "1",
+      "spdx": "0BSD",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "ui-docs"
+      ],
+      "types": [
+        "docs-ui"
+      ],
+      "answer_check": {
+        "ui-docs": "computed"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": true,
+      "conditional": false
+    },
+    {
+      "id": "cvefixes",
+      "url": "https://github.com/secureIT-project/CVEfixes",
+      "version": "v1.0.8",
+      "spdx": "CC-BY-4.0",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "reviewer",
+        "coder"
+      ],
+      "types": [
+        "audit",
+        "harden"
+      ],
+      "answer_check": {
+        "reviewer": "gold-lines",
+        "coder": "tests"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": true,
+      "conditional": true
+    },
+    {
+      "id": "primevul",
+      "url": "https://github.com/DLVulDet/PrimeVul",
+      "version": null,
+      "spdx": "MIT",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "reviewer"
+      ],
+      "types": [
+        "audit"
+      ],
+      "answer_check": {
+        "reviewer": "gold-lines"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": true,
+      "conditional": true
+    },
+    {
+      "id": "big-vul",
+      "url": "https://github.com/ZeoVan/MSR_20_Code_vulnerability_CSV_Dataset",
+      "version": null,
+      "spdx": "MIT",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "reviewer"
+      ],
+      "types": [
+        "audit"
+      ],
+      "answer_check": {
+        "reviewer": "gold-lines"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": true,
+      "conditional": true
+    },
+    {
+      "id": "codereviewer",
+      "url": "https://zenodo.org/records/6900648",
+      "version": "6900648",
+      "spdx": "CC-BY-4.0",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "reviewer"
+      ],
+      "types": [
+        "audit"
+      ],
+      "answer_check": {
+        "reviewer": "exact"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": true,
+      "conditional": true
+    },
+    {
+      "id": "codesearchnet",
+      "url": "https://github.com/github/CodeSearchNet",
+      "version": null,
+      "spdx": "MIT",
+      "licence": "LICENSE",
+      "licence_sha256": null,
+      "files": {
+        "items.jsonl": null
+      },
+      "roles": [
+        "ui-docs"
+      ],
+      "types": [
+        "docs-ui"
+      ],
+      "answer_check": {
+        "ui-docs": "computed"
+      },
+      "scope": "task-scope-grading v1 section 2",
+      "date_field": "item_date",
+      "contaminated_before": "2026-06-30",
+      "bundled": true,
+      "conditional": true
+    }
+  ]
+}

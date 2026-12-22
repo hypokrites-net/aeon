@@ -1,0 +1,322 @@
+{
+  "suite": "calibration",
+  "version": 3,
+  "note": "A1-BENCH calibration suite for aeon tune (T624, T662; v3: 20 tasks written for this suite, not textbook classics): small graded Python tasks with known answers (answer, never shown) and hidden tests (checks, never shown); each task's example is the one visible test, inlined by the T2/T3 templates.",
+  "tasks": [
+    {
+      "id": "retry_delays",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix retry_delays: the n delays are base, base*factor, base*factor**2, ... each capped at cap (it ignores cap and returns one delay too many).",
+      "snapshot": "def retry_delays(base, factor, n, cap):\n    return [base * factor ** i for i in range(n + 1)]\n",
+      "answer": "def retry_delays(base, factor, n, cap):\n    return [min(base * factor ** i, cap) for i in range(n)]\n",
+      "checks": [
+        "assert retry_delays(1, 2, 4, 100) == [1, 2, 4, 8]",
+        "assert retry_delays(3, 3, 4, 20) == [3, 9, 20, 20]",
+        "assert retry_delays(5, 2, 0, 9) == []"
+      ],
+      "example": "assert retry_delays(2, 10, 3, 50) == [2, 20, 50]"
+    },
+    {
+      "id": "tally_votes",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix tally_votes: names are counted after trimming spaces and ignoring case (stored lower-case); blank ballots are skipped.",
+      "snapshot": "def tally_votes(ballots):\n    out = {}\n    for b in ballots:\n        out[b] = out.get(b, 0) + 1\n    return out\n",
+      "answer": "def tally_votes(ballots):\n    out = {}\n    for b in ballots:\n        name = b.strip().lower()\n        if name:\n            out[name] = out.get(name, 0) + 1\n    return out\n",
+      "checks": [
+        "assert tally_votes([' Ann', 'ann ', 'BO', '', '  ']) == {'ann': 2, 'bo': 1}",
+        "assert tally_votes([]) == {}"
+      ],
+      "example": "assert tally_votes(['Kim', 'kim', ' ']) == {'kim': 2}"
+    },
+    {
+      "id": "due_soon",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix due_soon: return the names whose day is from today to today+days inclusive, ordered by day then name.",
+      "snapshot": "def due_soon(items, today, days):\n    return [n for n, d in items if today < d < today + days]\n",
+      "answer": "def due_soon(items, today, days):\n    hits = [(d, n) for n, d in items if today <= d <= today + days]\n    return [n for d, n in sorted(hits)]\n",
+      "checks": [
+        "assert due_soon([('b', 5), ('a', 5), ('c', 3), ('z', 9)], 3, 2) == ['c', 'a', 'b']",
+        "assert due_soon([('x', 1)], 2, 5) == []"
+      ],
+      "example": "assert due_soon([('rent', 10), ('tax', 12)], 10, 1) == ['rent']"
+    },
+    {
+      "id": "trim_log",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix trim_log: keep only the last `keep` non-empty lines (blank or whitespace-only lines dropped first); keep=0 gives [].",
+      "snapshot": "def trim_log(lines, keep):\n    return lines[-keep:]\n",
+      "answer": "def trim_log(lines, keep):\n    kept = [l for l in lines if l.strip()]\n    return kept[len(kept) - keep:] if keep > 0 else []\n",
+      "checks": [
+        "assert trim_log(['a', '', 'b', ' ', 'c'], 2) == ['b', 'c']",
+        "assert trim_log(['a', 'b'], 0) == []",
+        "assert trim_log(['a'], 5) == ['a']"
+      ],
+      "example": "assert trim_log(['x', '', 'y'], 1) == ['y']"
+    },
+    {
+      "id": "order_total",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix order_total: the unit price is 10 for 1-9 items, 8 for 10-49 and 6 for 50 or more; the total is qty times that price (0 items cost 0).",
+      "snapshot": "def order_total(qty):\n    if qty > 50:\n        return qty * 6\n    if qty > 10:\n        return qty * 8\n    return qty * 10\n",
+      "answer": "def order_total(qty):\n    if qty >= 50:\n        return qty * 6\n    if qty >= 10:\n        return qty * 8\n    return qty * 10\n",
+      "checks": [
+        "assert order_total(10) == 80",
+        "assert order_total(50) == 300",
+        "assert order_total(9) == 90",
+        "assert order_total(0) == 0"
+      ],
+      "example": "assert order_total(20) == 160"
+    },
+    {
+      "id": "mask_email",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix mask_email: keep the first character of the local part and replace each other local character with one '*'; the domain is unchanged.",
+      "snapshot": "def mask_email(addr):\n    local, domain = addr.split('@')\n    return local[0] + '***@' + domain\n",
+      "answer": "def mask_email(addr):\n    local, domain = addr.split('@', 1)\n    return local[0] + '*' * (len(local) - 1) + '@' + domain\n",
+      "checks": [
+        "assert mask_email('alice@x.io') == 'a****@x.io'",
+        "assert mask_email('b@y.org') == 'b@y.org'"
+      ],
+      "example": "assert mask_email('tom@mail.net') == 't**@mail.net'"
+    },
+    {
+      "id": "newest_tag",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix newest_tag: tags look like 'v1.10.0'; return the newest by numeric version (not text order), or None for no tags.",
+      "snapshot": "def newest_tag(tags):\n    return max(tags)\n",
+      "answer": "def newest_tag(tags):\n    if not tags:\n        return None\n    return max(tags, key=lambda t: [int(p) for p in t.lstrip('v').split('.')])\n",
+      "checks": [
+        "assert newest_tag(['v1.9.0', 'v1.10.0', 'v1.2.3']) == 'v1.10.0'",
+        "assert newest_tag(['v2.0.0', 'v10.0.0']) == 'v10.0.0'",
+        "assert newest_tag([]) is None"
+      ],
+      "example": "assert newest_tag(['v0.9.1', 'v0.10.0']) == 'v0.10.0'"
+    },
+    {
+      "id": "split_cost",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix split_cost: split total_cents into n whole-cent shares that sum to total_cents and differ by at most one, larger shares first.",
+      "snapshot": "def split_cost(total_cents, n):\n    return [total_cents // n] * n\n",
+      "answer": "def split_cost(total_cents, n):\n    q, r = divmod(total_cents, n)\n    return [q + 1] * r + [q] * (n - r)\n",
+      "checks": [
+        "assert split_cost(100, 3) == [34, 33, 33]",
+        "assert split_cost(5, 5) == [1, 1, 1, 1, 1]",
+        "assert split_cost(2, 4) == [1, 1, 0, 0]"
+      ],
+      "example": "assert split_cost(10, 4) == [3, 3, 2, 2]"
+    },
+    {
+      "id": "longest_streak",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix longest_streak: days is a sorted list of day numbers that may repeat; return the length of the longest run of consecutive days (repeats neither break nor extend a run).",
+      "snapshot": "def longest_streak(days):\n    best = run = 0\n    prev = None\n    for d in days:\n        run = run + 1 if prev is not None and d == prev + 1 else 1\n        best = max(best, run)\n        prev = d\n    return best\n",
+      "answer": "def longest_streak(days):\n    best = run = 0\n    prev = None\n    for d in days:\n        if prev is not None and d == prev:\n            continue\n        run = run + 1 if prev is not None and d == prev + 1 else 1\n        best = max(best, run)\n        prev = d\n    return best\n",
+      "checks": [
+        "assert longest_streak([1, 2, 2, 3, 7, 8]) == 3",
+        "assert longest_streak([]) == 0",
+        "assert longest_streak([4, 4, 4]) == 1"
+      ],
+      "example": "assert longest_streak([5, 6, 6, 7]) == 3"
+    },
+    {
+      "id": "header_case",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix header_case: each '-'-separated part gets its first letter upper-case and the rest lower-case, e.g. 'x-API-key' -> 'X-Api-Key'; digits do not start a new word.",
+      "snapshot": "def header_case(name):\n    return name.title()\n",
+      "answer": "def header_case(name):\n    return '-'.join(p[:1].upper() + p[1:].lower() for p in name.split('-'))\n",
+      "checks": [
+        "assert header_case('x-API-key') == 'X-Api-Key'",
+        "assert header_case('etag2b') == 'Etag2b'",
+        "assert header_case('www-authenticate') == 'Www-Authenticate'"
+      ],
+      "example": "assert header_case('content-type') == 'Content-Type'"
+    },
+    {
+      "id": "parse_duration",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix parse_duration: text like '1h30m' or '2m5s' or '45s' (units h, m, s, each at most once, in that order) becomes seconds.",
+      "snapshot": "import re\n\ndef parse_duration(text):\n    m = re.fullmatch(r'(?:(\\d+)h)?(?:(\\d+)m)?', text)\n    h, mi = m.groups()\n    return int(h or 0) * 3600 + int(mi or 0) * 60\n",
+      "answer": "import re\n\ndef parse_duration(text):\n    m = re.fullmatch(r'(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+)s)?', text)\n    h, mi, s = m.groups()\n    return int(h or 0) * 3600 + int(mi or 0) * 60 + int(s or 0)\n",
+      "checks": [
+        "assert parse_duration('2m5s') == 125",
+        "assert parse_duration('45s') == 45",
+        "assert parse_duration('1h') == 3600"
+      ],
+      "example": "assert parse_duration('1h30m') == 5400"
+    },
+    {
+      "id": "rename_keys",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix rename_keys: return a new dict with keys renamed by mapping (other keys kept); the input dict must not change.",
+      "snapshot": "def rename_keys(d, mapping):\n    for old, new in mapping.items():\n        if old in d:\n            d[new] = d.pop(old)\n    return d\n",
+      "answer": "def rename_keys(d, mapping):\n    return {mapping.get(k, k): v for k, v in d.items()}\n",
+      "checks": [
+        "src = {'a': 1, 'b': 2}\nassert rename_keys(src, {'a': 'x'}) == {'x': 1, 'b': 2}\nassert src == {'a': 1, 'b': 2}",
+        "assert rename_keys({}, {'a': 'b'}) == {}"
+      ],
+      "example": "assert rename_keys({'id': 7}, {'id': 'key'}) == {'key': 7}"
+    },
+    {
+      "id": "percent_change",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix percent_change: the change from old to new in percent of old, rounded to one decimal; None when old is 0.",
+      "snapshot": "def percent_change(old, new):\n    return round((new - old) / new * 100, 1)\n",
+      "answer": "def percent_change(old, new):\n    if old == 0:\n        return None\n    return round((new - old) / old * 100, 1)\n",
+      "checks": [
+        "assert percent_change(50, 75) == 50.0",
+        "assert percent_change(80, 60) == -25.0",
+        "assert percent_change(0, 5) is None"
+      ],
+      "example": "assert percent_change(200, 250) == 25.0"
+    },
+    {
+      "id": "paginate",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix paginate: page is 1-based; return that page of `size` items, or [] when the page is 0 or past the end.",
+      "snapshot": "def paginate(items, page, size):\n    return items[page * size:(page + 1) * size]\n",
+      "answer": "def paginate(items, page, size):\n    if page < 1:\n        return []\n    return items[(page - 1) * size:page * size]\n",
+      "checks": [
+        "assert paginate([1, 2, 3, 4, 5], 3, 2) == [5]",
+        "assert paginate([1, 2], 0, 2) == []",
+        "assert paginate([1, 2], 4, 2) == []"
+      ],
+      "example": "assert paginate(['a', 'b', 'c'], 1, 2) == ['a', 'b']"
+    },
+    {
+      "id": "per_hour",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix per_hour: times are 'HH:MM' strings; return {hour: count} with int hours (e.g. '09:15' -> 9, '23:00' -> 23).",
+      "snapshot": "def per_hour(times):\n    out = {}\n    for t in times:\n        h = int(t[:1])\n        out[h] = out.get(h, 0) + 1\n    return out\n",
+      "answer": "def per_hour(times):\n    out = {}\n    for t in times:\n        h = int(t.split(':')[0])\n        out[h] = out.get(h, 0) + 1\n    return out\n",
+      "checks": [
+        "assert per_hour(['23:00', '23:59', '07:00']) == {23: 2, 7: 1}",
+        "assert per_hour([]) == {}"
+      ],
+      "example": "assert per_hour(['09:15', '09:40', '10:00']) == {9: 2, 10: 1}"
+    },
+    {
+      "id": "latest_by_id",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix latest_by_id: items are dicts with 'id' and 'v'; return one dict per id holding the LAST v seen for it, in order of each id's first appearance.",
+      "snapshot": "def latest_by_id(items):\n    seen = {}\n    for it in items:\n        seen.setdefault(it['id'], it)\n    return list(seen.values())\n",
+      "answer": "def latest_by_id(items):\n    seen = {}\n    for it in items:\n        seen[it['id']] = {'id': it['id'], 'v': it['v']}\n    return list(seen.values())\n",
+      "checks": [
+        "assert latest_by_id([{'id': 1, 'v': 'a'}, {'id': 2, 'v': 'b'}, {'id': 1, 'v': 'c'}]) == [{'id': 1, 'v': 'c'}, {'id': 2, 'v': 'b'}]",
+        "assert latest_by_id([]) == []"
+      ],
+      "example": "assert latest_by_id([{'id': 'k', 'v': 1}, {'id': 'k', 'v': 2}]) == [{'id': 'k', 'v': 2}]"
+    },
+    {
+      "id": "fit_words",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix fit_words: pack words greedily into lines of at most width characters (words joined by one space); a word longer than width gets a line of its own.",
+      "snapshot": "def fit_words(words, width):\n    lines, cur = [], ''\n    for w in words:\n        if cur and len(cur) + len(w) > width:\n            lines.append(cur)\n            cur = w\n        else:\n            cur = (cur + ' ' + w) if cur else w\n    return lines + ([cur] if cur else [])\n",
+      "answer": "def fit_words(words, width):\n    lines, cur = [], ''\n    for w in words:\n        if cur and len(cur) + 1 + len(w) > width:\n            lines.append(cur)\n            cur = w\n        else:\n            cur = (cur + ' ' + w) if cur else w\n    return lines + ([cur] if cur else [])\n",
+      "checks": [
+        "assert fit_words(['ab', 'cd', 'ef'], 5) == ['ab cd', 'ef']",
+        "assert fit_words(['abc', 'de'], 5) == ['abc', 'de']",
+        "assert fit_words(['toolong', 'x'], 3) == ['toolong', 'x']",
+        "assert fit_words([], 4) == []"
+      ],
+      "example": "assert fit_words(['one', 'two', 'six'], 7) == ['one two', 'six']"
+    },
+    {
+      "id": "common_dir",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix common_dir: the longest common directory of '/'-separated paths, compared by whole components ('a/bc' and 'a/bd' share 'a'); '' when none.",
+      "snapshot": "def common_dir(paths):\n    first = paths[0]\n    i = 0\n    while all(len(p) > i and p[i] == first[i] for p in paths):\n        i += 1\n    return first[:i]\n",
+      "answer": "def common_dir(paths):\n    parts = [p.split('/') for p in paths]\n    out = []\n    for group in zip(*(p[:-1] for p in parts)):\n        if len(set(group)) != 1:\n            break\n        out.append(group[0])\n    return '/'.join(out)\n",
+      "checks": [
+        "assert common_dir(['a/bc/x', 'a/bd/y']) == 'a'",
+        "assert common_dir(['a/b/c', 'a/b/d']) == 'a/b'",
+        "assert common_dir(['x/1', 'y/1']) == ''"
+      ],
+      "example": "assert common_dir(['src/app/main.py', 'src/app/util.py']) == 'src/app'"
+    },
+    {
+      "id": "budget_left",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix budget_left: for each category in limits return limit minus what was spent (0 if nothing spent), never below 0.",
+      "snapshot": "def budget_left(spent, limits):\n    return {k: limits[k] - spent[k] for k in limits}\n",
+      "answer": "def budget_left(spent, limits):\n    return {k: max(0, v - spent.get(k, 0)) for k, v in limits.items()}\n",
+      "checks": [
+        "assert budget_left({'food': 30}, {'food': 50, 'fun': 20}) == {'food': 20, 'fun': 20}",
+        "assert budget_left({'fun': 90}, {'fun': 20}) == {'fun': 0}"
+      ],
+      "example": "assert budget_left({'rent': 10}, {'rent': 15}) == {'rent': 5}"
+    },
+    {
+      "id": "days_until",
+      "file": "solution",
+      "language": "python",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix days_until: days are 0-6 (Monday=0); return how many days until the next `weekday` strictly after `day` (the same weekday is 7 days away).",
+      "snapshot": "def days_until(day, weekday):\n    return (weekday - day) % 7\n",
+      "answer": "def days_until(day, weekday):\n    return (weekday - day - 1) % 7 + 1\n",
+      "checks": [
+        "assert days_until(2, 2) == 7",
+        "assert days_until(5, 0) == 2",
+        "assert days_until(0, 6) == 6"
+      ],
+      "example": "assert days_until(0, 3) == 3"
+    }
+  ]
+}

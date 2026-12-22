@@ -1,0 +1,3 @@
+Model: openrouter/deepseek/deepseek-v4.1-flash with diff edit format
+Tokens: 20k sent, 11k received. Cost: $0.0062 message, $0.0062 session.
+exit 0

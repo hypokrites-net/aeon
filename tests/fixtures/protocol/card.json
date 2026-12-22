@@ -1,0 +1,53 @@
+{
+  "capabilities": {
+    "extensions": [
+      {
+        "description": "Liminal orchestration fields: liminal.* task metadata, cost and remarks.",
+        "params": {
+          "version": "0.2"
+        },
+        "required": false,
+        "uri": "urn:liminal:a2a:ext:orchestration:0.2"
+      }
+    ],
+    "pushNotifications": false,
+    "streaming": true
+  },
+  "defaultInputModes": [
+    "application/json"
+  ],
+  "defaultOutputModes": [
+    "application/json",
+    "text/plain"
+  ],
+  "description": "Aeon dispatches work (aeon run, MCP dispatch) and publishes its A2A and CDEvents events; aeon top monitors them.",
+  "name": "aeon",
+  "protocolVersion": "1.0.0",
+  "skills": [
+    {
+      "description": "Start a worker for an A2A task and publish its states and artifacts.",
+      "id": "dispatch",
+      "name": "Dispatch",
+      "tags": [
+        "dispatch",
+        "a2a"
+      ]
+    },
+    {
+      "description": "Publish a CDEvents stage (testcaserun, change) for a task.",
+      "id": "event",
+      "name": "Delivery event",
+      "tags": [
+        "cdevents"
+      ]
+    }
+  ],
+  "supportedInterfaces": [
+    {
+      "protocolBinding": "JSONRPC",
+      "protocolVersion": "1.0.0",
+      "url": "liminal-net://aeon-events"
+    }
+  ],
+  "version": "VERSION"
+}

@@ -1,0 +1,228 @@
+{
+  "suite": "role-tester",
+  "role": "tester",
+  "version": 1,
+  "template": "tester-v1",
+  "tasks": [
+    {
+      "id": "fits_page",
+      "role": "tester",
+      "language": "rust",
+      "skill": "test",
+      "size": "small",
+      "task": "A page of capacity bytes can hold used bytes plus an incoming record if their mathematical sum is at most capacity. Inputs are arbitrary u32 values.",
+      "correct": "pub fn fits_page(capacity: u32, used: u32, incoming: u32) -> bool {\n    used.checked_add(incoming).is_some_and(|total| total <= capacity)\n}\n",
+      "defect": "pub fn fits_page(capacity: u32, used: u32, incoming: u32) -> bool {\n    used.saturating_add(incoming) <= capacity\n}\n",
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert!(!fits_page(u32::MAX, u32::MAX, 1));\n}\n"
+    },
+    {
+      "id": "last_slot",
+      "role": "tester",
+      "language": "rust",
+      "skill": "test",
+      "size": "small",
+      "task": "Return the zero-based position of the last occurrence of key, or None if absent.",
+      "correct": "pub fn last_slot(slots: &[u16], key: u16) -> Option<usize> {\n    slots.iter().rposition(|&v| v == key)\n}\n",
+      "defect": "pub fn last_slot(slots: &[u16], key: u16) -> Option<usize> {\n    slots.iter().position(|&v| v == key)\n}\n",
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(last_slot(&[2, 4, 2], 2), Some(2));\n}\n"
+    },
+    {
+      "id": "file_stem",
+      "role": "tester",
+      "language": "rust",
+      "skill": "test",
+      "size": "small",
+      "task": "Remove only the last dot and everything after it from a single filename. A dot in the first position alone does not introduce an extension.",
+      "correct": "pub fn file_stem(name: &str) -> &str {\n    name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).map_or(name, |(s, _)| s)\n}\n",
+      "defect": "pub fn file_stem(name: &str) -> &str {\n    name.rsplit_once('.').map_or(name, |(s, _)| s)\n}\n",
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(file_stem(\".env\"), \".env\");\n}\n"
+    },
+    {
+      "id": "overlaps",
+      "role": "tester",
+      "language": "rust",
+      "skill": "test",
+      "size": "small",
+      "task": "Two half-open intervals [a,b) and [c,d) overlap if they share at least one integer. An empty or reversed interval contains no integers.",
+      "correct": "pub fn overlaps(a: i32, b: i32, c: i32, d: i32) -> bool {\n    a.max(c) < b.min(d)\n}\n",
+      "defect": "pub fn overlaps(a: i32, b: i32, c: i32, d: i32) -> bool {\n    a < d && c < b\n}\n",
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert!(!overlaps(2, 2, 1, 3));\n}\n"
+    },
+    {
+      "id": "first_chars",
+      "role": "tester",
+      "language": "rust",
+      "skill": "test",
+      "size": "small",
+      "task": "Return at most the first n Unicode scalar values of text, preserving their order.",
+      "correct": "pub fn first_chars(text: &str, n: usize) -> String {\n    text.chars().take(n).collect()\n}\n",
+      "defect": "pub fn first_chars(text: &str, n: usize) -> String {\n    text.char_indices().take_while(|&(i, _)| i < n).map(|(_, c)| c).collect()\n}\n",
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(first_chars(\"éab\", 2), \"éa\");\n}\n"
+    },
+    {
+      "id": "page_count",
+      "role": "tester",
+      "language": "rust",
+      "skill": "test",
+      "size": "small",
+      "task": "Return the number of pages needed to store entries, packing up to size entries per page. Return None for size zero.",
+      "correct": "pub fn page_count(entries: u32, size: u32) -> Option<u32> {\n    (size != 0).then(|| entries.div_ceil(size))\n}\n",
+      "defect": "pub fn page_count(entries: u32, size: u32) -> Option<u32> {\n    (size != 0).then(|| entries / size + 1)\n}\n",
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(page_count(8, 4), Some(2));\n}\n"
+    },
+    {
+      "id": "day_index",
+      "role": "tester",
+      "language": "rust",
+      "skill": "test",
+      "size": "small",
+      "task": "Return the zero-based day containing a timestamp in whole seconds relative to midnight on day zero. Each day lasts exactly 86400 seconds.",
+      "correct": "pub fn day_index(seconds: i64) -> i64 {\n    seconds.div_euclid(86400)\n}\n",
+      "defect": "pub fn day_index(seconds: i64) -> i64 {\n    seconds / 86400\n}\n",
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(day_index(-1), -1);\n}\n"
+    },
+    {
+      "id": "compact_runs",
+      "role": "tester",
+      "language": "rust",
+      "skill": "test",
+      "size": "small",
+      "task": "Collapse each consecutive run of identical bytes to one byte. Preserve the order of runs.",
+      "correct": "pub fn compact_runs(bytes: &[u8]) -> Vec<u8> {\n    let mut out = bytes.to_vec(); out.dedup(); out\n}\n",
+      "defect": "pub fn compact_runs(bytes: &[u8]) -> Vec<u8> {\n    let mut out = Vec::new(); for &b in bytes { if !out.contains(&b) { out.push(b); } } out\n}\n",
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(compact_runs(&[1, 1, 2, 1]), [1, 2, 1]);\n}\n"
+    },
+    {
+      "id": "leap_year",
+      "role": "tester",
+      "language": "rust",
+      "skill": "test",
+      "size": "small",
+      "task": "Determine whether a positive year in the Gregorian calendar is a leap year. Multiples of four qualify except centuries that are not divisible by 400.",
+      "correct": "pub fn leap_year(year: u32) -> bool {\n    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)\n}\n",
+      "defect": "pub fn leap_year(year: u32) -> bool {\n    year % 4 == 0 && year % 100 != 0\n}\n",
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert!(leap_year(2000));\n}\n"
+    },
+    {
+      "id": "parse_pair",
+      "role": "tester",
+      "language": "rust",
+      "skill": "test",
+      "size": "small",
+      "task": "Split text at the first equals sign. Return the two untrimmed pieces, including empty pieces, or None if there is no equals sign.",
+      "correct": "pub fn parse_pair(text: &str) -> Option<(&str, &str)> {\n    text.split_once('=')\n}\n",
+      "defect": "pub fn parse_pair(text: &str) -> Option<(&str, &str)> {\n    text.rsplit_once('=')\n}\n",
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(parse_pair(\"tag=a=b\"), Some((\"tag\", \"a=b\")));\n}\n"
+    },
+    {
+      "id": "window_sums",
+      "role": "tester",
+      "language": "rust",
+      "skill": "test",
+      "size": "small",
+      "task": "Return sums of all contiguous windows of width n, in order, including overlapping windows. A zero or oversized width yields an empty vector.",
+      "correct": "pub fn window_sums(items: &[i16], n: usize) -> Vec<i64> {\n    if n == 0 { return vec![]; } items.windows(n).map(|w| w.iter().map(|&x| i64::from(x)).sum()).collect()\n}\n",
+      "defect": "pub fn window_sums(items: &[i16], n: usize) -> Vec<i64> {\n    if n == 0 { return vec![]; } items.chunks_exact(n).map(|w| w.iter().map(|&x| i64::from(x)).sum()).collect()\n}\n",
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(window_sums(&[1, 2, 4], 2), [3, 6]);\n}\n"
+    },
+    {
+      "id": "rotate_left",
+      "role": "tester",
+      "language": "rust",
+      "skill": "test",
+      "size": "small",
+      "task": "Return a copy rotated left by count positions, wrapping around as many times as needed. Empty input stays empty.",
+      "correct": "pub fn rotate_left(xs: &[u8], count: usize) -> Vec<u8> {\n    let mut out = xs.to_vec(); if !xs.is_empty() { out.rotate_left(count % xs.len()); } out\n}\n",
+      "defect": "pub fn rotate_left(xs: &[u8], count: usize) -> Vec<u8> {\n    let mut out = xs.to_vec(); if !xs.is_empty() { out.rotate_left(count.min(xs.len())); } out\n}\n",
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(rotate_left(&[1, 2, 3], 4), [2, 3, 1]);\n}\n"
+    },
+    {
+      "id": "trim_line",
+      "role": "tester",
+      "language": "rust",
+      "skill": "test",
+      "size": "small",
+      "task": "Remove at most one trailing LF, optionally preceded by a single CR. Preserve all other characters.",
+      "correct": "pub fn trim_line(s: &str) -> &str {\n    s.strip_suffix('\\n').map_or(s, |line| line.strip_suffix('\\r').unwrap_or(line))\n}\n",
+      "defect": "pub fn trim_line(s: &str) -> &str {\n    s.trim_end_matches(['\\r', '\\n'])\n}\n",
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(trim_line(\"a\\n\\n\"), \"a\\n\");\n}\n"
+    },
+    {
+      "id": "winner",
+      "role": "tester",
+      "language": "rust",
+      "skill": "test",
+      "size": "small",
+      "task": "Return the id of the highest scoring (id, score) entry. Break ties in favor of the earliest entry. Return None if there are no entries.",
+      "correct": "pub fn winner(entries: &[(u8, i32)]) -> Option<u8> {\n    entries.iter().rev().max_by_key(|e| e.1).map(|e| e.0)\n}\n",
+      "defect": "pub fn winner(entries: &[(u8, i32)]) -> Option<u8> {\n    entries.iter().max_by_key(|e| e.1).map(|e| e.0)\n}\n",
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(winner(&[(7, 2), (3, 2)]), Some(7));\n}\n"
+    },
+    {
+      "id": "read_word",
+      "role": "tester",
+      "language": "rust",
+      "skill": "test",
+      "size": "small",
+      "task": "Decode the first two bytes as an unsigned little-endian 16-bit word. Ignore trailing bytes and return None for short input.",
+      "correct": "pub fn read_word(data: &[u8]) -> Option<u16> {\n    Some(u16::from_le_bytes([*data.first()?, *data.get(1)?]))\n}\n",
+      "defect": "pub fn read_word(data: &[u8]) -> Option<u16> {\n    Some(u16::from_be_bytes([*data.first()?, *data.get(1)?]))\n}\n",
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(read_word(&[1, 2]), Some(513));\n}\n"
+    },
+    {
+      "id": "is_slug",
+      "role": "tester",
+      "language": "rust",
+      "skill": "test",
+      "size": "small",
+      "task": "A slug contains one or more nonempty lowercase ASCII alphanumeric segments separated by single hyphens.",
+      "correct": "pub fn is_slug(text: &str) -> bool {\n    text.split('-').all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))\n}\n",
+      "defect": "pub fn is_slug(text: &str) -> bool {\n    !text.is_empty() && !text.starts_with('-') && !text.ends_with('-') && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')\n}\n",
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert!(!is_slug(\"a--b\"));\n}\n"
+    },
+    {
+      "id": "insert_index",
+      "role": "tester",
+      "language": "rust",
+      "skill": "test",
+      "size": "small",
+      "task": "For a sorted nondecreasing slice, return the index where value would be inserted before any existing equal entries.",
+      "correct": "pub fn insert_index(xs: &[i32], value: i32) -> usize {\n    xs.partition_point(|&x| x < value)\n}\n",
+      "defect": "pub fn insert_index(xs: &[i32], value: i32) -> usize {\n    xs.partition_point(|&x| x <= value)\n}\n",
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(insert_index(&[1, 3, 3], 3), 1);\n}\n"
+    },
+    {
+      "id": "longest_streak",
+      "role": "tester",
+      "language": "rust",
+      "skill": "test",
+      "size": "small",
+      "task": "Return the length of the longest consecutive run of true values. Return zero when there are none.",
+      "correct": "pub fn longest_streak(flags: &[bool]) -> usize {\n    flags.split(|&b| !b).map(|s| s.len()).max().unwrap_or(0)\n}\n",
+      "defect": "pub fn longest_streak(flags: &[bool]) -> usize {\n    let (mut best, mut run) = (0, 0); for &b in flags { if b { run += 1; } else { best = best.max(run); run = 0; } } best\n}\n",
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(longest_streak(&[true, false, true, true]), 2);\n}\n"
+    },
+    {
+      "id": "parse_bytes",
+      "role": "tester",
+      "language": "rust",
+      "skill": "test",
+      "size": "small",
+      "task": "Parse each comma-separated field as a decimal u8 using Rust parse after trimming whitespace. Return None if any field fails to parse.",
+      "correct": "pub fn parse_bytes(text: &str) -> Option<Vec<u8>> {\n    text.split(',').map(|s| s.trim().parse().ok()).collect()\n}\n",
+      "defect": "pub fn parse_bytes(text: &str) -> Option<Vec<u8>> {\n    text.split(',').filter(|s| !s.trim().is_empty()).map(|s| s.trim().parse().ok()).collect()\n}\n",
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(parse_bytes(\"1,,2\"), None);\n}\n"
+    },
+    {
+      "id": "second_largest",
+      "role": "tester",
+      "language": "rust",
+      "skill": "test",
+      "size": "small",
+      "task": "Return the second largest distinct integer in any order of input. Return None for fewer than two distinct integers.",
+      "correct": "pub fn second_largest(xs: &[i32]) -> Option<i32> {\n    let mut v = xs.to_vec(); v.sort_unstable(); v.dedup(); v.pop(); v.pop()\n}\n",
+      "defect": "pub fn second_largest(xs: &[i32]) -> Option<i32> {\n    let mut v = xs.to_vec(); v.sort_unstable(); v.pop(); v.pop()\n}\n",
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(second_largest(&[2, 7, 7]), Some(2));\n}\n"
+    }
+  ]
+}

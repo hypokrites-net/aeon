@@ -1,0 +1,5 @@
+{"event":"launched","properties":{},"time":1767225598}
+{"event":"message_send","properties":{"main_model":"openrouter/deepseek/deepseek-v4.1-flash","prompt_tokens":1219,"completion_tokens":57,"total_tokens":1276,"cost":0.003,"total_cost":0.003},"time":1767225599}
+{"event":"message_send_starting","properties":{},"time":1767225600}
+{"event":"message_send","properties":{"main_model":"openrouter/deepseek/deepseek-v4.1-flash","prompt_tokens":1081,"completion_tokens":23,"total_tokens":1104,"cost":0.002,"total_cost":0.005},"time":1767225600}
+{"event":"message_send","properties":

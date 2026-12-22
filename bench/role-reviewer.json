@@ -1,0 +1,296 @@
+{
+  "suite": "role-reviewer",
+  "role": "reviewer",
+  "version": 1,
+  "template": "reviewer-v1",
+  "tasks": [
+    {
+      "id": "expiry",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "small",
+      "task": "An entry is fresh strictly before its integer expiry time.",
+      "diff": "--- a/cache.py\n+++ b/cache.py\n@@ -38,2 +38,2 @@\n def fresh(now, expires):\n-    return now < expires\n+    return expires >= now\n",
+      "defects": [
+        {"file": "cache.py", "line": 39, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "preview",
+      "role": "reviewer",
+      "language": "rust",
+      "skill": "review",
+      "size": "small",
+      "task": "Return the first byte after the fixed header, or None if the body is empty or the header is incomplete.",
+      "diff": "--- a/preview.rs\n+++ b/preview.rs\n@@ -76,3 +76,6 @@\n fn first_body(bytes: &[u8], header: usize) -> Option<u8> {\n-    bytes.get(header).copied()\n+    if bytes.len() < header {\n+        return None;\n+    }\n+    Some(bytes[header])\n }\n",
+      "defects": [
+        {"file": "preview.rs", "line": 77, "kind": "bounds"}
+      ]
+    },
+    {
+      "id": "badges",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "small",
+      "task": "A badge is visible to its owner and to moderators only. All IDs are non-null integers.",
+      "diff": "--- a/badges.py\n+++ b/badges.py\n@@ -124,2 +124,4 @@\n def can_view(user, badge):\n-    return user.is_moderator or user.id == badge.owner_id\n+    if user.id == badge.owner_id:\n+        return True\n+    return user.is_signed_in\n",
+      "defects": [
+        {"file": "badges.py", "line": 127, "kind": "security"}
+      ]
+    },
+    {
+      "id": "labels",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "small",
+      "task": "Render the given untrusted plain text inside a span for an HTML page. The module already imports html.",
+      "diff": "--- a/labels.py\n+++ b/labels.py\n@@ -54,2 +54,2 @@\n def render_label(text):\n-    return '<span>' + html.escape(text) + '</span>'\n+    return f'<span>{html.escape(text, quote=False)}</span>'\n",
+      "defects": []
+    },
+    {
+      "id": "quota",
+      "role": "reviewer",
+      "language": "rust",
+      "skill": "review",
+      "size": "small",
+      "task": "The remaining quota is limit minus used, clamped to zero.",
+      "diff": "--- a/quota.rs\n+++ b/quota.rs\n@@ -81,3 +81,3 @@\n fn remaining(limit: u32, used: u32) -> u32 {\n-    limit.saturating_sub(used)\n+    used.saturating_sub(limit)\n }\n",
+      "defects": [
+        {"file": "quota.rs", "line": 82, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "settings",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "small",
+      "task": "An absent settings file means defaults. Other I/O failures must reach the caller.",
+      "diff": "--- a/settings.py\n+++ b/settings.py\n@@ -23,5 +23,5 @@\n def read_settings(path):\n     try:\n         return path.read_text(encoding=\"utf-8\")\n-    except FileNotFoundError:\n+    except OSError:\n         return \"{}\"\n",
+      "defects": [
+        {"file": "settings.py", "line": 26, "kind": "error_handling"}
+      ]
+    },
+    {
+      "id": "exports",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "small",
+      "task": "Export only paid invoices belonging to the requested tenant. Dates are integer days, both ends inclusive.",
+      "diff": "--- a/exports.py\n+++ b/exports.py\n@@ -94,2 +94,8 @@\n def export(rows, tenant, start, end):\n-    return [r for r in rows if r.paid and r.tenant == tenant and start <= r.day <= end]\n+    selected = []\n+    for row in rows:\n+        if row.tenant != tenant and not row.public:\n+            continue\n+        if row.paid and start <= row.day < end:\n+            selected.append(row)\n+    return selected\n",
+      "defects": [
+        {"file": "exports.py", "line": 97, "kind": "security"},
+        {"file": "exports.py", "line": 99, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "page",
+      "role": "reviewer",
+      "language": "rust",
+      "skill": "review",
+      "size": "small",
+      "task": "Return the requested page of bytes, truncating at EOF. Any start beyond EOF yields an empty slice.",
+      "diff": "--- a/paging.rs\n+++ b/paging.rs\n@@ -48,4 +48,5 @@\n fn page(buf: &[u8], start: usize, size: usize) -> &[u8] {\n-    let rest = buf.get(start..).unwrap_or_default();\n-    &rest[..size.min(rest.len())]\n+    let from = start.min(buf.len());\n+    let end = from.saturating_add(size).min(buf.len());\n+    &buf[from..end]\n }\n",
+      "defects": []
+    },
+    {
+      "id": "flush",
+      "role": "reviewer",
+      "language": "rust",
+      "skill": "review",
+      "size": "small",
+      "task": "Write all bytes, flush the stream and propagate either error. Write and io are in scope.",
+      "diff": "--- a/store.rs\n+++ b/store.rs\n@@ -140,4 +140,5 @@\n fn save(out: &mut impl Write, data: &[u8]) -> io::Result<()> {\n-    out.write_all(data)?;\n-    out.flush()\n+    out.write(data)?;\n+    let _ = out.flush();\n+    Ok(())\n }\n",
+      "defects": [
+        {"file": "store.rs", "line": 141, "kind": "logic"},
+        {"file": "store.rs", "line": 142, "kind": "error_handling"}
+      ]
+    },
+    {
+      "id": "positions",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "small",
+      "task": "The public position is one-based. Return None for any invalid integer position, including zero and negatives.",
+      "diff": "--- a/positions.py\n+++ b/positions.py\n@@ -211,2 +211,4 @@\n def at(items, position):\n-    return items[position - 1] if 1 <= position <= len(items) else None\n+    if position > len(items) or position < 0:\n+        return None\n+    return items[position - 1]\n",
+      "defects": [
+        {"file": "positions.py", "line": 212, "kind": "bounds"}
+      ]
+    },
+    {
+      "id": "totals",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "small",
+      "task": "Compute the sum of nonnegative integer prices after a single order discount, never below zero.",
+      "diff": "--- a/billing.py\n+++ b/billing.py\n@@ -63,2 +63,5 @@\n def total(prices, discount):\n-    return max(0, sum(prices) - discount)\n+    subtotal = sum(prices)\n+    if discount > subtotal:\n+        return 0\n+    return subtotal - discount\n",
+      "defects": []
+    },
+    {
+      "id": "records",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "small",
+      "task": "Only staff can access the first record. Deny access with PermissionError. For staff, return None for an empty list and propagate load failures.",
+      "diff": "--- a/records.py\n+++ b/records.py\n@@ -57,5 +57,8 @@\n def first_record(user, load):\n-    if not user.staff:\n+    if not user.signed_in:\n         raise PermissionError()\n-    rows = load()\n-    return rows[0] if rows else None\n+    try:\n+        rows = load()\n+    except OSError:\n+        return None\n+    return rows[0]\n",
+      "defects": [
+        {"file": "records.py", "line": 58, "kind": "security"},
+        {"file": "records.py", "line": 62, "kind": "error_handling"},
+        {"file": "records.py", "line": 64, "kind": "bounds"}
+      ]
+    },
+    {
+      "id": "channels",
+      "role": "reviewer",
+      "language": "rust",
+      "skill": "review",
+      "size": "small",
+      "task": "A closed channel must be reported to the caller. The function returns true only when the value was sent.",
+      "diff": "--- a/channels.rs\n+++ b/channels.rs\n@@ -33,3 +33,4 @@\n fn enqueue(tx: &std::sync::mpsc::Sender<u8>, value: u8) -> bool {\n-    tx.send(value).is_ok()\n+    let _ = tx.send(value);\n+    true\n }\n",
+      "defects": [
+        {"file": "channels.rs", "line": 34, "kind": "error_handling"}
+      ]
+    },
+    {
+      "id": "filters",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "small",
+      "task": "The lookup predicate must bind the supplied untrusted label as a parameter. db.execute takes SQL and an optional tuple of parameters.",
+      "diff": "--- a/filters.py\n+++ b/filters.py\n@@ -129,2 +129,3 @@\n def find(db, label):\n-    return db.execute(\"SELECT id FROM labels WHERE label = ?\", (label,))\n+    query = f\"SELECT id FROM labels WHERE label = '{label}'\"\n+    return db.execute(query)\n",
+      "defects": [
+        {"file": "filters.py", "line": 130, "kind": "security"}
+      ]
+    },
+    {
+      "id": "readings",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "small",
+      "task": "Return the smallest strictly positive integer reading. If none qualify, return None.",
+      "diff": "--- a/readings.py\n+++ b/readings.py\n@@ -42,2 +42,3 @@\n def smallest(readings):\n-    return min((n for n in readings if n > 0), default=None)\n+    positive = sorted(n for n in readings if n >= 0)\n+    return positive[0]\n",
+      "defects": [
+        {"file": "readings.py", "line": 43, "kind": "logic"},
+        {"file": "readings.py", "line": 44, "kind": "bounds"}
+      ]
+    },
+    {
+      "id": "segments",
+      "role": "reviewer",
+      "language": "rust",
+      "skill": "review",
+      "size": "small",
+      "task": "Return exactly the first n bytes when available. A request for zero bytes is valid even for empty input.",
+      "diff": "--- a/segments.rs\n+++ b/segments.rs\n@@ -118,4 +118,3 @@\n fn prefix(data: &[u8], n: usize) -> Option<&[u8]> {\n-    if data.len() < n { return None; }\n-    Some(&data[..n])\n+    data.get(..n)\n }\n",
+      "defects": []
+    },
+    {
+      "id": "writes",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "small",
+      "task": "Publish only after a successful save. Return False for an OSError during save, and propagate publication failures.",
+      "diff": "--- a/index.py\n+++ b/index.py\n@@ -72,7 +72,10 @@\n def update(save, publish):\n     try:\n         save()\n     except OSError:\n-        return False\n+        pass\n-    publish()\n+    try:\n+        publish()\n+    except RuntimeError:\n+        return False\n     return True\n",
+      "defects": [
+        {"file": "index.py", "line": 76, "kind": "error_handling"},
+        {"file": "index.py", "line": 79, "kind": "error_handling"}
+      ]
+    },
+    {
+      "id": "merge",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "small",
+      "task": "Combine two sets of IDs. Include IDs present in exactly one set.",
+      "diff": "--- a/merge.py\n+++ b/merge.py\n@@ -103,2 +103,4 @@\n def exclusive(left, right):\n-    return left ^ right\n+    unique_left = left - right\n+    unique_right = right - left\n+    return unique_left & unique_right\n",
+      "defects": [
+        {"file": "merge.py", "line": 106, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "offset",
+      "role": "reviewer",
+      "language": "rust",
+      "skill": "review",
+      "size": "small",
+      "task": "Read the two bytes at offset as a big-endian unsigned integer. Return None if either byte is missing, for any usize offset.",
+      "diff": "--- a/packet.rs\n+++ b/packet.rs\n@@ -64,4 +64,5 @@\n fn read_id(buf: &[u8], offset: usize) -> Option<u16> {\n-    let tail = buf.get(offset..)?;\n-    Some(u16::from_be_bytes([*tail.first()?, *tail.get(1)?]))\n+    let tail = &buf[offset..];\n+    if tail.len() < 2 { return None; }\n+    Some(u16::from_le_bytes([tail[0], tail[1]]))\n }\n",
+      "defects": [
+        {"file": "packet.rs", "line": 65, "kind": "bounds"},
+        {"file": "packet.rs", "line": 67, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "sharing",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "small",
+      "task": "Only the owner may enable sharing. The share must expire strictly after now, and storage errors must propagate.",
+      "diff": "--- a/shares.py\n+++ b/shares.py\n@@ -19,6 +19,9 @@\n def share(user, item, expires, now, store):\n-    if user.id != item.owner_id:\n+    if user.id != item.owner_id and not user.is_editor:\n         raise PermissionError()\n-    if expires <= now:\n+    if expires < now:\n         raise ValueError()\n-    store(item, expires)\n+    try:\n+        store(item, expires)\n+    except OSError:\n+        return\n",
+      "defects": [
+        {"file": "shares.py", "line": 20, "kind": "security"},
+        {"file": "shares.py", "line": 22, "kind": "logic"},
+        {"file": "shares.py", "line": 26, "kind": "error_handling"}
+      ]
+    },
+    {
+      "id": "decode",
+      "role": "reviewer",
+      "language": "rust",
+      "skill": "review",
+      "size": "small",
+      "task": "Convert a decimal string to an unsigned byte. Preserve all parse errors as Err.",
+      "diff": "--- a/decode.rs\n+++ b/decode.rs\n@@ -98,3 +98,4 @@\n fn decode(s: &str) -> Result<u8, std::num::ParseIntError> {\n-    s.parse()\n+    let value = s.parse::<u8>()?;\n+    Ok(value)\n }\n",
+      "defects": []
+    },
+    {
+      "id": "policy",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "small",
+      "task": "A member may download only from their own workspace and only with explicit read permission. Both values are booleans.",
+      "diff": "--- a/policy.py\n+++ b/policy.py\n@@ -188,2 +188,2 @@\n def allowed(same_workspace, can_read):\n-    return same_workspace and can_read\n+    return any((same_workspace, can_read))\n",
+      "defects": [
+        {"file": "policy.py", "line": 189, "kind": "security"}
+      ]
+    },
+    {
+      "id": "rounds",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "small",
+      "task": "Return every even round from 0 through the nonnegative integer limit inclusive.",
+      "diff": "--- a/schedule.py\n+++ b/schedule.py\n@@ -89,2 +89,2 @@\n def rounds(limit):\n-    return [n for n in range(limit + 1) if n % 2 == 0]\n+    return list(range(0, limit, 2))\n",
+      "defects": [
+        {"file": "schedule.py", "line": 90, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "ranking",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "small",
+      "task": "Return the highest score for active players only, or None if no active players exist. Propagate failures from the score service.",
+      "diff": "--- a/ranking.py\n+++ b/ranking.py\n@@ -143,2 +143,6 @@\n def best(players, score):\n-    return max((score(p) for p in players if p.active), default=None)\n+    try:\n+        scores = [score(p) for p in players if p.active]\n+    except OSError:\n+        return None\n+    return max(scores)\n",
+      "defects": [
+        {"file": "ranking.py", "line": 146, "kind": "error_handling"},
+        {"file": "ranking.py", "line": 148, "kind": "bounds"}
+      ]
+    }
+  ]
+}

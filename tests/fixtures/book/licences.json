@@ -1,0 +1,10 @@
+{
+  "GPL": "GPL-2.0",
+  "LGPL": "LGPL-3.0",
+  "AGPL": "AGPL-3.0",
+  "MPL": "MPL-2.0",
+  "SA": "CC-BY-SA-4.0",
+  "NC": "CC-BY-NC-4.0",
+  "OFL": "OFL-1.1",
+  "research-only": "research use only"
+}

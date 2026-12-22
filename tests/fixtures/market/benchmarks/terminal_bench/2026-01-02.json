@@ -1,0 +1,1 @@
+{"source":"terminal_bench","url":"https://epoch.ai/data/benchmark_data.zip#terminalbench_external.csv","fetched_at":"2026-01-02T12:00:00Z","body":"Model version,Agent,Accuracy mean,Notes\nM-2,Shell,0.85,\"a,b\nc\""}

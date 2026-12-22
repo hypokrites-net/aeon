@@ -1,0 +1,8 @@
+{"ts":"2026-01-01T00:00:00Z","event":"start","agent":"Gemini-AG","run_id":"a","model":"example"}
+{"ts":"2026-01-01T00:00:10Z","event":"end","agent":"Gemini-AG","run_id":"a","tokens":{"in":23,"fresh_in":18,"cached_in":5,"out":7,"source":"gemini-session"}}
+{"ts":"2026-01-01T00:00:11Z","event":"probe","agent":"Gemini-AG","window":"weekly","run_id":"a","phase":"after","used_pct":21,"resets_at":null}
+{"ts":"2026-01-01T00:00:11Z","event":"probe","agent":"Gemini-AG (Claude/GPT)","window":"weekly","run_id":"a","phase":"after","used_pct":83,"resets_at":null}
+{"ts":"2026-01-01T00:00:12Z","event":"end","agent":"Gemini-AG (Claude/GPT)","run_id":"b","model":null,"tokens":{"in":null,"fresh_in":null,"cached_in":null,"out":null,"source":null}}
+{"ts":"2026-01-01T00:00:11Z","event":"probe","agent":"Gemini-GPT","window":"weekly","used_pct":85}
+{"event":"future"}
+{"event":"end","agent":"Gemini-AG","run_id":

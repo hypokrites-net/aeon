@@ -1,0 +1,18 @@
+{"event":"start","run_id":"a","agent":"Codex","task":"T304","ts":"2026-12-17T11:00:00Z"}
+{"event":"progress","run_id":"a","ts":"2026-12-17T11:59:55Z","tokens":{"in":90,"out":12},"cost_usd":0.13}
+{"event":"start","run_id":"b","agent":"Grok","task":"T305","ts":"2026-12-17T11:50:00Z"}
+{"event":"task-start","run_id":"c","agent":"Claude","task":"T306","ts":"2026-12-17T11:30:00Z"}
+{"event":"start","run_id":"d","agent":"GLM-OR","task":"T307","ts":"2026-12-17T11:00:00Z"}
+{"event":"end","run_id":"d","ts":"2026-12-17T11:05:00Z","exit":0,"tokens":{"in":30,"out":1}}
+{"event":"correct","replaces":"d","tokens":{"in":30,"out":2}}
+{"event":"end","run_id":"e","task":"REVIEW","ts":"2026-12-17T11:05:00Z"}
+{"event":"verdict","run_id":"e","verdict":"done"}
+{"event":"outcome","run_id":"f","result":"landed","ts":"2026-12-17T08:00:00Z"}
+{"event":"outcome","run_id":"g","result":"landed","ts":"2026-12-17T07:59:59Z"}
+{"event":"end","run_id":"h","exit":1,"ts":"2026-12-17T10:00:00Z"}
+{"event":"probe","agent":"Codex","window":"weekly","used_pct":43,"ts":"2026-12-17T11:50:00Z","resets_at":"2026-12-21T00:00:00Z"}
+{"event":"probe","agent":"Codex","window":"weekly","used_pct":12,"ts":"2026-12-17T11:59:00Z","observed_at":"2026-12-17T10:00:00Z","resets_at":"2026-12-21T00:00:00Z"}
+{"event":"probe","agent":"Grok","window":"weekly","used_pct":10,"ts":"2026-12-17T11:59:00Z","resets_at":"2026-12-23T12:00:00Z"}
+{"event":"probe","agent":"Grok","window":"5h","used_pct":98,"ts":"2026-12-17T11:59:01Z"}
+{"event":"balance","agent":"DeepSeek-OR","ts":"2026-12-16T12:00:00Z","usd_remaining":70,"note":"Opening balance"}
+{"event":"balance","agent":"GLM-OR","run_id":"d","ts":"2026-12-17T11:05:00Z","usd_remaining":64,"cost_usd":0.42}

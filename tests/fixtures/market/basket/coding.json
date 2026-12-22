@@ -1,0 +1,47 @@
+{
+  "openai/gpt-4.1": {
+    "submission": "20260101_run0",
+    "tokens_per_task": 100000,
+    "aider": "gpt-4.1"
+  },
+  "openai/gpt-5.4": {
+    "submission": "20260101_run1",
+    "tokens_per_task": 100000
+  },
+  "google/gemini-3.1-pro-preview": {
+    "submission": "20260101_run2",
+    "tokens_per_task": 100000
+  },
+  "deepseek/deepseek-v4-pro": {
+    "submission": "20260101_run3",
+    "tokens_per_task": 100000
+  },
+  "x-ai/grok-4.7": {
+    "submission": "20260101_run4",
+    "tokens_per_task": 100000
+  },
+  "mistralai/mistral-large": {
+    "submission": "20260101_run5",
+    "tokens_per_task": 100000
+  },
+  "anthropic/claude-sonnet-4.6": {
+    "submission": "20260101_run6",
+    "tokens_per_task": 100000
+  },
+  "openai/gpt-6.2-sol": {
+    "submission": "20260101_run7",
+    "tokens_per_task": 100000
+  },
+  "anthropic/claude-sonnet-5.5": {
+    "submission": "20260101_run8",
+    "tokens_per_task": 100000
+  },
+  "openai/gpt-5.4-mini": {
+    "submission": "20260101_run9",
+    "tokens_per_task": 100000
+  },
+  "openai/gpt-4o": {
+    "submission": "20260101_run10",
+    "tokens_per_task": 100000
+  }
+}

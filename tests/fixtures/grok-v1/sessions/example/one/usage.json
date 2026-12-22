@@ -1,0 +1,9 @@
+{
+  "sessionId":"one",
+  "updatedAt":"2026-01-01T00:00:04.123+00:00",
+  "session":{"inputTokens":100,"cachedReadTokens":60,"outputTokens":24,"reasoningTokens":9,"turnCount":2},
+  "turns":[
+    {"turnNumber":1,"endedAt":"2026-01-01T00:00:02.123+00:00","inputTokens":70,"cachedReadTokens":40,"cacheCreationTokens":0,"outputTokens":16,"reasoningTokens":6,"totalTokens":86,"primaryModelId":"grok-4.7-build"},
+    {"turnNumber":2,"endedAt":"2026-01-01T00:00:04.123+00:00","inputTokens":30,"cachedReadTokens":20,"cacheCreationTokens":0,"outputTokens":8,"reasoningTokens":3,"totalTokens":38,"primaryModelId":"grok-4.7-build"}
+  ]
+}

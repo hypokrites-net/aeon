@@ -1,0 +1,7 @@
+{
+ "in": 3e-06,
+ "out": 2e-05,
+ "models": ["anthropic/claude-opus-5.5", "openai/gpt-6"],
+ "date": "2026-12-17",
+ "source": "fixture"
+}

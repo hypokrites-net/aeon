@@ -1,0 +1,8 @@
+{"schema":1,"type":"start","ts":"2026-12-17T11:00:00Z","run_id":"fixture","agent":"Grok","task":"T690"}
+{"schema":1,"type":"proc_start","run_id":"fixture","pid":8}
+{"schema":1,"type":"sample","run_id":"fixture"}
+{"schema":1,"type":"sample","run_id":"fixture"}
+{"schema":1,"type":"sample","run_id":"fixture"}
+{"schema":1,"type":"file","run_id":"fixture","op":"write\u001b"}
+{"schema":1,"type":"file","run_id":"other","op":"unrelated"}
+{"schema":1,"type":"end","run_id":"fixture","ts":"2026-12-17T11:01:00Z","timed_out":true,"exit_code":1}

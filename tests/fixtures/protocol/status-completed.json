@@ -1,0 +1,32 @@
+{
+  "data": {
+    "contextId": "O14",
+    "metadata": {
+      "gen_ai.request.model": "gpt-6.3-astra",
+      "gen_ai.usage.cache_read.input_tokens": 120000,
+      "gen_ai.usage.input_tokens": 251004,
+      "gen_ai.usage.output_tokens": 52873,
+      "gen_ai.usage.reasoning.output_tokens": 9000,
+      "liminal.cost.kind": "exact",
+      "liminal.cost.usd": 0.42
+    },
+    "status": {
+      "state": "TASK_STATE_COMPLETED",
+      "timestamp": "2026-12-21T10:00:08.000Z"
+    },
+    "taskId": "T1347q"
+  },
+  "datacontenttype": "application/json",
+  "id": "r1-0008",
+  "lmagent": "Codex",
+  "lmeffort": "medium",
+  "lmmodel": "gpt-6.3-astra",
+  "lmproject": "AI M&C.Aeon",
+  "lmrun": "r1",
+  "lmtask": "T1347q",
+  "source": "/aeon/run/r1",
+  "specversion": "1.0",
+  "subject": "T1347q",
+  "time": "2026-12-21T10:00:08.000Z",
+  "type": "a2a.v1.TaskStatusUpdateEvent"
+}

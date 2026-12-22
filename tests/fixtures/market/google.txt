@@ -1,0 +1,5 @@
+gemini-3.1-pro-preview
+Standard
+Paid Tier, per 1M tokens in USD
+Input price $2
+Output price $12

@@ -1,0 +1,14 @@
+{"ts":"2026-12-17T01:00:00Z","event":"start","run_id":"r3","agent":"Grok CLI","task":"T3"}
+{"ts":"2026-12-17T02:00:00Z","event":"end","run_id":"r3","exit":-1,"wall_s":7200,"cost_usd":0.1}
+{"ts":"2026-12-17T02:10:00Z","event":"outcome","run_id":"r3","result":"dropped"}
+{"ts":"2026-12-17T03:00:00+00:00","event":"start","run_id":"r4","agent":"Gemini-AG","task":"T4"}
+{"ts":"2026-12-17T04:00:00.500Z","event":"end","run_id":"r4","exit":0,"wall_s":3000.5,"duration_s":10,"cost_usd":1.5,"tokens":{"in":50000,"fresh_in":1200,"cached_in":48800,"out":300,"source":"session"}}
+{"ts":"2026-12-17T04:30:00Z","event":"verdict","run_id":"r4","verdict":"partial","outcome":"landed","reasons":["ok"]}
+{"ts":"2026-12-17T05:00:00Z","event":"verdict","run_id":"r5","agent":"glm","verdict":"not_done","outcome":"failed","reasons":["429 on every call"]}
+{"ts":"2026-12-17T06:00:00Z","event":"task-end","agent":"Claude","task":"T5","result":"done","role":"code","wall_s":900,"pacing":{"pct":41.5,"t":2.5,"target":35.7,"gap":5.8}}
+{"ts":"2026-12-17T07:00:00Z","event":"task-end","agent":"Claude","task":"T6","result":"failed","role":"orchestrate","wall_s":600,"cost_usd":true,"pacing":{"pct":43,"t":2.6,"target":37.1,"gap":5.9}}
+{"ts":"2026-12-17T08:00:00Z","event":"task-end","agent":"Codex","task":"T7","result":"landed","duration_s":120,"pacing":{"pct":20,"t":2.6}}
+{"ts":"2026-12-17T08:30:00Z","event":"outcome","task":"T8","result":"failed","cost_usd":2}
+{"ts":"2026-12-17T09:00:00-08:00","event":"verdict","run_id":"r1","verdict":"partial","outcome":"failed"}
+{"ts":"2026-12-17T19:00:00Z","event":"outcome","run_id":"r4","result":"landed","landed_added":25,"landed_removed":5}
+{"ts":"2026-12-17T20:00:00Z","event":"balance","usd_remaining":10}

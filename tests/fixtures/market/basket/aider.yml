@@ -1,0 +1,6 @@
+- dirname: 2025-04-14-21-05-54--gpt41-diff-exuser
+  test_cases: 225
+  model: gpt-4.1
+  pass_rate_2: 52.4
+  date: 2025-04-14
+  total_cost: 9.8556

@@ -1,0 +1,32 @@
+{
+  "data": {
+    "append": false,
+    "artifact": {
+      "artifactId": "T1347q-logs",
+      "name": "logs",
+      "parts": [
+        {
+          "filename": "stdout.log",
+          "mediaType": "text/plain",
+          "url": "file:///C:/w/logs/r1/stdout.log"
+        }
+      ]
+    },
+    "contextId": "O14",
+    "lastChunk": false,
+    "taskId": "T1347q"
+  },
+  "datacontenttype": "application/json",
+  "id": "r1-0003",
+  "lmagent": "Codex",
+  "lmeffort": "medium",
+  "lmmodel": "gpt-6.3-astra",
+  "lmproject": "AI M&C.Aeon",
+  "lmrun": "r1",
+  "lmtask": "T1347q",
+  "source": "/aeon/run/r1",
+  "specversion": "1.0",
+  "subject": "T1347q",
+  "time": "2026-12-21T10:00:03.000Z",
+  "type": "a2a.v1.TaskArtifactUpdateEvent"
+}

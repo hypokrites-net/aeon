@@ -1,0 +1,12 @@
+{"commits": [
+ {"branch": "main", "date": "2026-12-05T20:00:00Z", "message": "c1\n\nCoded-By: Codex", "write": {"a.rs": ["a", 10]}},
+ {"branch": "main", "date": "2026-12-12T20:00:00Z", "message": "c2 untagged", "write": {"b.py": ["b", 5], "Cargo.lock": ["l", 100]}},
+ {"branch": "main", "date": "2026-12-17T10:00:00Z", "message": "c3\n\nCoded-By: deepseek", "write": {"c.rs": ["c", 20], "vendor/x.c": ["v", 50], "run.log": ["g", 4], "go.sum": ["s", 2], "target/gen.rs": ["t", 8], "data/out.jsonl": ["j", 3], "cache.db": ["d", 2], "logs/x.txt": ["x", 6]}},
+ {"branch": "main", "date": "2026-12-17T10:30:00Z", "message": "u1 upstream fork commit", "author": "dev@wpt.org", "write": {"w.rs": ["w", 40]}},
+ {"branch": "main", "date": "2026-12-17T10:40:00Z", "message": "u2 upstream, tagged\n\nCoded-By: Codex", "author": "dev@wpt.org", "write": {"w2.rs": ["w", 3]}},
+ {"branch": "main", "date": "2026-12-17T10:50:00Z", "message": "a1 agent placeholder author", "author": "agent@example.com", "write": {"p.rs": ["p", 2]}},
+ {"branch": "main", "date": "2026-12-17T11:00:00Z", "message": "c3b orchestrator code\n\nCoded-By: Claude", "write": {"f.md": ["f", 9]}},
+ {"branch": "main", "date": "2026-12-17T12:00:00Z", "message": "c4\n\nCoded-By: Grok\nCoded-By: Codex", "write": {"a.rs": ["A", 10], "lib/b2.py": ["b", 6]}, "remove": ["b.py"]},
+ {"branch": "feature", "date": "2026-12-17T15:00:00Z", "message": "c5\n\nCoded-By: Gemini", "write": {"d.txt": ["d", 7]}},
+ {"branch": "main", "date": "2026-12-17T19:00:00Z", "message": "c6 late\n\nCoded-By: Codex", "write": {"e.rs": ["e", 3]}}
+]}

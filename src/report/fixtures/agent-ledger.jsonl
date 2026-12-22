@@ -1,0 +1,16 @@
+{"ts":"2026-12-15T09:00:00Z","event":"start","run_id":"c1","agent":"codex","model":"gpt-x","task":"A1","role":"code"}
+{"ts":"2026-12-15T10:00:00Z","event":"end","run_id":"c1","exit":0,"wall_s":3600,"cost_usd":3}
+{"ts":"2026-12-15T11:00:00Z","event":"verdict","run_id":"c1","verdict":"done","outcome":"landed"}
+{"ts":"2026-12-15T12:00:00Z","event":"outcome","run_id":"c1","result":"landed","landed_added":100,"landed_removed":20}
+{"ts":"2026-12-16T09:00:00Z","event":"start","run_id":"c2","agent":"Codex","model":"gpt-x","task":"A2","role":"code"}
+{"ts":"2026-12-16T09:30:00Z","event":"end","run_id":"c2","agent":"Codex","exit":1,"wall_s":1800,"cost_usd":1}
+{"ts":"2026-12-16T10:00:00Z","event":"verdict","run_id":"c2","verdict":"not_done","outcome":"failed"}
+{"ts":"2026-12-16T10:05:00Z","event":"outcome","run_id":"c2","result":"failed"}
+{"ts":"2026-12-17T09:00:00Z","event":"start","run_id":"c3","agent":"Codex","model":"gpt-x","task":"A3","role":"test"}
+{"ts":"2026-12-17T09:20:00Z","event":"end","run_id":"c3","exit":0,"wall_s":1200,"cost_usd":2}
+{"ts":"2026-12-17T10:00:00Z","event":"outcome","run_id":"c3","result":"landed","landed_added":10,"landed_removed":0}
+{"ts":"2026-12-16T09:00:00Z","event":"start","run_id":"k1","agent":"Claude","model":"opus","task":"B1"}
+{"ts":"2026-12-16T09:10:00Z","event":"end","run_id":"k1","exit":0,"wall_s":600,"cost_usd":7}
+{"ts":"2026-12-16T09:20:00Z","event":"outcome","run_id":"k1","result":"landed","landed_added":500,"landed_removed":0}
+{"ts":"2026-12-19T09:00:00Z","event":"start","run_id":"c9","agent":"Codex","model":"gpt-x","task":"A9"}
+{"ts":"2026-12-19T09:20:00Z","event":"end","run_id":"c9","exit":0,"wall_s":1200,"cost_usd":40}

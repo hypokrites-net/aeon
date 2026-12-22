@@ -1,0 +1,4 @@
+{"event":"correct","run_id":"sample","files":2}
+{"event":"verdict","run_id":"sample","check":"pass","verdict":"done","outcome":"changed"}
+{"event":"outcome","run_id":"sample","result":"landed","commit":"abc1234","undo_checked":2,"undo_survived":0,"fix_of":"earlier","landed_added":9}
+{"event":"task-end","run_id":"review","agent":"Claude","result":"done","serves":["sample"]}

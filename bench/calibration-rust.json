@@ -1,0 +1,343 @@
+{
+  "suite": "calibration-rust",
+  "version": 3,
+  "note": "A1-BENCH Rust calibration suite for aeon tune (T662; v2: 20 tasks; v3: every example fails on its snapshot, checked by `aeon bench verify`): small graded Rust tasks written for this suite (not textbook classics), answers never shown, hidden tests (checks); each task's example is the one visible test, inlined by the T2/T3 templates.",
+  "tasks": [
+    {
+      "id": "quota_left",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix quota_left: after each use it returns what is left of cap, never below zero (it panics once the uses pass cap).",
+      "snapshot": "pub fn quota_left(used: &[u64], cap: u64) -> Vec<u64> {\n    let mut spent = 0;\n    used.iter()\n        .map(|u| {\n            spent += u;\n            cap - spent\n        })\n        .collect()\n}\n",
+      "answer": "pub fn quota_left(used: &[u64], cap: u64) -> Vec<u64> {\n    let mut spent: u64 = 0;\n    used.iter()\n        .map(|u| {\n            spent = spent.saturating_add(*u);\n            cap.saturating_sub(spent)\n        })\n        .collect()\n}\n",
+      "checks": [
+        "assert_eq!(quota_left(&[3, 4], 10), vec![7, 3]);",
+        "assert_eq!(quota_left(&[6, 6, 1], 10), vec![4, 0, 0]);",
+        "assert_eq!(quota_left(&[], 5), Vec::<u64>::new());",
+        "assert_eq!(quota_left(&[u64::MAX, 1], 2), vec![0, 0]);"
+      ],
+      "example": "assert_eq!(quota_left(&[5, 9], 8), vec![3, 0]);"
+    },
+    {
+      "id": "span_minutes",
+      "file": "solution",
+      "language": "rust",
+      "skill": "feature",
+      "size": "small",
+      "task": "Implement span_minutes: parse a span like 2h05m, 45m or 3h into minutes. Hours come before minutes, each part is digits then its letter, at least one part; anything else is None.",
+      "snapshot": "pub fn span_minutes(s: &str) -> Option<u32> {\n    let _ = s;\n    todo!()\n}\n",
+      "answer": "pub fn span_minutes(s: &str) -> Option<u32> {\n    let (h, rest) = match s.split_once('h') {\n        Some((h, r)) => (Some(h), r),\n        None => (None, s),\n    };\n    let m = if rest.is_empty() { None } else { Some(rest.strip_suffix('m')?) };\n    if h.is_none() && m.is_none() {\n        return None;\n    }\n    let num = |x: &str| -> Option<u32> {\n        if x.is_empty() || !x.bytes().all(|b| b.is_ascii_digit()) {\n            None\n        } else {\n            x.parse().ok()\n        }\n    };\n    let hours = match h { Some(h) => num(h)?, None => 0 };\n    let mins = match m { Some(m) => num(m)?, None => 0 };\n    hours.checked_mul(60)?.checked_add(mins)\n}\n",
+      "checks": [
+        "assert_eq!(span_minutes(\"2h05m\"), Some(125));",
+        "assert_eq!(span_minutes(\"45m\"), Some(45));",
+        "assert_eq!(span_minutes(\"3h\"), Some(180));",
+        "assert_eq!(span_minutes(\"\"), None);",
+        "assert_eq!(span_minutes(\"1m2h\"), None);",
+        "assert_eq!(span_minutes(\"2h5\"), None);",
+        "assert_eq!(span_minutes(\"h\"), None);"
+      ],
+      "example": "assert_eq!(span_minutes(\"1h30m\"), Some(90));"
+    },
+    {
+      "id": "widest_step",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix widest_step: return the index i of the neighbours xs[i], xs[i + 1] whose absolute difference is largest, the first such pair on a tie; None for fewer than two items.",
+      "snapshot": "pub fn widest_step(xs: &[i64]) -> Option<usize> {\n    let mut best: Option<(usize, i64)> = None;\n    for i in 1..xs.len() {\n        let d = xs[i] - xs[i - 1];\n        if best.is_none_or(|(_, b)| d >= b) {\n            best = Some((i - 1, d));\n        }\n    }\n    best.map(|(i, _)| i)\n}\n",
+      "answer": "pub fn widest_step(xs: &[i64]) -> Option<usize> {\n    let mut best: Option<(usize, u64)> = None;\n    for i in 1..xs.len() {\n        let d = xs[i].abs_diff(xs[i - 1]);\n        if best.is_none_or(|(_, b)| d > b) {\n            best = Some((i - 1, d));\n        }\n    }\n    best.map(|(i, _)| i)\n}\n",
+      "checks": [
+        "assert_eq!(widest_step(&[5, 1, 2]), Some(0));",
+        "assert_eq!(widest_step(&[0, 3, 0, 3]), Some(0));",
+        "assert_eq!(widest_step(&[7]), None);",
+        "assert_eq!(widest_step(&[]), None);",
+        "assert_eq!(widest_step(&[i64::MIN, i64::MAX]), Some(0));"
+      ],
+      "example": "assert_eq!(widest_step(&[9, 1, 2]), Some(0));"
+    },
+    {
+      "id": "pad_columns",
+      "file": "solution",
+      "language": "rust",
+      "skill": "feature",
+      "size": "small",
+      "task": "Implement pad_columns: pad each column to its widest cell (counting chars) and join the cells of a row with two spaces; no line ends in a space; a short row just has fewer cells.",
+      "snapshot": "pub fn pad_columns(rows: &[Vec<&str>]) -> Vec<String> {\n    rows.iter().map(|r| r.join(\" \")).collect()\n}\n",
+      "answer": "pub fn pad_columns(rows: &[Vec<&str>]) -> Vec<String> {\n    let mut w: Vec<usize> = Vec::new();\n    for r in rows {\n        for (i, c) in r.iter().enumerate() {\n            let n = c.chars().count();\n            if i == w.len() {\n                w.push(n);\n            } else if n > w[i] {\n                w[i] = n;\n            }\n        }\n    }\n    rows.iter()\n        .map(|r| {\n            let mut s = String::new();\n            for (i, c) in r.iter().enumerate() {\n                if i > 0 {\n                    s.push_str(\"  \");\n                }\n                s.push_str(c);\n                for _ in c.chars().count()..w[i] {\n                    s.push(' ');\n                }\n            }\n            s.trim_end().to_string()\n        })\n        .collect()\n}\n",
+      "checks": [
+        "assert_eq!(pad_columns(&[vec![\"a\", \"bbb\"], vec![\"cc\", \"d\"]]), vec![\"a   bbb\", \"cc  d\"]);",
+        "assert_eq!(pad_columns(&[vec![\"x\", \"y\", \"z\"], vec![\"long\"]]), vec![\"x     y  z\", \"long\"]);",
+        "assert_eq!(pad_columns(&[vec![\"é\", \"b\"], vec![\"ab\", \"c\"]]), vec![\"é   b\", \"ab  c\"]);",
+        "assert_eq!(pad_columns(&[]), Vec::<String>::new());"
+      ],
+      "example": "assert_eq!(pad_columns(&[vec![\"k\", \"v\"], vec![\"key\", \"v\"]]), vec![\"k    v\", \"key  v\"]);"
+    },
+    {
+      "id": "bucket_counts",
+      "file": "solution",
+      "language": "rust",
+      "skill": "feature",
+      "size": "small",
+      "task": "Implement bucket_counts: count values per bucket of the given width (buckets start at multiples of width) and return (start, count) for the non-empty buckets in ascending order; width 0 gives an empty list.",
+      "snapshot": "pub fn bucket_counts(xs: &[u32], width: u32) -> Vec<(u32, usize)> {\n    let _ = (xs, width);\n    Vec::new()\n}\n",
+      "answer": "pub fn bucket_counts(xs: &[u32], width: u32) -> Vec<(u32, usize)> {\n    if width == 0 {\n        return Vec::new();\n    }\n    let mut m = std::collections::BTreeMap::new();\n    for x in xs {\n        *m.entry(x / width * width).or_insert(0usize) += 1;\n    }\n    m.into_iter().collect()\n}\n",
+      "checks": [
+        "assert_eq!(bucket_counts(&[1, 12, 5, 19, 10], 10), vec![(0, 2), (10, 3)]);",
+        "assert_eq!(bucket_counts(&[7], 0), vec![]);",
+        "assert_eq!(bucket_counts(&[], 5), vec![]);",
+        "assert_eq!(bucket_counts(&[u32::MAX], 10), vec![(4294967290, 1)]);",
+        "assert_eq!(bucket_counts(&[3, 3, 9], 3), vec![(3, 2), (9, 1)]);"
+      ],
+      "example": "assert_eq!(bucket_counts(&[4, 6], 5), vec![(0, 1), (5, 1)]);"
+    },
+    {
+      "id": "mask_digits",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix mask_digits: it panics when keep is larger than the number of digits; then nothing is masked.",
+      "snapshot": "pub fn mask_digits(s: &str, keep: usize) -> String {\n    let n = s.chars().filter(|c| c.is_ascii_digit()).count();\n    let mut seen = 0;\n    s.chars()\n        .map(|c| {\n            if !c.is_ascii_digit() {\n                return c;\n            }\n            seen += 1;\n            if seen > n - keep { c } else { '#' }\n        })\n        .collect()\n}\n",
+      "answer": "pub fn mask_digits(s: &str, keep: usize) -> String {\n    let n = s.chars().filter(|c| c.is_ascii_digit()).count();\n    let mut seen = 0;\n    s.chars()\n        .map(|c| {\n            if !c.is_ascii_digit() {\n                return c;\n            }\n            seen += 1;\n            if seen > n.saturating_sub(keep) { c } else { '#' }\n        })\n        .collect()\n}\n",
+      "checks": [
+        "assert_eq!(mask_digits(\"12-34\", 2), \"##-34\");",
+        "assert_eq!(mask_digits(\"a1b2\", 5), \"a1b2\");",
+        "assert_eq!(mask_digits(\"\", 1), \"\");",
+        "assert_eq!(mask_digits(\"9999\", 0), \"####\");"
+      ],
+      "example": "assert_eq!(mask_digits(\"12\", 3), \"12\");"
+    },
+    {
+      "id": "ledger_total",
+      "file": "solution",
+      "language": "rust",
+      "skill": "feature",
+      "size": "small",
+      "task": "Implement ledger_total: each line is +N or -N with N digits only; blank lines and lines starting with # are skipped (after trimming); return the sum, or Err with the index of the first other line.",
+      "snapshot": "pub fn ledger_total(lines: &[&str]) -> Result<i64, usize> {\n    let _ = lines;\n    todo!()\n}\n",
+      "answer": "pub fn ledger_total(lines: &[&str]) -> Result<i64, usize> {\n    let mut t: i64 = 0;\n    for (i, l) in lines.iter().enumerate() {\n        let l = l.trim();\n        if l.is_empty() || l.starts_with('#') {\n            continue;\n        }\n        let v = if let Some(d) = l.strip_prefix('+') {\n            d\n        } else if let Some(d) = l.strip_prefix('-') {\n            d\n        } else {\n            return Err(i);\n        };\n        if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {\n            return Err(i);\n        }\n        let n: i64 = v.parse().map_err(|_| i)?;\n        t = if l.starts_with('-') { t.checked_sub(n) } else { t.checked_add(n) }.ok_or(i)?;\n    }\n    Ok(t)\n}\n",
+      "checks": [
+        "assert_eq!(ledger_total(&[\"+12\", \"-5\", \"\", \"# x\", \" +1 \"]), Ok(8));",
+        "assert_eq!(ledger_total(&[\"+1\", \"3\"]), Err(1));",
+        "assert_eq!(ledger_total(&[\"+\"]), Err(0));",
+        "assert_eq!(ledger_total(&[]), Ok(0));",
+        "assert_eq!(ledger_total(&[\"-2\", \"+-1\"]), Err(1));"
+      ],
+      "example": "assert_eq!(ledger_total(&[\"+4\", \"-1\"]), Ok(3));"
+    },
+    {
+      "id": "squash_repeats",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix squash_repeats: drop a word equal to the word before it ignoring case (it compares case now), keeping the first spelling.",
+      "snapshot": "pub fn squash_repeats(words: &[&str]) -> Vec<String> {\n    let mut out: Vec<String> = Vec::new();\n    for w in words {\n        if out.last().map(String::as_str) != Some(*w) {\n            out.push(w.to_string());\n        }\n    }\n    out\n}\n",
+      "answer": "pub fn squash_repeats(words: &[&str]) -> Vec<String> {\n    let mut out: Vec<String> = Vec::new();\n    for w in words {\n        if !out.last().is_some_and(|l| l.to_lowercase() == w.to_lowercase()) {\n            out.push(w.to_string());\n        }\n    }\n    out\n}\n",
+      "checks": [
+        "assert_eq!(squash_repeats(&[\"Go\", \"go\", \"GO\", \"stop\", \"go\"]), vec![\"Go\", \"stop\", \"go\"]);",
+        "assert_eq!(squash_repeats(&[]), Vec::<String>::new());",
+        "assert_eq!(squash_repeats(&[\"a\", \"b\", \"a\"]), vec![\"a\", \"b\", \"a\"]);",
+        "assert_eq!(squash_repeats(&[\"Ünd\", \"üND\"]), vec![\"Ünd\"]);"
+      ],
+      "example": "assert_eq!(squash_repeats(&[\"x\", \"X\", \"y\"]), vec![\"x\", \"y\"]);"
+    },
+    {
+      "id": "retry_after",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix retry_after: the delay is base * 2^attempt, capped at cap, and never overflows (it panics for large attempts).",
+      "snapshot": "pub fn retry_after(attempt: u32, base: u64, cap: u64) -> u64 {\n    (base * 2u64.pow(attempt)).min(cap)\n}\n",
+      "answer": "pub fn retry_after(attempt: u32, base: u64, cap: u64) -> u64 {\n    2u64.checked_pow(attempt)\n        .and_then(|m| base.checked_mul(m))\n        .map_or(cap, |d| d.min(cap))\n}\n",
+      "checks": [
+        "assert_eq!(retry_after(70, 1, 500), 500);",
+        "assert_eq!(retry_after(3, 5, 1000), 40);",
+        "assert_eq!(retry_after(63, 4, 9), 9);",
+        "assert_eq!(retry_after(0, 7, 100), 7);"
+      ],
+      "example": "assert_eq!(retry_after(64, 1, 50), 50);"
+    },
+    {
+      "id": "split_cents",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix split_cents: split total into n shares that sum to total and differ by at most one, larger shares first; n = 0 gives an empty Vec.",
+      "snapshot": "pub fn split_cents(total: u64, n: usize) -> Vec<u64> {\n    vec![total / n as u64; n]\n}\n",
+      "answer": "pub fn split_cents(total: u64, n: usize) -> Vec<u64> {\n    if n == 0 {\n        return Vec::new();\n    }\n    let (q, r) = (total / n as u64, (total % n as u64) as usize);\n    (0..n).map(|i| q + u64::from(i < r)).collect()\n}\n",
+      "checks": [
+        "assert_eq!(split_cents(100, 3), vec![34, 33, 33]);",
+        "assert_eq!(split_cents(2, 4), vec![1, 1, 0, 0]);",
+        "assert_eq!(split_cents(9, 0), Vec::<u64>::new());"
+      ],
+      "example": "assert_eq!(split_cents(10, 4), vec![3, 3, 2, 2]);"
+    },
+    {
+      "id": "header_case",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix header_case: each '-'-separated part gets its first letter upper-case and the rest lower-case ('x-API-key' -> 'X-Api-Key').",
+      "snapshot": "pub fn header_case(name: &str) -> String {\n    name.split('-')\n        .map(|p| {\n            let mut c = p.chars();\n            c.next().map(|f| f.to_ascii_uppercase().to_string() + c.as_str()).unwrap_or_default()\n        })\n        .collect::<Vec<_>>()\n        .join(\"-\")\n}\n",
+      "answer": "pub fn header_case(name: &str) -> String {\n    name.split('-')\n        .map(|p| {\n            let mut c = p.chars();\n            c.next()\n                .map(|f| f.to_ascii_uppercase().to_string() + &c.as_str().to_ascii_lowercase())\n                .unwrap_or_default()\n        })\n        .collect::<Vec<_>>()\n        .join(\"-\")\n}\n",
+      "checks": [
+        "assert_eq!(header_case(\"x-API-key\"), \"X-Api-Key\");",
+        "assert_eq!(header_case(\"ETAG\"), \"Etag\");",
+        "assert_eq!(header_case(\"\"), \"\");"
+      ],
+      "example": "assert_eq!(header_case(\"CONTENT-type\"), \"Content-Type\");"
+    },
+    {
+      "id": "parse_duration",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix parse_duration: text like \"1h30m\", \"2m5s\" or \"45s\" (units h, m, s, each at most once, in that order) becomes seconds; anything else is None.",
+      "snapshot": "pub fn parse_duration(text: &str) -> Option<u64> {\n    let mut total = 0;\n    let mut num = String::new();\n    for c in text.chars() {\n        if c.is_ascii_digit() {\n            num.push(c);\n        } else {\n            let n: u64 = num.parse().ok()?;\n            num.clear();\n            total += match c {\n                'h' => n * 3600,\n                'm' => n * 60,\n                _ => return None,\n            };\n        }\n    }\n    Some(total)\n}\n",
+      "answer": "pub fn parse_duration(text: &str) -> Option<u64> {\n    let mut total = 0u64;\n    let mut num = String::new();\n    let mut last = 0;\n    for c in text.chars() {\n        if c.is_ascii_digit() {\n            num.push(c);\n            continue;\n        }\n        let n: u64 = num.parse().ok()?;\n        num.clear();\n        let (rank, unit) = match c {\n            'h' => (1, 3600),\n            'm' => (2, 60),\n            's' => (3, 1),\n            _ => return None,\n        };\n        if rank <= last {\n            return None;\n        }\n        last = rank;\n        total = total.checked_add(n.checked_mul(unit)?)?;\n    }\n    (num.is_empty() && last > 0).then_some(total)\n}\n",
+      "checks": [
+        "assert_eq!(parse_duration(\"2m5s\"), Some(125));",
+        "assert_eq!(parse_duration(\"45s\"), Some(45));",
+        "assert_eq!(parse_duration(\"5m1h\"), None);",
+        "assert_eq!(parse_duration(\"12\"), None);",
+        "assert_eq!(parse_duration(\"\"), None);"
+      ],
+      "example": "assert_eq!(parse_duration(\"1m30s\"), Some(90));"
+    },
+    {
+      "id": "page_of",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix page_of: page is 1-based; return that page of `size` items, or an empty Vec when page is 0 or past the end (it is 0-based and panics past the end).",
+      "snapshot": "pub fn page_of<T: Clone>(items: &[T], page: usize, size: usize) -> Vec<T> {\n    items[page * size..((page + 1) * size).min(items.len())].to_vec()\n}\n",
+      "answer": "pub fn page_of<T: Clone>(items: &[T], page: usize, size: usize) -> Vec<T> {\n    if page == 0 {\n        return Vec::new();\n    }\n    items.iter().skip((page - 1).saturating_mul(size)).take(size).cloned().collect()\n}\n",
+      "checks": [
+        "assert_eq!(page_of(&[1, 2, 3, 4, 5], 3, 2), vec![5]);",
+        "assert_eq!(page_of(&[1, 2], 0, 2), Vec::<i32>::new());",
+        "assert_eq!(page_of(&[1, 2], 9, 2), Vec::<i32>::new());"
+      ],
+      "example": "assert_eq!(page_of(&['a', 'b', 'c'], 1, 2), vec!['a', 'b']);"
+    },
+    {
+      "id": "longest_streak",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix longest_streak: days is sorted and may repeat; return the longest run of consecutive day numbers (repeats neither break nor extend a run).",
+      "snapshot": "pub fn longest_streak(days: &[i32]) -> usize {\n    let mut best = 0;\n    let mut run = 0;\n    for (i, d) in days.iter().enumerate() {\n        run = if i > 0 && *d == days[i - 1] + 1 { run + 1 } else { 1 };\n        best = best.max(run);\n    }\n    best\n}\n",
+      "answer": "pub fn longest_streak(days: &[i32]) -> usize {\n    let mut best = 0;\n    let mut run = 0;\n    for (i, d) in days.iter().enumerate() {\n        if i > 0 && *d == days[i - 1] {\n            continue;\n        }\n        run = if i > 0 && *d == days[i - 1] + 1 { run + 1 } else { 1 };\n        best = best.max(run);\n    }\n    best\n}\n",
+      "checks": [
+        "assert_eq!(longest_streak(&[1, 2, 2, 3, 7, 8]), 3);",
+        "assert_eq!(longest_streak(&[]), 0);",
+        "assert_eq!(longest_streak(&[4, 4, 4]), 1);"
+      ],
+      "example": "assert_eq!(longest_streak(&[5, 6, 6, 7]), 3);"
+    },
+    {
+      "id": "common_dir",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix common_dir: the longest common directory of '/'-separated file paths, compared by whole components (\"a/bc/x\" and \"a/bd/y\" share \"a\"); empty when none.",
+      "snapshot": "pub fn common_dir(paths: &[&str]) -> String {\n    let first = paths[0];\n    let mut i = 0;\n    while paths.iter().all(|p| p.as_bytes().get(i) == first.as_bytes().get(i) && i < first.len()) {\n        i += 1;\n    }\n    first[..i].to_string()\n}\n",
+      "answer": "pub fn common_dir(paths: &[&str]) -> String {\n    let dirs: Vec<Vec<&str>> = paths\n        .iter()\n        .map(|p| {\n            let mut v: Vec<&str> = p.split('/').collect();\n            v.pop();\n            v\n        })\n        .collect();\n    let Some(first) = dirs.first() else {\n        return String::new();\n    };\n    let n = (0..first.len())\n        .take_while(|&i| dirs.iter().all(|d| d.get(i) == Some(&first[i])))\n        .count();\n    first[..n].join(\"/\")\n}\n",
+      "checks": [
+        "assert_eq!(common_dir(&[\"a/bc/x\", \"a/bd/y\"]), \"a\");",
+        "assert_eq!(common_dir(&[\"a/b/c\", \"a/b/d\"]), \"a/b\");",
+        "assert_eq!(common_dir(&[\"x/1\", \"y/1\"]), \"\");"
+      ],
+      "example": "assert_eq!(common_dir(&[\"src/app/main.rs\", \"src/app/util.rs\"]), \"src/app\");"
+    },
+    {
+      "id": "mask_email",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix mask_email: keep the first character of the local part and replace each other local character with one '*'; the domain is unchanged.",
+      "snapshot": "pub fn mask_email(addr: &str) -> String {\n    let (local, domain) = addr.split_once('@').unwrap();\n    format!(\"{}***@{domain}\", &local[..1])\n}\n",
+      "answer": "pub fn mask_email(addr: &str) -> String {\n    let (local, domain) = addr.split_once('@').unwrap();\n    let mut c = local.chars();\n    let first = c.next().map(String::from).unwrap_or_default();\n    format!(\"{first}{}@{domain}\", \"*\".repeat(c.count()))\n}\n",
+      "checks": [
+        "assert_eq!(mask_email(\"alice@x.io\"), \"a****@x.io\");",
+        "assert_eq!(mask_email(\"b@y.org\"), \"b@y.org\");"
+      ],
+      "example": "assert_eq!(mask_email(\"tom@mail.net\"), \"t**@mail.net\");"
+    },
+    {
+      "id": "newest_tag",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix newest_tag: tags look like \"v1.10.0\"; return the newest by numeric version (not text order), or None for no tags.",
+      "snapshot": "pub fn newest_tag(tags: &[&str]) -> Option<String> {\n    tags.iter().max().map(|t| t.to_string())\n}\n",
+      "answer": "pub fn newest_tag(tags: &[&str]) -> Option<String> {\n    tags.iter()\n        .max_by_key(|t| {\n            t.trim_start_matches('v')\n                .split('.')\n                .map(|p| p.parse::<u64>().unwrap_or(0))\n                .collect::<Vec<_>>()\n        })\n        .map(|t| t.to_string())\n}\n",
+      "checks": [
+        "assert_eq!(newest_tag(&[\"v1.9.0\", \"v1.10.0\", \"v1.2.3\"]).as_deref(), Some(\"v1.10.0\"));",
+        "assert_eq!(newest_tag(&[\"v2.0.0\", \"v10.0.0\"]).as_deref(), Some(\"v10.0.0\"));",
+        "assert_eq!(newest_tag(&[]), None);"
+      ],
+      "example": "assert_eq!(newest_tag(&[\"v0.9.1\", \"v0.10.0\"]).as_deref(), Some(\"v0.10.0\"));"
+    },
+    {
+      "id": "days_until",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix days_until: days are 0-6 (Monday = 0); return the days until the next `weekday` strictly after `day` (the same weekday is 7 days away).",
+      "snapshot": "pub fn days_until(day: u8, weekday: u8) -> u8 {\n    (weekday + 7 - day) % 7\n}\n",
+      "answer": "pub fn days_until(day: u8, weekday: u8) -> u8 {\n    (weekday + 6 - day) % 7 + 1\n}\n",
+      "checks": [
+        "assert_eq!(days_until(2, 2), 7);",
+        "assert_eq!(days_until(5, 0), 2);",
+        "assert_eq!(days_until(0, 6), 6);"
+      ],
+      "example": "assert_eq!(days_until(4, 4), 7);"
+    },
+    {
+      "id": "trim_tail",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix trim_tail: keep only the last `keep` non-blank lines (whitespace-only lines are dropped first); keep = 0 gives an empty Vec.",
+      "snapshot": "pub fn trim_tail(lines: &[&str], keep: usize) -> Vec<String> {\n    lines[lines.len() - keep..].iter().map(|l| l.to_string()).collect()\n}\n",
+      "answer": "pub fn trim_tail(lines: &[&str], keep: usize) -> Vec<String> {\n    let kept: Vec<&str> = lines.iter().copied().filter(|l| !l.trim().is_empty()).collect();\n    kept[kept.len().saturating_sub(keep)..].iter().map(|l| l.to_string()).collect()\n}\n",
+      "checks": [
+        "assert_eq!(trim_tail(&[\"a\", \"\", \"b\", \" \", \"c\"], 2), vec![\"b\", \"c\"]);",
+        "assert_eq!(trim_tail(&[\"a\"], 5), vec![\"a\"]);",
+        "assert_eq!(trim_tail(&[\"a\", \"b\"], 0), Vec::<String>::new());"
+      ],
+      "example": "assert_eq!(trim_tail(&[\"x\", \" \", \"y\"], 2), vec![\"x\", \"y\"]);"
+    },
+    {
+      "id": "order_total",
+      "file": "solution",
+      "language": "rust",
+      "skill": "fix",
+      "size": "small",
+      "task": "Fix order_total: the unit price is 10 for 1-9 items, 8 for 10-49 and 6 for 50 or more; return qty times that price.",
+      "snapshot": "pub fn order_total(qty: u32) -> u32 {\n    match qty {\n        q if q > 50 => q * 6,\n        q if q > 10 => q * 8,\n        q => q * 10,\n    }\n}\n",
+      "answer": "pub fn order_total(qty: u32) -> u32 {\n    match qty {\n        q if q >= 50 => q * 6,\n        q if q >= 10 => q * 8,\n        q => q * 10,\n    }\n}\n",
+      "checks": [
+        "assert_eq!(order_total(50), 300);",
+        "assert_eq!(order_total(9), 90);",
+        "assert_eq!(order_total(49), 392);"
+      ],
+      "example": "assert_eq!(order_total(10), 80);"
+    }
+  ]
+}

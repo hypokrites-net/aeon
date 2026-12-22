@@ -1,0 +1,30 @@
+{
+  "data": {
+    "append": false,
+    "artifact": {
+      "artifactId": "T1347q-remarks",
+      "name": "remarks",
+      "parts": [
+        {
+          "text": "Split the parser; one test was flaky."
+        }
+      ]
+    },
+    "contextId": "O14",
+    "lastChunk": true,
+    "taskId": "T1347q"
+  },
+  "datacontenttype": "application/json",
+  "id": "r1-0005",
+  "lmagent": "Codex",
+  "lmeffort": "medium",
+  "lmmodel": "gpt-6.3-astra",
+  "lmproject": "AI M&C.Aeon",
+  "lmrun": "r1",
+  "lmtask": "T1347q",
+  "source": "/aeon/run/r1",
+  "specversion": "1.0",
+  "subject": "T1347q",
+  "time": "2026-12-21T10:00:05.000Z",
+  "type": "a2a.v1.TaskArtifactUpdateEvent"
+}

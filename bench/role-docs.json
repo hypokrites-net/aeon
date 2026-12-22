@@ -1,0 +1,412 @@
+{
+  "suite": "role-docs",
+  "role": "ui-docs",
+  "version": 1,
+  "template": "docs-v1",
+  "tasks": [
+    {
+      "id": "archive-export",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "small",
+      "task": "Audit the instructions for exporting a project archive.",
+      "file": "archive-export.md",
+      "page": "# Export a project\n## Prepare\nChoose a project you own.\nAllow 500 MB of free space.\n## Download\nOpen the project menu.\nChoose **Export ZIP**.\nSave the file to disk.\n## Troubleshoot\nRead [Export errors](errors.md#exports).\n",
+      "checklist": [
+        "missing_section: A Verify section must follow Download.",
+        "inconsistent_label: The menu action is named Export ZIP.",
+        "wrong_value: Preparation must call for 500 MB of free space.",
+        "broken_link: The errors guide is at errors.md#exports."
+      ],
+      "defects": [
+        {"file": "archive-export.md", "line": 5, "kind": "missing_section"}
+      ]
+    },
+    {
+      "id": "queue-panel",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "small",
+      "task": "Check the queue controls against the release specification.",
+      "file": "queue-panel.html",
+      "page": "<main>\n<h1>Job queue</h1>\n<section>\n<h2>Active jobs</h2>\n<p>Up to 8 jobs run at once.</p>\n<button aria-label=\"Reload jobs\">↻</button>\n</section>\n<section>\n<h2>Waiting jobs</h2>\n<button>Clear waiting</button>\n<a href=\"/help/queue\">Queue help</a>\n</section>\n</main>\n",
+      "checklist": [
+        "accessibility_label: The refresh icon must have aria-label 'Refresh jobs'.",
+        "wrong_value: No more than four jobs may run at once. Show this limit.",
+        "broken_link: Queue help must target /help/queue.",
+        "inconsistent_label: The bulk action must read Clear waiting."
+      ],
+      "defects": [
+        {"file": "queue-panel.html", "line": 5, "kind": "wrong_value"},
+        {"file": "queue-panel.html", "line": 6, "kind": "accessibility_label"}
+      ]
+    },
+    {
+      "id": "quick-filter",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "small",
+      "task": "Check the keyboard guide for the filter bar.",
+      "file": "quick-filter.md",
+      "page": "# Filter the list\n## Open\nPress Ctrl+F.\nThe cursor moves to **Filter**.\n## Narrow results\nType a project name.\nSelect **Apply filter**.\n![Filter bar showing one matching project](filter.png)\n## Clear\nSelect **Reset** to show all projects.\nSee [Shortcuts](keys.md#filter).\n",
+      "checklist": [
+        "inconsistent_label: Use Apply filter to submit and Clear filter to remove the filter.",
+        "accessibility_label: The screenshot alt text must mention one matching project.",
+        "missing_section: A Clear section must follow Narrow results.",
+        "broken_link: The Shortcuts link must point to keys.md#filter.",
+        "wrong_value: Ctrl+F opens the filter."
+      ],
+      "defects": [
+        {"file": "quick-filter.md", "line": 10, "kind": "inconsistent_label"}
+      ]
+    },
+    {
+      "id": "trip-planner",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "small",
+      "task": "Review the trip summary and its in-page navigation.",
+      "file": "trip-planner.html",
+      "page": "<main>\n<h1>Plan a trip</h1>\n<nav>\n<a href=\"#stops\">Stops</a>\n<a href=\"#fare\">Fares</a>\n</nav>\n<h2 id=\"stops\">Stops</h2>\n<p>Choose up to six stops.</p>\n<button aria-label=\"Add stop\">+</button>\n<h2 id=\"fares\">Fares</h2>\n<p>Children under five ride free.</p>\n<button>Save route</button>\n</main>\n",
+      "checklist": [
+        "broken_link: Each navigation fragment must match an id on this page. Report the link line.",
+        "missing_section: A Fares section must follow Stops.",
+        "inconsistent_label: The save button must say Save trip.",
+        "wrong_value: Allow up to six stops. Riders under five ride free.",
+        "accessibility_label: The plus button must have aria-label 'Add stop'."
+      ],
+      "defects": [
+        {"file": "trip-planner.html", "line": 5, "kind": "broken_link"},
+        {"file": "trip-planner.html", "line": 12, "kind": "inconsistent_label"}
+      ]
+    },
+    {
+      "id": "retry-policy",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "small",
+      "task": "Check the retry policy reference. Durations in the table are in seconds.",
+      "file": "retry-policy.md",
+      "page": "# Retry policy\n## Defaults\n| Setting | Seconds |\n| --- | ---: |\n| Initial delay | 2 |\n| Maximum delay | 30 |\n## Example\nAfter each failure, double the last delay up to the maximum.\nThe first five waits are 2, 4, 8, 16 and 32 seconds.\n## Related\n[Timeouts](network.md#timeouts)\n",
+      "checklist": [
+        "wrong_value: The initial delay is two seconds and the cap is 30 seconds. Each example wait must follow the doubling rule and cap.",
+        "missing_section: An Example section must follow Defaults.",
+        "broken_link: Timeouts is at network.md#timeouts.",
+        "inconsistent_label: Use Initial delay and Maximum delay as the setting names."
+      ],
+      "defects": [
+        {"file": "retry-policy.md", "line": 9, "kind": "wrong_value"}
+      ]
+    },
+    {
+      "id": "photo-card",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "small",
+      "task": "Check a gallery card for the public collection.",
+      "file": "photo-card.html",
+      "page": "<article>\n<h2>Harbor at dawn</h2>\n<img src=\"pier.jpg\" alt=\"\">\n<p>J. Lee, 2024</p>\n<button aria-label=\"Save photo\">☆</button>\n<h3>Prints</h3>\n<p>Available in 20 × 30 cm.</p>\n<a href=\"/prints/harbor\">View prints</a>\n<footer>\n<img src=\"wave.svg\" alt=\"\">\n</footer>\n</article>\n",
+      "checklist": [
+        "accessibility_label: The photo alt text must describe the pier at sunrise. The decorative wave must have empty alt text. The star button needs aria-label 'Save photo'.",
+        "broken_link: The prints page is /prints/harbor.",
+        "wrong_value: The print size is 20 × 30 cm.",
+        "inconsistent_label: The prints link must say View prints."
+      ],
+      "defects": [
+        {"file": "photo-card.html", "line": 3, "kind": "accessibility_label"}
+      ]
+    },
+    {
+      "id": "import-csv",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "small",
+      "task": "Review the migration guide for a CSV address book.",
+      "file": "import-csv.md",
+      "page": "# Move your contacts\n## File format\nUse UTF-8 and a comma delimiter.\nThe first row must contain name,email.\n## Upload\nSelect **Import contacts**.\nChoose a file of up to 25 MB.\n![Mapping preview](preview.png)\n## Troubleshooting\n[Download a sample](samples/contacts.csv)\n",
+      "checklist": [
+        "broken_link: The only sample is samples/contact-list.csv.",
+        "missing_section: A Map columns section must follow Upload.",
+        "accessibility_label: The preview image must have alt text 'Mapping preview'.",
+        "inconsistent_label: The action is named Import contacts.",
+        "wrong_value: The upload limit is 20 MB. Use UTF-8 and comma separators."
+      ],
+      "defects": [
+        {"file": "import-csv.md", "line": 10, "kind": "broken_link"},
+        {"file": "import-csv.md", "line": 5, "kind": "missing_section"},
+        {"file": "import-csv.md", "line": 7, "kind": "wrong_value"}
+      ]
+    },
+    {
+      "id": "event-signup",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "small",
+      "task": "Review an event registration form before publication.",
+      "file": "event-signup.html",
+      "page": "<form>\n<h1>Workshop registration</h1>\n<h2>Contact</h2>\n<label for=\"name\">Full name</label>\n<input id=\"name\">\n<label for=\"mail\">Email address</label>\n<input id=\"email\" type=\"email\">\n<h2>Seats</h2>\n<input aria-label=\"Seats\" type=\"number\" min=\"1\" max=\"3\">\n<a href=\"/events/terms\">Terms</a>\n<button>Book tickets</button>\n</form>\n",
+      "checklist": [
+        "inconsistent_label: The submit button must read Reserve seats.",
+        "accessibility_label: Each label's for attribute must match its input id. Report the label line. The numeric input needs aria-label 'Seats'.",
+        "wrong_value: Bookings allow one to three seats inclusive.",
+        "broken_link: Terms are at /events/terms.",
+        "missing_section: Seats must follow Contact."
+      ],
+      "defects": [
+        {"file": "event-signup.html", "line": 11, "kind": "inconsistent_label"},
+        {"file": "event-signup.html", "line": 6, "kind": "accessibility_label"}
+      ]
+    },
+    {
+      "id": "offline-maps",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "small",
+      "task": "Review the offline maps manual against the current app.",
+      "file": "offline-maps.md",
+      "page": "# Save a map\n## Download\nOpen **Offline maps**.\nTap **Save area**.\nDownloads expire after 30 days.\n## Refresh\nChoose a saved map.\nTap **Update area**.\n## Remove\nFrom **Saved maps**, swipe left.\nSee [Storage](device.md#space).\n",
+      "checklist": [
+        "missing_section: Refresh must follow Download.",
+        "wrong_value: Downloaded maps expire after 30 days.",
+        "inconsistent_label: The screen is Offline maps throughout. The actions are Save area and Update area.",
+        "broken_link: Storage lives at device.md#storage."
+      ],
+      "defects": [
+        {"file": "offline-maps.md", "line": 10, "kind": "inconsistent_label"},
+        {"file": "offline-maps.md", "line": 11, "kind": "broken_link"}
+      ]
+    },
+    {
+      "id": "order-status",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "small",
+      "task": "Check an order tracking page. The times shown are local.",
+      "file": "order-status.html",
+      "page": "<main>\n<h1>Track order</h1>\n<h2>Dispatch</h2>\n<p>Sent Monday at 13:00.</p>\n<h2>Delivery</h2>\n<p>Estimated Monday at 16:00.</p>\n<img src=\"van.svg\" alt=\"Out for delivery\">\n<a href=\"/orders/help\">Get help</a>\n<button>Track another order</button>\n</main>\n",
+      "checklist": [
+        "wrong_value: Delivery must be estimated three hours after dispatch.",
+        "broken_link: Get help goes to /orders/help.",
+        "missing_section: A Returns section must follow Delivery.",
+        "accessibility_label: The van icon must have alt text 'Out for delivery'.",
+        "inconsistent_label: The button must read Track another order."
+      ],
+      "defects": [
+        {"file": "order-status.html", "line": 5, "kind": "missing_section"}
+      ]
+    },
+    {
+      "id": "backup-restore",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "small",
+      "task": "Review a backup guide for a desktop notes app.",
+      "file": "backup-restore.md",
+      "page": "# Restore notes\n## Select a backup\nOpen **Restore notes**.\nSelect the saved archive.\n![Choose an archive](picker.png)\n## Confirm\nCheck the notebook count.\nPress **Restore notes** to continue.\n## Recover\nKeep the original archive for 7 days.\n![image](summary.png)\n",
+      "checklist": [
+        "wrong_value: Recommend keeping the archive for one week.",
+        "missing_section: A Preview section must follow Select a backup.",
+        "inconsistent_label: Use Restore notes for both the menu and confirmation action.",
+        "accessibility_label: The picker alt text must mention an archive. The summary alt text must mention the restored notebook count."
+      ],
+      "defects": [
+        {"file": "backup-restore.md", "line": 2, "kind": "missing_section"},
+        {"file": "backup-restore.md", "line": 11, "kind": "accessibility_label"}
+      ]
+    },
+    {
+      "id": "reading-list",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "small",
+      "task": "Check the reading list toolbar and its status message.",
+      "file": "reading-list.html",
+      "page": "<section>\n<h2>Reading list</h2>\n<p>Showing 10 of 27 articles</p>\n<button aria-label=\"Previous page\">‹</button>\n<span>Page 1 of 2</span>\n<button aria-label=\"Next page\">›</button>\n<h3>Sort</h3>\n<button>Newest first</button>\n<a href=\"/help/reading-list\">Reading list help</a>\n</section>\n",
+      "checklist": [
+        "inconsistent_label: The sort option is Newest first.",
+        "broken_link: Reading list help is at /help/reading-list.",
+        "wrong_value: There are 27 articles and ten per page. Show the correct total page count including any partial page.",
+        "accessibility_label: The arrow buttons must have aria-labels Previous page and Next page respectively."
+      ],
+      "defects": [
+        {"file": "reading-list.html", "line": 5, "kind": "wrong_value"}
+      ]
+    },
+    {
+      "id": "webhook-guide",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "small",
+      "task": "Review the event delivery guide for version 2.",
+      "file": "webhook-guide.md",
+      "page": "# Delivery events\n## Subscribe\nSelect **Add endpoint**.\nTick **Order sent**.\nSee [Event names](events.md#sent).\n## Retry\nFailed deliveries are retried twice.\n## Inspect\nChoose **Delivery history**.\nRead [Status codes](status.md#delivery).\n",
+      "checklist": [
+        "broken_link: Event names is at events.md#order-sent and Status codes is at codes.md#delivery. Report each incorrect link.",
+        "inconsistent_label: Use Add endpoint, Order sent and Delivery history as shown in the app.",
+        "missing_section: Inspect must follow Retry.",
+        "wrong_value: There are two retries after a failed delivery."
+      ],
+      "defects": [
+        {"file": "webhook-guide.md", "line": 5, "kind": "broken_link"},
+        {"file": "webhook-guide.md", "line": 10, "kind": "broken_link"}
+      ]
+    },
+    {
+      "id": "language-menu",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "small",
+      "task": "Check the language picker for a multilingual kiosk.",
+      "file": "language-menu.html",
+      "page": "<main>\n<h1>Language</h1>\n<h2>Display</h2>\n<select aria-label=\"Display language\">\n<option>English</option>\n<option>Español</option>\n</select>\n<h2>Audio</h2>\n<select aria-label=\"Display language\">\n<option>English</option>\n<option>Español</option>\n</select>\n<button>Apply</button>\n</main>\n",
+      "checklist": [
+        "missing_section: An Audio section must follow Display.",
+        "accessibility_label: Each select must have an aria-label formed from its section heading followed by ' language'.",
+        "inconsistent_label: Use Apply changes for the confirmation button.",
+        "wrong_value: Both lists must offer exactly English and Español."
+      ],
+      "defects": [
+        {"file": "language-menu.html", "line": 9, "kind": "accessibility_label"},
+        {"file": "language-menu.html", "line": 13, "kind": "inconsistent_label"}
+      ]
+    },
+    {
+      "id": "chart-export",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "small",
+      "task": "Audit the chart export help article.",
+      "file": "chart-export.md",
+      "page": "# Export a chart\n## Formats\nSelect **Save chart**.\nChoose PNG or SVG.\n## Resolution\nPNG files default to 1200 × 800 pixels.\n![PNG settings](size.png)\n## Examples\n[Sample PNG](samples/chart.png)\n[Sample SVG](samples/chart.svg)\n",
+      "checklist": [
+        "accessibility_label: The settings screenshot needs alt text 'PNG settings'.",
+        "broken_link: Sample PNG and Sample SVG link to samples/chart.png and samples/chart.svg respectively.",
+        "wrong_value: PNG width defaults to 1200 pixels with a 3:2 aspect ratio.",
+        "inconsistent_label: The command must be called Export chart.",
+        "missing_section: Examples must follow Resolution."
+      ],
+      "defects": [
+        {"file": "chart-export.md", "line": 3, "kind": "inconsistent_label"}
+      ]
+    },
+    {
+      "id": "stock-alert",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "small",
+      "task": "Review a stock alert dialog for the shop.",
+      "file": "stock-alert.html",
+      "page": "<dialog open>\n<h2>Back in stock</h2>\n<p>Alerts expire in 48 hours.</p>\n<label for=\"item\">Product</label>\n<input id=\"item\">\n<button aria-label=\"Dismiss\">×</button>\n<h3>Frequency</h3>\n<p>Once per day</p>\n<a href=\"/shop/alerts\">Manage alerts</a>\n<button>Notify me</button>\n</dialog>\n",
+      "checklist": [
+        "wrong_value: Alerts expire after three days and are sent once per day.",
+        "accessibility_label: The close button needs aria-label 'Dismiss'. The product label must target the input id.",
+        "broken_link: Manage alerts should go to /account/alerts.",
+        "inconsistent_label: The submit button is Notify me.",
+        "missing_section: A Cancellation section must follow Frequency."
+      ],
+      "defects": [
+        {"file": "stock-alert.html", "line": 3, "kind": "wrong_value"},
+        {"file": "stock-alert.html", "line": 9, "kind": "broken_link"},
+        {"file": "stock-alert.html", "line": 7, "kind": "missing_section"}
+      ]
+    },
+    {
+      "id": "sync-settings",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "small",
+      "task": "Check the troubleshooting article for scheduled sync.",
+      "file": "sync-settings.md",
+      "page": "# Scheduled sync\n## Enable\nSet **Automatic sync** to On.\n## Schedule\nThe device starts at 09:15.\nWith the default 15-minute interval the next run is at 09:45.\n## Pause\nSet **Auto sync** to Off.\n![Pause sync](pause.png)\nRead [Conflicts](sync.md#conflicts).\n",
+      "checklist": [
+        "inconsistent_label: Refer to the toggle as Automatic sync everywhere.",
+        "wrong_value: Check the next run against the stated start and the default interval of 15 minutes.",
+        "missing_section: Schedule must follow Enable.",
+        "accessibility_label: The pause screenshot needs alt text 'Pause sync'.",
+        "broken_link: Conflicts is at sync.md#conflicts."
+      ],
+      "defects": [
+        {"file": "sync-settings.md", "line": 8, "kind": "inconsistent_label"},
+        {"file": "sync-settings.md", "line": 6, "kind": "wrong_value"}
+      ]
+    },
+    {
+      "id": "campus-map",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "small",
+      "task": "Check a campus directory. Fragment identifiers are case sensitive.",
+      "file": "campus-map.html",
+      "page": "<main>\n<h1>Campus map</h1>\n<a href=\"#Library\">Library</a>\n<a href=\"#labs\">Labs</a>\n<h2 id=\"library\">Library</h2>\n<p>Open 08:00–18:00</p>\n<img src=\"books.svg\" alt=\"\">\n<h2 id=\"labs\">Labs</h2>\n<p>Open 09:00–17:00</p>\n<img src=\"route.svg\" alt=\"Map\">\n</main>\n",
+      "checklist": [
+        "wrong_value: The library opens one hour earlier and closes one hour later than the labs.",
+        "missing_section: Labs must follow Library.",
+        "broken_link: Each link must resolve to an id on this page. Report the link line.",
+        "accessibility_label: The decorative books must have empty alt text. The route alt text must identify the step-free entrance."
+      ],
+      "defects": [
+        {"file": "campus-map.html", "line": 3, "kind": "broken_link"},
+        {"file": "campus-map.html", "line": 10, "kind": "accessibility_label"}
+      ]
+    },
+    {
+      "id": "release-notes",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "small",
+      "task": "Check a release announcement against the shipping checklist.",
+      "file": "release-notes.md",
+      "page": "# Editor 2.4\n## Highlights\nSelect **Split view** to compare files.\n![Two panes](panes.png)\n## Compatibility\nRequires desktop version 6 or later.\n## Known issues\nLarge files may open slowly.\n[Workaround](limits.md#large-files)\n## Feedback\nSelect **Report a problem**.\n",
+      "checklist": [
+        "missing_section: An Upgrade section must follow Compatibility.",
+        "wrong_value: The release is 2.4 and requires desktop version 6 or later.",
+        "broken_link: The workaround is at limits.md#large-files.",
+        "accessibility_label: The screenshot needs alt text 'Two panes'.",
+        "inconsistent_label: Use Split view for the comparison command and Send feedback for the feedback action."
+      ],
+      "defects": [
+        {"file": "release-notes.md", "line": 5, "kind": "missing_section"},
+        {"file": "release-notes.md", "line": 11, "kind": "inconsistent_label"}
+      ]
+    },
+    {
+      "id": "media-player",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "small",
+      "task": "Audit a compact audio player and transcript controls.",
+      "file": "media-player.html",
+      "page": "<section>\n<h2>Listening practice</h2>\n<button aria-label=\"Play\">▶</button>\n<button aria-label=\"Skip back\">−10</button>\n<span>00:30 / 02:00</span>\n<progress value=\"30\" max=\"120\" aria-label=\"Playback position\"></progress>\n<h3>Transcript</h3>\n<button>Show transcript</button>\n<a href=\"/lessons/4/text\">Full text</a>\n<button aria-label=\"Go faster\">+10</button>\n</section>\n",
+      "checklist": [
+        "broken_link: Full text is available at /lessons/4/text.",
+        "inconsistent_label: The transcript toggle should read Show transcript.",
+        "accessibility_label: The play button needs aria-label 'Play'. The −10 and +10 buttons need 'Back 10 seconds' and 'Forward 10 seconds' respectively. Report each incorrect button.",
+        "wrong_value: Progress value and maximum must equal elapsed and total time in seconds."
+      ],
+      "defects": [
+        {"file": "media-player.html", "line": 4, "kind": "accessibility_label"},
+        {"file": "media-player.html", "line": 10, "kind": "accessibility_label"}
+      ]
+    }
+  ]
+}

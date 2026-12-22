@@ -1,0 +1,6 @@
+{"ts":"2026-12-13T18:41:58Z","agent":"Claude","task":"T9","run_id":"c1","event":"task-start","role":"plan","serves":["T1"]}
+{"ts":"2026-12-13T18:54:38Z","agent":"Claude","task":"T9","run_id":"c1","event":"task-end","role":"plan","serves":["T1"],"tokens":{"in":5000,"out":700}}
+{"ts":"2026-12-13T19:00:00Z","agent":"Grok","model":"g","task":"T2","run_id":"r2","event":"start"}
+{"ts":"2026-12-13T19:00:00Z","agent":"Grok","model":"g","task":"T2","run_id":"r2","event":"start"}
+{"ts":"2026-12-13T19:05:00Z","event":"outcome","run_id":"r2","result":"rejected","commit":null}
+{"ts":"2026-12-12T03:04:59-08:00","agent":"claude","installed":"2.1.319","action":"updated"}

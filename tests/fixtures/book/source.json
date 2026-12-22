@@ -1,0 +1,31 @@
+{
+  "id": "swe-live",
+  "version": "r1",
+  "spdx": "MIT",
+  "licence": "LICENSE",
+  "date_field": "created_at",
+  "bundled": true,
+  "roles": [
+    "reviewer"
+  ],
+  "answer_check": {
+    "reviewer": "gold-lines"
+  },
+  "upstream": {
+    "org/app": {
+      "abc": {
+        "licence": "copy",
+        "spdx": "ISC"
+      }
+    }
+  },
+  "files": {},
+  "row": {
+    "repo": "org/app",
+    "base_commit": "abc",
+    "task": "Check limit",
+    "language": "rust",
+    "created_at": "2026-07-01",
+    "patch": "--- a/one.rs\n+++ b/one.rs\n@@ -8,2 +8,2 @@ fn x\n limit\n-x > 0\n+x >= 0\n"
+  }
+}

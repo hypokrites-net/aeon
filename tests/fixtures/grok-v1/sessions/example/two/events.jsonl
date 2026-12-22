@@ -1,0 +1,2 @@
+{"ts":"2026-01-01T00:00:00Z","type":"turn_started","session_id":"two","turn_number":0,"model_id":"grok-4.7-build","schema_version":"1.0"}
+{"ts":"2026-01-01T00:00:01Z","type":"turn_ended","outcome":"cancelled"}

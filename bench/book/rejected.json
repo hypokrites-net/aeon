@@ -1,0 +1,21 @@
+{
+  "owasp-benchmark": "GPL",
+  "apps": "unclear provenance",
+  "livecodebench": "undefined licence and terms",
+  "debugbench": "LeetCode, no data licence",
+  "testgeneval": "no licence",
+  "design2code": "research only",
+  "webarena": "online only",
+  "readme-generation": "judge only",
+  "axe-core": "MPL",
+  "swe-qa": "held, judge only",
+  "coreqa": "held, judge only",
+  "accessguru": "held, licence unknown",
+  "webaccessvl": "held, licence unknown",
+  "a11ybench": "held, licence unknown",
+  "a11y-bench": "held, licence unknown",
+  "sard-other": "held, only Juliet cleared",
+  "mdn": "share alike",
+  "gov-uk": "uncleared",
+  "wai": "uncleared"
+}
