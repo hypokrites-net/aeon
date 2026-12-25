@@ -11,6 +11,10 @@ aeon top --refresh 100ms..10s
 aeon top --look|--classic
 aeon top --quit
 aeon serve
+aeon service print [--system [--user NAME]] [--sign-in]
+aeon service install [--system [--user NAME]] [--sign-in] [--dry-run]
+aeon service remove [--system] [--dry-run]
+aeon service status [--system]
 aeon help [COMMAND [ACTION]]
 aeon --version
 aeon setup|--setup [--check [--json]]

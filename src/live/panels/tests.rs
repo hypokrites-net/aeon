@@ -712,3 +712,42 @@ fn money_has_a_bar_of_what_is_left_and_no_mark() {
     assert!(!lines[0].contains('┃'));
     assert!(lines[1].contains("paid in: not known") && !lines[1].contains('━'));
 }
+
+/// Hypothesis: a panel stands where the window's size and the user put it, and
+/// nothing that a reading brings moves a border. Each list grows and shrinks,
+/// the texts get long, and every frame has to stand as before.
+#[test]
+fn no_border_moves_by_what_the_panels_say() {
+    let frames = |data: &Data, size| -> Vec<Rect> {
+        let (_, hits, _) = draw::screen(data, size);
+        let whole = Panel::ALL.map(|panel| {
+            let own = |(_, hit): &&(Rect, Hit)| matches!(hit, Hit::Panel(p) if *p == panel);
+            hits.iter().rev().find(own).map(|(r, _)| *r)
+        });
+        whole.into_iter().flatten().collect()
+    };
+    for size in SIZES {
+        for hidden in 0..=5 {
+            let mut before = data();
+            before.shown = [0, 1, 2, 3, 4].map(|i| i + 1 != hidden);
+            let still = frames(&before, size);
+            assert!(still.len() + 2 > before.shown.iter().filter(|on| **on).count());
+            for n in [0, 1, 2, 7, 40] {
+                let mut now = data();
+                now.shown = before.shown;
+                let long = "a title that goes on and on ".repeat(n);
+                now.rows = (0..n)
+                    .map(|i| task(&format!("T{i}"), &long, "busy", Mood::Works))
+                    .collect();
+                now.rows.insert(0, owner("Reef"));
+                now.providers = (0..n)
+                    .map(|i| provider(&format!("P{i}"), 0.5, 0.4))
+                    .collect();
+                now.events.truncate(n);
+                now.writers.truncate(n);
+                now.computer.grade.reason = long.clone();
+                assert_eq!(frames(&now, size), still, "{size:?} {hidden} {n}");
+            }
+        }
+    }
+}

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Where each panel stands. The panels always fill the screen: one that is
-//! hidden leaves its room to the others.
+//! hidden leaves its room to the others. A border moves by the user's hand
+//! alone: nothing here knows how much a panel has to say.
 use super::canvas::Rect;
 use std::collections::BTreeMap;
 
@@ -8,16 +9,6 @@ use std::collections::BTreeMap;
 pub const LEAST: (usize, usize) = (80, 22);
 /// From here on the panels stand in two columns of the same width.
 const WIDE: usize = 116;
-
-/// What the panels have to show, in rows.
-pub struct Need {
-    pub providers: usize,
-    /// The rows of the agents' table, its head included, with one line for
-    /// each task and with two.
-    pub table: [usize; 2],
-    /// The inspector is open: it needs a larger place than the providers do.
-    pub inspects: bool,
-}
 
 /// The computer's rows with its four graphs beside each other, and from where
 /// on they stand two by two.
@@ -143,6 +134,8 @@ impl Cutter<'_> {
 /// The fewest rows of a list and of the graphs, and the fewest rows and
 /// cells of the inspector.
 const LIST: usize = 5;
+/// The providers' rows: the five that Aeon always shows, in their frame.
+const PROVIDERS: usize = 7;
 const GRAPHS: usize = BESIDE;
 const INSPECTOR: usize = 13;
 const HALF: usize = 50;
@@ -157,33 +150,30 @@ pub fn roomy((w, h): (u16, u16)) -> bool {
 
 /// The places of computer, providers, agents, events and ledger in `r`, and
 /// the borders between them.
-pub fn places(r: Rect, shown: [bool; 5], need: &Need, sizes: &Sizes) -> (Places, Vec<Divider>) {
+pub fn places(r: Rect, shown: [bool; 5], inspects: bool, sizes: &Sizes) -> (Places, Vec<Divider>) {
     let made = Vec::new();
     let mut cutter = Cutter { sizes, made };
-    let places = arranged(r, shown, need, &mut cutter);
+    let places = arranged(r, shown, inspects, &mut cutter);
     (places, cutter.made)
 }
 
-fn arranged(r: Rect, shown: [bool; 5], need: &Need, c: &mut Cutter) -> Places {
+fn arranged(r: Rect, shown: [bool; 5], inspects: bool, c: &mut Cutter) -> Places {
     let [mut computer, mut providers, agents, events, ledger] = shown;
     if r.w >= WIDE {
-        providers |= need.inspects;
+        providers |= inspects;
         let left = [computer, agents];
         let right = [providers, events || ledger];
         let sides = [left != [false; 2], right != [false; 2]];
         let [a, b] = c.cut((Edge::Columns, true), r, sides, r.w - r.w / 2, [HALF; 2]);
-        let own = charts(upper(r.h, need));
+        let own = charts(r.h);
         let [computer, agents] = a.map_or([None; 2], |a| {
             c.cut((Edge::Computer, false), a, left, own, [GRAPHS, LIST])
         });
-        // A line for each provider, and the events get the rest; the
-        // inspector takes three rows of five.
-        let (edge, own, top) = match need.inspects {
+        // The events get what the providers leave; the inspector takes three
+        // rows of five.
+        let (edge, own, top) = match inspects {
             true => (Edge::Inspector, 3 * r.h / 5, INSPECTOR),
-            false => {
-                let own = (need.providers.max(1) + 2).min(r.h / 2);
-                (Edge::Providers, own, LIST)
-            }
+            false => (Edge::Providers, PROVIDERS.min(r.h / 2), LIST),
         };
         let foot = if events && ledger { 2 * LIST } else { LIST };
         let [providers, low] = b.map_or([None; 2], |b| {
@@ -195,35 +185,17 @@ fn arranged(r: Rect, shown: [bool; 5], need: &Need, c: &mut Cutter) -> Places {
     // Under each other, the last two side by side.
     let past = events || ledger;
     let last = providers || past;
-    let table = need.table[0] + 2;
-    // Five rows at least, for the events beside the providers.
-    let (mut top, mut foot) = (BESIDE, need.providers.max(5) + 2);
+    // The graphs two by two where the table keeps the larger part, and three
+    // rows of ten for what is under it.
+    let mut top = if r.h >= ROOMY { SQUARE } else { BESIDE };
+    let mut foot = PROVIDERS.max(3 * r.h / 10);
     if events && ledger {
         foot = foot.max(11);
         // On a low screen the graphs leave their place to the ledger.
         computer &= r.h >= ROOMY || !agents;
     }
-    match (computer, agents, last) {
-        (true, true, true) => {
-            // The table takes what it needs, then the graphs stand two by
-            // two, then each task gets its second line, then all that is
-            // under them grows.
-            let mut spare = r.h.saturating_sub(top + foot + table);
-            if spare >= SQUARE - BESIDE {
-                top = SQUARE;
-                spare -= SQUARE - BESIDE;
-            }
-            let second = need.table[1] - need.table[0];
-            foot += if spare >= second {
-                spare - second
-            } else {
-                spare
-            };
-        }
-        (true, true, false) if r.h >= SQUARE + table => top = SQUARE,
-        (true, false, true) => top = r.h / 2,
-        (false, true, true) => foot = foot.max(r.h.saturating_sub(table)),
-        _ => {}
+    if computer && !agents && last {
+        top = r.h / 2;
     }
     let above = computer || agents;
     let least = [
@@ -278,39 +250,18 @@ fn halves(c: &mut Cutter, edge: Edge, r: Option<Rect>, shown: [bool; 2]) -> [Opt
     })
 }
 
-/// The computer's rows where `upper` would be the providers': its graphs are
-/// half as high as they would be there.
-fn charts(upper: usize) -> usize {
-    match (upper + 4) / 2 {
+/// The computer's rows on the left of a window of `h`: three of eight, or its
+/// graphs beside each other where they would be too low two by two.
+fn charts(h: usize) -> usize {
+    match 3 * h / 8 {
         low if low < SQUARE => BESIDE,
         high => high,
-    }
-}
-
-/// The rows of the upper two of four panels: every provider gets the same
-/// number of lines, and the table below has room for all of its rows.
-fn upper(h: usize, need: &Need) -> usize {
-    let most = h.saturating_sub(8).max(14);
-    let [one, two] = need.table.map(|rows| h.saturating_sub(rows + 2));
-    let free = if two >= 5 * need.providers { two } else { one };
-    let free = free.clamp(14.min(most), most);
-    let n = need.providers.max(1);
-    // Two rows of frame, and no free line under the last one.
-    match (free - 1) / n * n + 1 {
-        even if even >= 14 => even,
-        _ => free,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const NEED: Need = Need {
-        providers: 5,
-        table: [15, 24],
-        inspects: false,
-    };
 
     /// Every way to show and hide the panels.
     fn every() -> impl Iterator<Item = [bool; 5]> {
@@ -330,7 +281,7 @@ mod tests {
         ] {
             for shown in every() {
                 let r = Rect::new(0, 1, w, h);
-                let places = super::places(r, shown, &NEED, &Sizes::new()).0;
+                let places = super::places(r, shown, false, &Sizes::new()).0;
                 let mut taken = vec![0; w * h];
                 for (i, (place, shown)) in places.iter().zip(shown).enumerate() {
                     // Only the computer's leaves, for the ledger.
@@ -355,15 +306,11 @@ mod tests {
 
     #[test]
     fn an_open_inspector_gets_room_above_the_events() {
-        let need = Need {
-            inspects: true,
-            ..NEED
-        };
         for shown in [
             [true, true, true, true, false],
             [true, false, true, true, false],
         ] {
-            let places = super::places(Rect::new(0, 1, 120, 38), shown, &need, &Sizes::new()).0;
+            let places = super::places(Rect::new(0, 1, 120, 38), shown, true, &Sizes::new()).0;
             let [_, inspector, _, events] = [0, 1, 2, 3].map(|i| places[i]).map(Option::unwrap);
             assert!(inspector.h >= 20 && events.h >= 14, "{places:?}");
             assert_eq!((inspector.x, events.x), (60, 60));
@@ -371,18 +318,17 @@ mod tests {
     }
 
     #[test]
-    fn the_table_shows_every_row_where_there_is_room() {
+    fn each_panel_has_a_useful_size_of_its_own() {
         for (w, h) in [(120, 38), (200, 58), (80, 56)] {
-            let [computer, providers, agents, _, _] =
-                super::places(Rect::new(0, 1, w, h), [true; 5], &NEED, &Sizes::new())
+            let [computer, providers, agents, events, ledger] =
+                super::places(Rect::new(0, 1, w, h), [true; 5], false, &Sizes::new())
                     .0
                     .map(Option::unwrap);
-            assert!(agents.h >= NEED.table[0] + 2, "{w}x{h}");
-            assert!(computer.h <= h / 2 - 2, "{w}x{h} {computer:?}");
+            assert!(agents.h > computer.h && agents.h >= h / 3, "{w}x{h}");
+            assert!(computer.h >= SQUARE, "{w}x{h} {computer:?}");
+            assert!(providers.h >= PROVIDERS && events.h >= ledger.h, "{w}x{h}");
             if w >= WIDE {
-                assert_eq!(providers.h, NEED.providers + 2);
-                assert_eq!(computer.w, providers.w);
-                assert!(agents.h >= NEED.table[1] + 2, "{w}x{h} {agents:?}");
+                assert_eq!((providers.h, computer.w), (PROVIDERS, providers.w));
             }
         }
     }
@@ -392,13 +338,12 @@ mod tests {
         for (w, h) in [(80, 20), (100, 56), (116, 20), (200, 58)] {
             for shown in every() {
                 for inspects in [false, true] {
-                    let need = Need { inspects, ..NEED };
                     let r = Rect::new(0, 1, w, h);
-                    let (_, edges) = super::places(r, shown, &need, &Sizes::new());
+                    let (_, edges) = super::places(r, shown, inspects, &Sizes::new());
                     for d in edges {
                         for to in (0..=w.max(h) + 1).step_by(3) {
                             let sizes = Sizes::from([(d.edge, d.moved(to))]);
-                            let (places, now) = super::places(r, shown, &need, &sizes);
+                            let (places, now) = super::places(r, shown, inspects, &sizes);
                             let now = now.iter().find(|n| n.edge == d.edge).unwrap();
                             let want = (d.from + d.least[0])..=(d.from + d.len - d.least[1]);
                             assert!(want.contains(&now.now), "{d:?} {to}");

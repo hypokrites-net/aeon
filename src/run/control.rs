@@ -152,6 +152,22 @@ const REFUSED_UNACCEPTED: &str = "refused: not accepted by a run";
 /// Whether this program was started by a run of Aeon, also by one that keeps
 /// its state elsewhere. Where the processes can't be told it counts as one.
 pub(crate) fn inside(state: &Path) -> bool {
+    // Whoever runs the unit tests may do so inside a run.
+    #[cfg(test)]
+    return testing::inside(state);
+    #[cfg(not(test))]
+    by_the_processes(state)
+}
+
+/// What a run says in a variable to all that is started in it.
+pub(crate) fn told(variable: &str) -> Option<String> {
+    #[cfg(test)]
+    return testing::told(variable);
+    #[cfg(not(test))]
+    std::env::var(variable).ok().filter(|said| !said.is_empty())
+}
+
+fn by_the_processes(state: &Path) -> bool {
     let (Ok(m), Ok(board)) = (host::machine(), pause::snapshot(state)) else {
         return true;
     };
@@ -373,6 +389,57 @@ impl State {
     }
 }
 
+/// Whether a unit test is inside a run is its own to say. It is not, unless it
+/// says so.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::cell::Cell;
+    use std::path::Path;
+
+    /// What tells that this is inside a run.
+    #[derive(Clone, Copy)]
+    pub(crate) enum Sign {
+        /// The processes above are those of a run.
+        Processes,
+        /// The processes are looked at, as the built program does.
+        Look,
+        /// A run set this variable to this.
+        Variable(&'static str, &'static str),
+    }
+
+    thread_local! {
+        static SIGN: Cell<Option<Sign>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn inside(state: &Path) -> bool {
+        match SIGN.get() {
+            Some(Sign::Processes) => true,
+            Some(Sign::Look) => super::by_the_processes(state),
+            Some(Sign::Variable(..)) | None => false,
+        }
+    }
+
+    pub(super) fn told(variable: &str) -> Option<String> {
+        match SIGN.get() {
+            Some(Sign::Variable(name, said)) if name == variable => Some(said.into()),
+            _ => None,
+        }
+    }
+
+    /// While it lives, this thread's Aeon has this sign of a run.
+    pub(crate) struct Pretend(Option<Sign>);
+
+    pub(crate) fn pretend(sign: Sign) -> Pretend {
+        Pretend(SIGN.replace(Some(sign)))
+    }
+
+    impl Drop for Pretend {
+        fn drop(&mut self) {
+            SIGN.set(self.0);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,6 +519,20 @@ mod tests {
         assert!(!within(&machine(4, false), &old, &[3]));
         // Nothing is known of itself.
         assert!(within(&machine(6, false), &[], &[]));
+    }
+
+    /// Whoever runs this may be inside a run or not: without a run in the state
+    /// dir only an `aeon run` above it says so, and else it is the owner.
+    #[test]
+    fn the_processes_of_this_system_tell_the_owner_from_a_run() {
+        let root = crate::scratch::test_dir("control-inside");
+        let m = host::machine().unwrap();
+        assert!(m.procs.contains_key(&m.own));
+        let above = acts::above(&m, m.own);
+        let run = above.iter().any(|pid| m.procs[pid].wrapper);
+        assert_eq!(by_the_processes(&root), run);
+        std::fs::write(root.join("pause.json"), "damaged").unwrap();
+        assert!(by_the_processes(&root));
     }
 
     #[test]

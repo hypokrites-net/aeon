@@ -1,0 +1,34 @@
+# Aeon as a service: `aeon top` shows it.
+# To change something, leave this file and use `systemctl --user edit aeon.service`.
+# `aeon service remove` takes this file away while it is unchanged: SEAL
+[Unit]
+Description=Aeon: The live view of AI coding agents, without a window
+# No number of restarts is too many: the wait between them grows.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart="/home/anna/.local/bin/aeon" serve
+WorkingDirectory=~
+Environment="HOME=/home/anna"
+# Where Aeon looks for the programs of the agents.
+Environment="PATH=/home/anna/.local/bin:/home/anna/bin:/home/anna/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/opt/bin"
+# After a fault only, and each time a little later, up to five minutes. An
+# older systemd than 254 does not know the last two and always waits 5 seconds.
+Restart=on-failure
+RestartSec=5
+RestartSteps=6
+RestartMaxDelaySec=300
+# Aeon is gone within 5 seconds. Runs that it woke go on: they are not stopped
+# with it.
+KillMode=process
+TimeoutStopSec=15
+# A run that the kernel ends for its memory does not end Aeon.
+OOMPolicy=continue
+# No memory of a crashed program, which may hold keys, on the disk. What locks
+# Aeon in further would lock the agents in, too: they build, sign in and write
+# where you let them.
+LimitCORE=0:infinity
+
+[Install]
+WantedBy=default.target

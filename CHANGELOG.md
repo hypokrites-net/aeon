@@ -10,6 +10,8 @@ If you come from 1.0.0a, read the part on 1.1.0a below as well.
   build in development and an even one a release; REVISION counts the builds.
 - The tasks under a provider are sorted by task number now, and `s` also sorts them by time worked, tokens, state and
   title. Chats and work without a task number always stand above the numbered tasks.
+- The panels of `aeon top --look` no longer move by themselves: a longer list or text in one leaves the size of the
+  others as it is. Only you move a border, with the mouse.
 
 In short:
 
@@ -17,6 +19,7 @@ In short:
   `aeon top` shows it again with its graphs and histories. `q`, F10, Ctrl-C and
   `aeon top --quit` end it; `b` leaves it in the background at once.
 - `aeon run --background` runs a task without a window, `aeon log --follow RUN-ID` and the details in `aeon top` show what it prints, and `aeon serve` keeps the live view ready without one; see [Runs without a window](docs/manual/runs.md#runs-without-a-window).
+- `aeon service install` lets systemd, OpenRC or Windows start `aeon serve`, always as you and never with rights of the system; see [Aeon as a service](docs/manual/service.md).
 - `aeon top --look` shows the live view as five panels, with the mouse, and in
   the colours you choose.
 - `aeon pause 50m` holds all runs of Aeon on this computer, and `aeon resume`

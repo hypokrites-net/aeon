@@ -106,7 +106,8 @@ with the time left or `until you resume`.
 - **Mouse.** A click on a row inspects it, on a panel's name selects it, on
   `<` and `>` sorts it, on the theme's name opens the colours. The wheel scrolls
   what is under the mouse, and the scroll bar can be dragged.
-- **Sizes.** Drag the border between two panels to resize them; `0` gives them
+- **Sizes.** Each panel keeps its place and size, however much it has to say: a longer
+  list scrolls. Drag the border between two panels to resize them; `0` gives them
   their own sizes back. `view.json` in your own state dir keeps the sizes with
   the shown panels and the colours, so the next start looks the same. They are
   shares of the window, one set for wide and one for narrow windows.
@@ -371,7 +372,8 @@ window of their own are not asked about. `aeon top --quit` asks nothing, ends th
 view alone and says how many runs go on, those in windows too.
 
 `aeon serve` starts the same view without a window at all and stays in front, for a
-service manager or a terminal of its own. `aeon top` then shows it, and quitting
+service manager or a terminal of its own; [`aeon service`](service.md) sets the first
+one up. `aeon top` then shows it, and quitting
 there ends it. `aeon top` never replaces it by another: it shows the look that
 `aeon serve` has from the [settings](settings.md#every-setting), whatever `--look` or
 `--classic` say, and when `aeon serve` is another version, the view runs in its

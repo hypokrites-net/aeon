@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use super::*;
+use crate::WRONG_WORDS;
 use crate::chain::Log;
+use crate::run::control::testing::{Sign, pretend};
 use crate::sign::fake::Fake;
 use crate::sign::{Keys, Method, message, write};
 use crate::strike::{STRIKE, Strikes, UNDO};
@@ -956,11 +958,48 @@ fn a_ledger_that_cannot_be_read_is_not_an_empty_one() {
 fn a_worker_is_also_told_by_the_runs_above_it() {
     let root = crate::scratch::test_dir("identity-inside");
     fs::write(root.join("pause.json"), "damaged").unwrap();
-    assert!(cli::worker(&root));
-    let words = ["retire", "nobody", "--root"].map(std::ffi::OsString::from);
-    let words = words.into_iter().chain([root.as_path().into()]).collect();
-    let why = cli::execute(words).unwrap_err();
-    assert!(why.contains("inside a run of Aeon"), "{why}");
+    let ask = |words: &str| {
+        let words = words.split(' ').map(std::ffi::OsString::from);
+        cli::execute(
+            words
+                .chain(["--root".into(), root.as_path().into()])
+                .collect(),
+        )
+        .unwrap_err()
+    };
+    for sign in [
+        Sign::Look,
+        Sign::Processes,
+        Sign::Variable("AEON_FEEDBACK_AGENT", "AgentA"),
+    ] {
+        let _inside = pretend(sign);
+        assert!(cli::worker(&root));
+        let why = ask("retire nobody");
+        assert!(why.contains("inside a run of Aeon"), "{why}");
+    }
+    // The same words by the owner.
+    fs::remove_file(root.join("pause.json")).unwrap();
+    assert!(!cli::worker(&root));
+    let why = ask("retire nobody");
+    assert!(why.contains("nobody has no identity here"), "{why}");
+}
+
+/// A wrong command line is told to the owner as one, before anything is done.
+#[test]
+fn the_owner_is_told_that_the_words_are_wrong() {
+    let root = crate::scratch::test_dir("identity-words");
+    for words in [
+        "create",
+        "lookup --save x",
+        "source add x",
+        "keyring attach",
+        "retire",
+    ] {
+        let words = words.split(' ').map(std::ffi::OsString::from);
+        let words = words.chain(["--root".into(), root.as_path().into()]);
+        assert_eq!(cli::execute(words.collect()).unwrap_err(), WRONG_WORDS);
+    }
+    assert_eq!(fs::read_dir(&*root).unwrap().count(), 0);
 }
 
 #[test]

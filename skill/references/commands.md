@@ -59,6 +59,7 @@ Replace uppercase placeholders. Keep the same log root across supervisors
 | Agent CLIs found by the last scan | `aeon --installed [--json]` |
 | Human terminal view | `aeon top [--refresh 500ms]` (100ms to 10s, 2s by default; F1 lists the keys, F3 opens Freeze, Halt, Strike, Priority and Slow for the selected row, F4 the sorting and folding of the table, F5 reads every provider's account figures now, `<` and `>` set the minutes between two such readings for the selected provider, F10 or q quits) |
 | The same view without a window, in front, for a service manager (`aeon top` shows it, `aeon top --quit` ends it) | `aeon serve` |
+| That view as a service of systemd, OpenRC or Windows, always as the user (install and remove only when the user asks, not from inside a run; exit 4: nothing is done yet, and the printed commands are for the user's root or administrator) | `aeon service print [--system [--user NAME]]`, `aeon service status`, `aeon service install [--dry-run]`, `aeon service remove [--dry-run]`; on Windows also `aeon service install --sign-in` |
 | The same in panels with graphs, an inspector and who writes to the ledger | `aeon top --look` (needs 80x22, else it shows the classic view; `--refresh` goes with it) |
 | zsh completion function | `aeon completions zsh` (prints the zsh completion function; save it as a file named for it in a directory on fpath) |
 | Deep collection | `aeon deep status`, `aeon deep start`, `aeon deep stop` |

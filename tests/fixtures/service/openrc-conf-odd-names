@@ -1,0 +1,9 @@
+# The settings of the service aeon. This file is yours to change.
+# `aeon service remove` takes this file away while it is unchanged: SEAL
+# The account whose agents Aeon shows. Never root.
+aeon_user='zoë'
+aeon_home='/home/zoë m'
+# Where Aeon looks for the programs of the agents.
+aeon_path='/home/zoë m/100% "$x" o'\''k\n/café:/home/zoë m/.local/bin:/home/zoë m/bin:/home/zoë m/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/opt/bin'
+# Runs that Aeon woke go on when it is stopped.
+rc_cgroup_cleanup="NO"

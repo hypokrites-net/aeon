@@ -2,6 +2,7 @@
 use super::*;
 use crate::chain::Log;
 use crate::discover::look_up;
+use crate::run::control::testing::{Sign, pretend};
 use std::fs;
 
 /// What the tools say to made-up questions, by program and words.
@@ -120,8 +121,7 @@ impl Desk {
     fn say(&self, words: &str) -> Result<String, String> {
         let words = words.split_whitespace().map(OsString::from);
         let words = words.chain(["--root".into(), self.root.as_os_str().into()]);
-        // Whoever runs the tests may do so inside a run.
-        answer(words.collect(), |_| false)
+        execute(words.collect())
     }
 
     fn json(&self) -> Vec<Value> {
@@ -755,14 +755,14 @@ fn a_tool_is_written_by_a_scan_only() {
     let event = json!({"event": EVENT, "tool": "claude", OS: "a-0a1b2c"}).to_string();
     let refused = crate::store::record::run(&desk.root, &["event".into(), event]);
     assert!(refused.unwrap_err().to_string().contains("use aeon scan"));
-    let words = |words: &str| words.split(' ').map(OsString::from).collect();
+    let _inside = pretend(Sign::Processes);
     for command in [
         "name codex plus",
         "name codex --clear",
         "pair a-0a1b2c",
         "unpair a-0a1b2c",
     ] {
-        let refused = answer(words(command), |_| true).unwrap_err();
+        let refused = desk.say(command).unwrap_err();
         assert!(refused.contains("inside a run"), "{refused}");
     }
 }

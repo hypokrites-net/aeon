@@ -390,11 +390,6 @@ fn there(records: &[Map<String, Value>]) -> Tools<Tool> {
 
 /// `aeon tools ARGS`.
 pub fn execute(args: Vec<OsString>) -> Result<String, String> {
-    answer(args, crate::identity::worker)
-}
-
-/// `worker` says whether this program was started inside a run.
-fn answer(args: Vec<OsString>, worker: fn(&Path) -> bool) -> Result<String, String> {
     let (mut root, mut json, mut clear) = (None, false, false);
     let mut words = Vec::new();
     let mut it = args.into_iter();
@@ -413,7 +408,7 @@ fn answer(args: Vec<OsString>, worker: fn(&Path) -> bool) -> Result<String, Stri
     let words: Vec<_> = words.iter().map(String::as_str).collect();
     let doc = match (&words[..], clear) {
         ([], false) => list(&root)?,
-        _ if worker(&root) => {
+        _ if crate::identity::worker(&root) => {
             return Err("this runs inside a run of Aeon: only the owner names accounts".into());
         }
         (["name", tool, name], false) => name_it(&root, tool, Some(name))?,

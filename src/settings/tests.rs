@@ -77,6 +77,135 @@ fn held(settings: &Settings, name: &str) -> (String, Source) {
     settings.holds(Setting::named(name).unwrap(), &none, &BTreeMap::new())
 }
 
+/// An account whose home folder is `dir`, as `aeon config` meets it.
+struct Account {
+    dir: crate::scratch::Scratch,
+    _trial: Trial,
+}
+
+impl Account {
+    fn new(name: &str) -> Self {
+        let dir = crate::scratch::test_dir(name);
+        let trial = trial(&dir, "");
+        std::fs::remove_file(dir.join(FILE)).unwrap();
+        for name in ["HOME", "LOCALAPPDATA"] {
+            set_variable(name, Some(dir.as_os_str().to_owned()));
+        }
+        Self { dir, _trial: trial }
+    }
+
+    /// `aeon config WORDS`: what it prints and nothing beside it, or the error.
+    fn config(&self, words: &[&str]) -> Result<String, io::Error> {
+        let (said, beside, code) = cli::execute(words.iter().map(Into::into).collect())?;
+        assert_eq!((beside, code), (None, 0), "{words:?}: {said}");
+        Ok(said)
+    }
+
+    fn file(&self) -> String {
+        std::fs::read_to_string(self.dir.join(FILE)).unwrap()
+    }
+
+    fn names(&self) -> Vec<OsString> {
+        let all = std::fs::read_dir(&*self.dir).unwrap();
+        let mut all: Vec<_> = all.map(|entry| entry.unwrap().file_name()).collect();
+        all.sort();
+        all
+    }
+}
+
+#[test]
+fn config_changes_one_setting_at_a_time() {
+    let home = Account::new("settings-config");
+    let config = |words: &str| home.config(&words.split(' ').collect::<Vec<_>>()).unwrap();
+    let said = config("set screen.look panels");
+    assert!(
+        said.starts_with("screen.look = panels  (") && said.contains(".aeonrc, line "),
+        "{said}"
+    );
+    assert_eq!(config("get screen.look"), "panels\n");
+    let text = home.file();
+    assert!(
+        text.contains("\nlook = panels\n") && text.contains("\n#theme = btop\n"),
+        "{text}"
+    );
+
+    // A folder is made, and the ledger is there from then on.
+    let new = home.dir.join("new");
+    let folder = new.to_str().unwrap();
+    home.config(&["set", "ledger.folder", folder]).unwrap();
+    assert!(new.is_dir());
+    assert_eq!(config("get ledger.folder").trim(), folder);
+    let state = crate::history::storage::state_of(&Settings::now(), var);
+    assert_eq!(state.unwrap(), new);
+
+    // Quotes as they stand in the file.
+    config("set identity.name \"Ana\"");
+    assert_eq!(config("get identity.name"), "Ana\n");
+    config("unset identity.name");
+    assert_eq!(config("get identity.name"), "\n");
+
+    // A path is taken from the current folder.
+    config("set ledger.notes src");
+    let src = std::env::current_dir().unwrap().join("src");
+    assert_eq!(config("get ledger.notes").trim(), src.to_str().unwrap());
+
+    // A list may be empty.
+    config("set ledger.notes none");
+    assert!(home.file().contains("\nnotes = none\n"));
+    assert_eq!(config("get ledger.notes"), "none\n");
+
+    assert_eq!(
+        config("unset screen.look"),
+        "screen.look = classic  (default)\n"
+    );
+    assert!(home.file().contains("\n#look = panels\n"));
+
+    let before = home.file();
+    for (value, says) in [
+        ("~/none", "there is no such folder"),
+        ("~/new", "lies in the folder of the ledger"),
+    ] {
+        let e = home.config(&["set", "ledger.notes", value]).unwrap_err();
+        assert!(e.to_string().contains(says), "{value}: {e}");
+        assert_ne!(e.kind(), io::ErrorKind::InvalidInput, "{value}");
+    }
+    assert_eq!(home.file(), before);
+}
+
+/// A worker could send all that is recorded to another folder.
+#[test]
+fn inside_a_run_config_changes_nothing() {
+    use crate::run::control::testing::{Sign, pretend};
+    let home = Account::new("settings-inside");
+    let config = |words: &str| home.config(&words.split(' ').collect::<Vec<_>>());
+    config("set screen.look panels").unwrap();
+    let before = (home.file(), home.names());
+    for sign in [
+        Sign::Processes,
+        Sign::Variable("AEON_FEEDBACK_AGENT", "AgentA"),
+    ] {
+        let _inside = pretend(sign);
+        for words in ["set ledger.folder ~/other", "unset screen.look"] {
+            let e = config(words).unwrap_err().to_string();
+            assert!(e.contains("only the owner"), "{words}: {e}");
+        }
+        assert_eq!(config("get screen.look").unwrap(), "panels\n");
+        assert_eq!((home.file(), home.names()), before);
+    }
+}
+
+/// A name in the ledger can't be taken back.
+#[test]
+fn a_name_for_this_computer_is_checked_before_the_ledger_has_it() {
+    let home = Account::new("settings-host");
+    let twice = "[ledger]\nhost = one\nhost = two\n";
+    std::fs::write(home.dir.join(FILE), twice).unwrap();
+    let before = home.names();
+    let e = home.config(&["set", "ledger.host", "desk"]).unwrap_err();
+    assert!(e.to_string().contains("the lines 2 and 3"), "{e}");
+    assert_eq!((home.names(), &*home.file()), (before, twice));
+}
+
 /// The file that Aeon makes says of every setting what it does and what it
 /// can be, and changes nothing.
 #[test]

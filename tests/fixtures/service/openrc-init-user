@@ -1,0 +1,21 @@
+#!/sbin/openrc-run
+# Aeon as a service: `aeon top` shows it.
+# To change something, leave this file and use conf.d/aeon beside this folder.
+# `aeon service remove` takes this file away while it is unchanged: SEAL
+
+name="Aeon"
+description="The live view of AI coding agents, without a window"
+supervisor="supervise-daemon"
+aeon_program='/home/anna/.local/bin/aeon'
+export aeon_program aeon_home aeon_path
+command="/bin/sh"
+command_args="-c 'export HOME=\"\$aeon_home\" PATH=\"\$aeon_path\"; cd; exec \"\$aeon_program\" serve'"
+
+# However often it ends it is started again, each time a little later where
+# this OpenRC knows the step and the cap. The settings may say otherwise.
+: "${respawn_max:=0}"
+: "${respawn_delay:=5}"
+: "${respawn_delay_step:=30}"
+: "${respawn_delay_cap:=300}"
+# Aeon is gone within 5 seconds.
+: "${retry:=TERM/15/KILL/5}"

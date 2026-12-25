@@ -87,6 +87,13 @@ fn note(code: i32) {
     let _ = PENDING.compare_exchange(0, code, Ordering::SeqCst, Ordering::SeqCst);
 }
 
+/// A service manager that sends no signal says that this ends.
+#[cfg(windows)]
+pub(super) fn end() {
+    const TERM: i32 = 143;
+    note(TERM);
+}
+
 pub(super) fn pending() -> bool {
     PENDING.load(Ordering::SeqCst) != 0
 }
@@ -204,7 +211,16 @@ mod os {
         }
     }
 
+    /// Whether an event ends this process. Windows tells every service when
+    /// anybody signs out; what ends a service comes from its manager.
+    pub(super) fn counts(event: u32, service: bool) -> bool {
+        !service || event <= CTRL_CLOSE
+    }
+
     pub(super) unsafe extern "system" fn on_ctrl(event: u32) -> i32 {
+        if !counts(event, crate::service::scm::manages()) {
+            return 1;
+        }
         note(code(event));
         if event >= CTRL_CLOSE {
             // Windows ends the process once this returns: wait (within its
@@ -385,6 +401,19 @@ pub(super) mod tests {
         assert!(RESTORED.load(Ordering::SeqCst));
         let after: Vec<_> = os::SIGNALS.iter().map(|&s| os::current(s)).collect();
         assert_eq!(after, before);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_service_does_not_end_when_somebody_signs_out() {
+        // The sign-out and the shutdown, of which its manager tells a service.
+        for event in [5, 6] {
+            assert!(os::counts(event, false));
+            assert!(!os::counts(event, true));
+        }
+        for event in [0, 1, 2] {
+            assert!(os::counts(event, true));
+        }
     }
 
     #[cfg(windows)]

@@ -43,6 +43,7 @@ pub mod run;
 pub mod scratch;
 pub mod seal;
 pub mod secrets;
+pub mod service;
 pub mod sessions;
 pub mod settings;
 pub mod setup;

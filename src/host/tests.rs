@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use super::*;
 use crate::chain::{Log, append};
+use crate::run::control::testing::{Sign, pretend};
 use crate::scratch::{Scratch, test_dir};
 use crate::sign::fake::Fake;
 use crate::strike::Strikes;
@@ -43,9 +44,22 @@ fn a_worker_says_nothing_about_a_host() {
                 .collect(),
         )
     };
-    assert!(ask(&["list"]).is_ok());
+    {
+        let _inside = pretend(Sign::Look);
+        assert!(ask(&["list"]).is_ok());
+        let why = ask(&["import", "no-such-file"]).unwrap_err();
+        assert!(why.contains("inside a run of Aeon"), "{why}");
+    }
+    // The owner is told what is wrong with the words themselves, and names it.
+    std::fs::remove_file(root.join("pause.json")).unwrap();
     let why = ask(&["import", "no-such-file"]).unwrap_err();
-    assert!(why.contains("inside a run of Aeon"), "{why}");
+    assert!(why.starts_with("no-such-file: "), "{why}");
+    assert_eq!(ask(&["name"]).unwrap_err(), crate::WRONG_WORDS);
+    for id in ["Test-Desk", "Test-Tower"] {
+        let said = ask(&["name", id, "--json"]).unwrap();
+        let doc: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!((&doc["id"], &doc["here"]), (&json!(id), &json!(true)));
+    }
 }
 
 fn hosts(root: &Path) -> Hosts {
@@ -367,8 +381,11 @@ fn a_host_gets_the_id_of_its_owners_choice() {
         (current(&root), revisions(&root)),
         (Some("tower#2".into()), vec![1, 2])
     );
-    // A record keeps the old ID, and is shown with the new one.
+    run(&root, "later", None);
     let all = records(&root);
+    let end = all.iter().find(|e| e["run_id"] == "later").unwrap();
+    assert_eq!(end[ID], "tower#2");
+    // A record keeps the old ID, and is shown with the new one.
     let end = all.iter().find(|e| e["run_id"] == "r").unwrap();
     assert_eq!(end[ID], "desk#1");
     assert_eq!(

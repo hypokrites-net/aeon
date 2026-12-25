@@ -4,9 +4,7 @@ use super::{
     Computer, Count, Data, Event, History, Hit, Kind, MenuItem, Meter, Mood, Panel, Provider, Row,
     RowKind, Second, State, Writer,
     canvas::{Canvas, Rect, Style, first_fit, rows_note, width},
-    inspector,
-    layout::{self, Need},
-    runs,
+    inspector, layout, runs,
     theme::Ink,
     themes::THEMES,
 };
@@ -18,16 +16,10 @@ pub fn screen(data: &Data, (w, h): (usize, usize)) -> (Canvas, Hits, usize) {
     let mut c = Canvas::new(w, h);
     let mut hits = Hits::new();
     head(&mut c, &mut hits, data, w);
-    let below = data.rows.iter().filter(|r| r.kind == RowKind::Task).count();
-    let rows = 1 + data.rows.len().max(1);
-    let need = Need {
-        providers: data.providers.len(),
-        table: [rows, rows + below],
-        inspects: data.inspected.is_some(),
-    };
+    let inspects = data.inspected.is_some();
     let bars = 1 + usize::from(data.second.is_some());
     let middle = Rect::new(0, 1, w, h - 1 - bars);
-    let (places, edges) = layout::places(middle, data.shown, &need, &data.sizes);
+    let (places, edges) = layout::places(middle, data.shown, inspects, &data.sizes);
     let mut offset = 0;
     let mut whole = Vec::new();
     let window = data.inspected.as_ref();

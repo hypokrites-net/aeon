@@ -3,6 +3,7 @@
 [First steps](../../README.md#first-steps)
 
 - [The screen and its keys](screen.md)
+- [Aeon as a service](service.md)
 - [Agents and recognition](agents.md)
 - [Starting and stopping runs](runs.md)
 - [Chat with a provider](chat.md)

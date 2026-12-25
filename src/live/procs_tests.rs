@@ -4,7 +4,10 @@ use super::super::{
     Snapshot,
     board::tests::{rows, send},
     jobs::Pick,
-    panels::table::{CPU, PID, PLACE, PROCESS, THREADS, WHAT},
+    panels::{
+        Edge,
+        table::{CPU, PID, PLACE, PROCESS, THREADS, WHAT},
+    },
     render,
 };
 use super::crowd::{CLAUDE, comes, crowd, goes, open, uses};
@@ -348,6 +351,9 @@ fn the_hint_says_what_is_out_of_sight_whole_or_not_at_all() {
     for width in 80..=200 {
         let mut s = crowd(60);
         s.size = (width, 40);
+        // Borders that somebody moved leave the window little room.
+        let board = s.view.board.as_mut().unwrap();
+        board.sizes = [(Edge::NarrowLists, 400), (Edge::NarrowProviders, 550)].into();
         open(&mut s, provider());
         let all = rows(&s);
         let (_, said) = note(&all);

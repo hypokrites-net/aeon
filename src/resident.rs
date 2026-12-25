@@ -311,6 +311,8 @@ pub(crate) struct Window {
     quit: AtomicBool,
     /// The view is no more: no window is taken from now on.
     over: AtomicBool,
+    /// It ended by an error.
+    fault: AtomicBool,
     /// Who asked it to end hears of the end by their line's.
     askers: Mutex<Vec<Arc<dyn Line>>>,
     panels: bool,
@@ -344,6 +346,7 @@ impl Window {
             face: Mutex::default(),
             quit: AtomicBool::new(false),
             over: AtomicBool::new(false),
+            fault: AtomicBool::new(false),
             askers: Mutex::default(),
             panels,
             serves,
@@ -380,6 +383,11 @@ impl Window {
 
     pub fn ending(&self) -> bool {
         self.quitting() || self.over.load(Ordering::SeqCst)
+    }
+
+    /// Whether the view ended by an error.
+    pub fn faulted(&self) -> bool {
+        self.fault.load(Ordering::SeqCst)
     }
 
     pub fn seen(&self) -> Seen {
@@ -496,6 +504,8 @@ impl Window {
 
     /// The resident ends: the window hears why.
     pub fn end(&self, bye: Bye) {
+        // Before the end itself: who sees that asks for this next.
+        self.fault.fetch_or(bye == Bye::Fault, Ordering::SeqCst);
         self.over.store(true, Ordering::SeqCst);
         if let Some((_, line)) = locked(&self.held).take() {
             let _ = send(&*line, &Message::Bye(bye));
@@ -682,6 +692,40 @@ fn ask_to_end(state: &Path) -> io::Result<bool> {
 /// Whether a resident of this state folder lives, whatever it answers.
 pub(crate) fn lives(state: &Path) -> bool {
     !matches!(connect(state), Err(why) if gone(&why))
+}
+
+/// Whether a resident that a window started lives in this state folder. No
+/// `aeon serve` can begin there until it ends.
+#[cfg(not(windows))]
+pub(crate) fn in_the_way(state: &Path) -> bool {
+    let state = state.to_owned();
+    let (tell, told) = std::sync::mpsc::channel();
+    // On a thread of its own, as one that hangs never answers.
+    let ask = move || {
+        matches!(
+            hello(&state),
+            Ok((_, Message::Welcome { serves: false, .. }))
+        )
+    };
+    let begun = std::thread::Builder::new().spawn(move || tell.send(ask()));
+    begun.is_ok() && told.recv_timeout(REACH).unwrap_or(false)
+}
+
+/// The process of `aeon serve` for this state folder, when it runs.
+#[cfg(windows)]
+pub(crate) fn serving(state: &Path) -> Option<u32> {
+    let state = state.to_owned();
+    let (tell, told) = std::sync::mpsc::channel();
+    // On a thread of its own, as one that hangs never answers.
+    let ask = move || {
+        let line = connect(&state).ok()?;
+        let is = Message::read(&mut Ear(&line)).ok()?;
+        let serves = matches!(is, Message::Welcome { serves: true, .. });
+        line.server().filter(|_| serves)
+    };
+    let begun = std::thread::Builder::new().spawn(move || tell.send(ask()));
+    begun.ok()?;
+    told.recv_timeout(REACH).ok()?
 }
 
 /// Whether the error says that nobody listens.

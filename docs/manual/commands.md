@@ -27,6 +27,10 @@ the builds.
 - `aeon top` opens the live monitor, also the default when you run `aeon`; it only monitors. `aeon top --look` shows the same in [panels](screen.md#panels), `aeon top --classic` as one list.
 - `aeon top --quit` ends the live monitor from the command line, and says so when there is none; it takes no other option. `aeon top` [stays in the background](screen.md#in-the-background) when its window closes, and the next `aeon top` shows it again. Agents and what `aeon run` started are not touched by either; where such runs go on, it says how many.
 - `aeon serve` holds the live monitor [in front without a window](screen.md#in-the-background), for a service manager; `aeon top` shows it.
+- `aeon service print` shows how systemd, OpenRC or Windows would start `aeon serve` [as a service](service.md) that runs as you, and changes nothing.
+- `aeon service install` makes that service, or prints the commands where only root or an administrator may; `--system` starts it with the computer, `--user NAME` names the account for that, `--sign-in` makes an entry at your sign-in on Windows, and `--dry-run` only shows what it would do.
+- `aeon service remove` takes away what `aeon service install` made and nobody changed since.
+- `aeon service status` says whether it is installed and running, since when, and what started it.
 - `aeon deep status` checks the state of deep monitoring.
 - `aeon deep start` arms deep collection for the next `aeon run` (needs admin on Windows and the eBPF helper on Linux).
 - `aeon deep stop` cancels the request or detaches a running collection.

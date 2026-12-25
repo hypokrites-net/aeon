@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use super::*;
 use crate::agents::usage::{Usage, rows};
+use crate::run::control::testing::{Sign, pretend};
 use crate::sign::keys::Item;
 use crate::sign::{Purpose, system};
 use crate::zone::tests::west;
@@ -412,6 +413,13 @@ fn a_plain_message_is_the_owners_and_nothing_comes_from_inside_a_run() {
         let told = s.refused(verb, words, input);
         assert!(told.0 == 4 && told.1.contains("inside a run"), "{told:?}");
     }
+    // The command itself asks whether it is inside one.
+    let mut words: Vec<OsString> = by.iter().map(Into::into).collect();
+    words.extend(["--root".into(), s.root.as_os_str().to_owned()]);
+    let inside = pretend(Sign::Processes);
+    let (_, why, code) = execute("target", words).unwrap();
+    assert!(code == 4 && why.unwrap().contains(INSIDE));
+    drop(inside);
     // Looking is free.
     assert!(s.run("target", &[], "").starts_with("No target"));
     s.inside = false;

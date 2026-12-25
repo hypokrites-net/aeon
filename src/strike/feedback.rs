@@ -269,11 +269,11 @@ pub(super) struct Caller {
 
 impl Caller {
     fn here(root: &Path) -> Self {
-        let named = |key| std::env::var(key).ok().filter(|s| !s.is_empty());
+        use crate::run::control::told;
         Self {
             worker: identity::worker(root),
-            agent: named("AEON_FEEDBACK_AGENT"),
-            model: named("AEON_FEEDBACK_MODEL"),
+            agent: told("AEON_FEEDBACK_AGENT"),
+            model: told("AEON_FEEDBACK_MODEL"),
         }
     }
 }

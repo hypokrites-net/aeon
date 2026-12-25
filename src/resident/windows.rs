@@ -28,8 +28,8 @@ use windows_sys::Win32::System::Console::{
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CreateEventW, INFINITE,
@@ -81,6 +81,14 @@ impl Conn {
             shut: event()?,
             writing: Mutex::default(),
         })
+    }
+
+    /// The process that made the pipe.
+    pub fn server(&self) -> Option<u32> {
+        let mut pid = 0;
+        // SAFETY: the pipe is open, and the number has its place.
+        let known = unsafe { GetNamedPipeServerProcessId(self.pipe.0, &mut pid) };
+        (known != 0).then_some(pid)
     }
 
     /// One read or write that `start` begins: until it is done, `limit`

@@ -20,7 +20,7 @@ dependencies = [
 
 [[package]]
 name = "aeon"
-version = "1.1.1-a.54"
+version = "1.1.1-a.55"
 dependencies = [
  "chacha20poly1305",
  "chrono",

@@ -43,6 +43,10 @@ fn main() {
         aeon::host::watch();
         cli::leave(aeon::live::stay(look));
     }
+    // What Windows starts at the sign-in where no service is wanted.
+    if args == [aeon::service::APART] {
+        process::exit(aeon::service::apart());
+    }
     if cli::sweeps(args.first()) {
         aeon::scratch::sweep();
     }

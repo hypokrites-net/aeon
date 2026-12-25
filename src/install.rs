@@ -229,6 +229,47 @@ mod tests {
         assert_eq!(fs::read_dir(&to).unwrap().count(), 1);
     }
 
+    /// The whole command, by the owner and inside a run.
+    #[test]
+    fn a_copy_of_the_program_goes_where_it_is_told_to() {
+        use crate::run::control::testing::{Sign, pretend};
+        let home = crate::scratch::test_dir("install-command");
+        let _trial = crate::settings::tests::trial(&home, "");
+        for name in ["HOME", "LOCALAPPDATA"] {
+            let home = Some(home.as_os_str().to_owned());
+            crate::settings::tests::set_variable(name, home);
+        }
+        let install = |dir: &Path, more: &[&str]| {
+            let words = ["--to".into(), dir.as_os_str().to_owned()];
+            execute(
+                words
+                    .into_iter()
+                    .chain(more.iter().map(Into::into))
+                    .collect(),
+            )
+        };
+        let (this, dir) = (std::env::current_exe().unwrap(), home.join("bin"));
+        let to = dir.join(NAME);
+        let said = install(&dir, &[]).unwrap();
+        assert!(
+            said.contains("is a copy of this program") && said.contains("not on your path"),
+            "{said}"
+        );
+        assert!(copies(&this, &to));
+        fs::write(&to, "another").unwrap();
+        let why = install(&dir, &[]).unwrap_err().to_string();
+        assert!(why.contains("--replace"), "{why}");
+        assert_eq!(fs::read(&to).unwrap(), b"another");
+        install(&dir, &["--replace"]).unwrap();
+        assert!(copies(&this, &to));
+
+        let _inside = pretend(Sign::Processes);
+        let other = home.join("other");
+        let why = install(&other, &[]).unwrap_err().to_string();
+        assert!(why.contains("only the owner"), "{why}");
+        assert!(!other.exists());
+    }
+
     #[test]
     fn the_first_on_the_path_is_told_and_each_only_once() {
         let dir = crate::scratch::test_dir("install-path");

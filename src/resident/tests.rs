@@ -332,6 +332,17 @@ fn a_resident_that_ends_takes_no_window() {
     let thread = std::thread::spawn(move || served.serve(resident, &|_| true));
     assert!(next(&relay).is_err());
     thread.join().unwrap();
+    assert!(!window.faulted());
+}
+
+/// A service manager starts it anew then, also where something still waits and
+/// the process has to end itself.
+#[test]
+fn a_fault_of_the_view_is_known_until_the_process_ends() {
+    let window = window();
+    window.end(Bye::Fault);
+    window.end(Bye::Quit);
+    assert!(window.faulted());
 }
 
 /// The new window that the view sees once the line's thread has read what

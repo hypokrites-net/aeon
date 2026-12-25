@@ -567,8 +567,8 @@ fn nobody(name: &str) -> String {
 /// Whether this program was started inside a run of Aeon. The run says so in
 /// a variable; the processes say it too when a worker takes that away.
 pub(crate) fn worker(root: &Path) -> bool {
-    std::env::var("AEON_FEEDBACK_AGENT").is_ok_and(|agent| !agent.is_empty())
-        || crate::run::control::inside(root)
+    use crate::run::control;
+    control::told("AEON_FEEDBACK_AGENT").is_some() || control::inside(root)
 }
 
 pub(crate) fn public(file: &Path) -> Result<Public, String> {

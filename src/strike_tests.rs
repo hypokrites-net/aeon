@@ -1089,22 +1089,23 @@ fn feedback_mcp_previews_all_three_writers_and_checks_model() {
 /// One that took the variables of its run away is told by its processes.
 #[test]
 fn a_worker_without_a_name_does_not_decide_as_the_owner() {
-    let root = state("strike-worker", &ledger());
-    let worker = |_: &Path| feedback::Caller {
-        worker: true,
-        ..Default::default()
-    };
-    feedback::cli(args(&root, "bad --reason x"), false, worker).unwrap();
-    let strikes = Strikes::load(&root).unwrap();
-    assert!(!strikes.has("bad"));
-    let waits = strikes.feedback.pending.values().next().unwrap();
-    assert_eq!(waits["by"], "a worker");
-    assert!(
-        crate::identity::Book::load(&root, false)
-            .unwrap()
-            .all
-            .is_empty()
-    );
+    use crate::run::control::testing::{Sign, pretend};
+    let agent = Sign::Variable("AEON_FEEDBACK_AGENT", "AgentA");
+    for (sign, by) in [(Sign::Processes, "a worker"), (agent, "AgentA")] {
+        let root = state("strike-worker", &ledger());
+        let _inside = pretend(sign);
+        execute(args(&root, "bad --reason x")).unwrap();
+        let strikes = Strikes::load(&root).unwrap();
+        assert!(!strikes.has("bad"));
+        let waits = strikes.feedback.pending.values().next().unwrap();
+        assert_eq!(waits["by"], by);
+        assert!(
+            crate::identity::Book::load(&root, false)
+                .unwrap()
+                .all
+                .is_empty()
+        );
+    }
 }
 
 #[test]

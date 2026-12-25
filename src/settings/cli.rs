@@ -17,7 +17,6 @@ pub fn execute(args: Vec<OsString>) -> io::Result<(String, Option<String>, i32)>
     let words = words.map_err(|_| wrong_words("a setting is plain text (UTF-8)"))?;
     let words: Vec<_> = words.iter().map(String::as_str).collect();
     let settings = Settings::now();
-    let get = |key: &str| std::env::var_os(key);
     match words[..] {
         ["path"] => match &settings.path {
             Some(path) => Ok((format!("{}\n", path.display()), None, 0)),
@@ -28,11 +27,11 @@ pub fn execute(args: Vec<OsString>) -> io::Result<(String, Option<String>, i32)>
             if let Some(why) = settings.wrong().next() {
                 return Err(io::Error::other(why));
             }
-            let (value, _) = settings.holds(setting, &get, &kept(&settings));
+            let (value, _) = settings.holds(setting, &super::var, &kept(&settings));
             Ok((value + "\n", None, 0))
         }
         ["list"] | ["list", "--json"] => {
-            let doc = listed(&settings, &get, &kept(&settings));
+            let doc = listed(&settings, &super::var, &kept(&settings));
             let text = match words.len() {
                 2 => crate::canonical::text(&doc) + "\n",
                 _ => table(&doc),

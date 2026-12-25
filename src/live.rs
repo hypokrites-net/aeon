@@ -641,9 +641,24 @@ pub fn stay(look: Option<&str>) -> i32 {
     ended.unwrap_or(1)
 }
 
+/// The service manager of Windows ends the view as a signal does elsewhere.
+#[cfg(windows)]
+pub(crate) fn end() {
+    interrupt::end();
+}
+
 /// `aeon serve`: the same resident in front, for a service manager. It begins
-/// without a window, and lives until it is told to end.
+/// without a window, and lives until it is told to end. That of Windows is
+/// answered where it started this process.
 pub fn serve() -> io::Result<()> {
+    #[cfg(windows)]
+    if crate::service::scm::run(in_front)? {
+        return Ok(());
+    }
+    in_front()
+}
+
+fn in_front() -> io::Result<()> {
     if crate::rights::held() {
         let why = crate::resident::NO_SERVICE;
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
@@ -718,6 +733,7 @@ fn hosted(state: &std::path::Path, look: Option<&str>, serves: bool) -> io::Resu
             );
         }
         window.begin(UNSEEN);
+        crate::service::ready();
     }
     // The view begins with the first window's size.
     let first = Instant::now();
@@ -736,7 +752,9 @@ fn hosted(state: &std::path::Path, look: Option<&str>, serves: bool) -> io::Resu
         crate::machine::leave();
         crate::resident::clear(&left);
         let code = interrupt::take().filter(|_| !serves);
-        std::process::exit(code.unwrap_or(0));
+        let fault = told.faulted();
+        crate::service::ends(fault);
+        std::process::exit(code.unwrap_or(i32::from(fault)));
     })?;
     let ends = Ends {
         window: &window,

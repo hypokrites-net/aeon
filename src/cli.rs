@@ -323,6 +323,7 @@ const READERS: &[(&str, Reads)] = &[
     }),
     ("queue", |a| Ok(line(aeon::prompt::execute(a)?))),
     ("record", |a| Ok(line(aeon::store::record::execute(a)?))),
+    ("service", |a| Ok(aeon::service::execute(a)?)),
     ("setup", |a| Ok(aeon::setup::execute(a)?)),
     ("--setup", |a| Ok(aeon::setup::execute(a)?)),
     ("sign", |a| target("sign", a)),

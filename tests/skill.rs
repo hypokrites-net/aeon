@@ -311,6 +311,7 @@ fn documented_commands_match_usage() {
                     ),
                     "host" => include_str!("../src/host/cli.rs"),
                     "config" => include_str!("../src/settings/cli.rs"),
+                    "service" => include_str!("../src/service.rs"),
                     "setup" => include_str!("../src/setup.rs"),
                     "install" => include_str!("../src/install.rs"),
                     "target" | "sign" | "apply" => include_str!("../src/target.rs"),

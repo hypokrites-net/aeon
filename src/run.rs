@@ -8,7 +8,7 @@
 #[cfg(target_os = "linux")]
 pub(crate) use linux::{clock_ticks, page_bytes};
 #[cfg(windows)]
-pub(crate) use windows::{Commands, Os, sample_agents, system};
+pub(crate) use windows::{Commands, Os, sample_agents, started, system};
 
 mod acceptance;
 pub mod acts;

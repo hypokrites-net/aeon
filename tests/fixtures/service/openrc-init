@@ -1,0 +1,39 @@
+#!/sbin/openrc-run
+# Aeon as a service: `aeon top` shows it.
+# To change something, leave this file and use /etc/conf.d/aeon.
+# `aeon service remove` takes this file away while it is unchanged: SEAL
+
+name="Aeon"
+description="The live view of AI coding agents, without a window"
+supervisor="supervise-daemon"
+aeon_program='/home/zoë m/100% "$x" o'\''k\n/café/aeon'
+export aeon_program aeon_home aeon_path
+command="/bin/sh"
+command_args="-c 'export HOME=\"\$aeon_home\" PATH=\"\$aeon_path\"; cd; exec \"\$aeon_program\" serve'"
+command_user="${aeon_user}"
+: "${error_log:=/var/log/aeon.log}"
+
+# However often it ends it is started again, each time a little later where
+# this OpenRC knows the step and the cap. The settings may say otherwise.
+: "${respawn_max:=0}"
+: "${respawn_delay:=5}"
+: "${respawn_delay_step:=30}"
+: "${respawn_delay_cap:=300}"
+# Aeon is gone within 5 seconds.
+: "${retry:=TERM/15/KILL/5}"
+
+depend() {
+    need localmount
+    use net dns logger
+    after bootmisc netmount
+}
+
+start_pre() {
+    case "$(id -u "${aeon_user%%:*}" 2>/dev/null)" in
+    ''|0)
+        eerror "aeon_user in /etc/conf.d/aeon has to be an account that is there, and not root"
+        return 1
+        ;;
+    esac
+    checkpath --file --owner "${aeon_user}" --mode 0640 "${error_log}"
+}

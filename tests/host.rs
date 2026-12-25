@@ -48,7 +48,7 @@ fn the_program_reads_what_codex_wrote_at_home() {
 }
 
 /// The marks of accounts are made by the program itself, and a run may not
-/// name any.
+/// name any. What the owner's name does is tested in the library.
 #[test]
 fn readings_carry_the_mark_of_this_account_and_no_run_names_one() {
     let dir = aeon::scratch::test_dir("host-account");
@@ -77,12 +77,10 @@ fn readings_carry_the_mark_of_this_account_and_no_run_names_one() {
     assert!(!refused.status.success());
     let why = String::from_utf8_lossy(&refused.stderr).into_owned();
     assert!(why.contains("inside a run"), "{why}");
-    assert!(probe("2").get("account").is_none());
-    aeon(root, &name);
-    let named = probe("3");
+    let second = probe("2");
     assert_eq!(
-        (&named["account"], &named["os_account"]),
-        (&Value::from("plus"), &first["os_account"])
+        (second.get("account"), &second["os_account"]),
+        (None, &first["os_account"])
     );
 }
 
@@ -100,28 +98,29 @@ fn texts(value: &Value) -> Vec<&str> {
     }
 }
 
+/// With a name of Aeon's own, and with the one of the settings. Only the owner
+/// gives it another one later: that is tested in the library.
 #[test]
 fn records_name_this_computer_and_keep_nothing_private() {
     let dir = aeon::scratch::test_dir("host");
-    let root = &*dir;
-    let probe = |pct| {
+    assert!(named(&dir).starts_with("host-"));
+    let dir = aeon::scratch::test_dir("host-named");
+    std::fs::write(dir.join(".aeonrc"), "[ledger]\nhost = Test-Desk\n").unwrap();
+    assert_eq!(named(&dir), "Test-Desk");
+}
+
+/// What the records in `root` call this computer.
+fn named(root: &Path) -> String {
+    for pct in ["1", "2", "3"] {
         let at = ["--resets-at", "2999-01-07T00:00:00Z", "--used-pct", pct];
         let mut args = vec!["record", "probe", "--agent", "Codex", "--window", "weekly"];
         args.extend(at);
         aeon(root, &args);
-    };
-    probe("1");
-    probe("2");
+    }
     let host = json(root, &["host", "show", "--json"]);
     assert_eq!(host["here"], true);
     assert_eq!(host["revisions"].as_array().unwrap().len(), 1);
-    aeon(root, &["host", "name", "Test-Desk"]);
-    probe("3");
-    let host = json(root, &["host", "show", "--json"]);
-    assert_eq!(
-        (&host["id"], host["names"].as_array().unwrap().len()),
-        (&Value::from("Test-Desk"), 2)
-    );
+    let id = host["id"].as_str().unwrap();
     let text = std::fs::read_to_string(aeon::store::records_file(root)).unwrap();
     let rows: Vec<Value> = text
         .lines()
@@ -129,14 +128,14 @@ fn records_name_this_computer_and_keep_nothing_private() {
         .collect();
     let probes: Vec<_> = rows.iter().filter(|e| e["event"] == "probe").collect();
     assert_eq!(probes.len(), 3);
-    assert!(probes.iter().all(|e| e["host_id"].is_string()), "{text}");
-    assert_eq!(probes[2]["host_id"], "Test-Desk#2");
+    let first = format!("{id}#1");
+    assert!(probes.iter().all(|e| e["host_id"] == *first), "{text}");
     let verify = json(root, &["ledger", "verify", "--json"]);
     assert_eq!(
         (&verify["state"], &verify["no_host"]),
         (&Value::from("whole"), &Value::from(0))
     );
-    assert!(aeon(root, &["ledger", "verify"]).contains("hosts: Test-Desk; "));
+    assert!(aeon(root, &["ledger", "verify"]).contains(&format!("hosts: {id}; ")));
 
     let mut names = Vec::new();
     for name in ["COMPUTERNAME", "HOSTNAME", "USERNAME", "USER"] {
@@ -150,4 +149,5 @@ fn records_name_this_computer_and_keep_nothing_private() {
             }
         }
     }
+    id.to_owned()
 }

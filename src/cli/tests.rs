@@ -1098,13 +1098,35 @@ fn a_wrong_command_line_ends_with_2_and_the_lines_of_the_command() {
         let done = asked(line).and_then(Mode::carry_out);
         failed(words[0], words[1], done.unwrap_err())
     };
+    let shows = |line: &str, (said, why, code): Told, lines: usize| {
+        assert_eq!((said.as_str(), code), ("", 2), "{line}: {why:?}");
+        let why = why.unwrap();
+        assert!(
+            why.starts_with("wrong command line\n\naeon "),
+            "{line}: {why}"
+        );
+        let shown = why.lines().filter(|l| l.starts_with("aeon ")).count();
+        assert_eq!(shown, lines, "{line}: {why}");
+    };
+    // Inside a run, where these tests may run, these are refused before their
+    // words are looked at. That the owner is told that they are wrong is
+    // tested in the library; here it is what the program makes of that.
     for (line, lines) in [
         ("identity create", 2),
-        ("identity lookup", 3),
         ("identity lookup --save x", 3),
         ("identity source add x", 3),
         ("identity keyring attach", 3),
         ("host name", 1),
+    ] {
+        assert!(matches!(asked(line), Ok(Mode::Words(..))), "{line}");
+        let (name, rest) = line.split_once(' ').unwrap();
+        let action = rest.split(' ').next().unwrap();
+        let wrong = CliError::from(WRONG_WORDS.to_owned());
+        shows(line, failed(name, action, wrong), lines);
+    }
+    for (line, lines) in [
+        ("identity lookup", 3),
+        ("host list x", 1),
         ("strike", 4),
         ("strike R1", 4),
         ("invalidate --list a b", 1),
@@ -1127,15 +1149,7 @@ fn a_wrong_command_line_ends_with_2_and_the_lines_of_the_command() {
         ("tune", 3),
         ("top now", 4),
     ] {
-        let (said, why, code) = ends(line);
-        assert_eq!((said.as_str(), code), ("", 2), "{line}: {why:?}");
-        let why = why.unwrap();
-        assert!(
-            why.starts_with("wrong command line\n\naeon "),
-            "{line}: {why}"
-        );
-        let shown = why.lines().filter(|l| l.starts_with("aeon ")).count();
-        assert_eq!(shown, lines, "{line}: {why}");
+        shows(line, ends(line), lines);
     }
     // What is wrong in it is said, when it can be.
     for (line, said) in [

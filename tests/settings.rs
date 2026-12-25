@@ -230,8 +230,10 @@ fn a_broken_file_stops_the_commands_and_not_the_screen() {
     }
 }
 
+/// Only the owner changes a setting, and these tests may run inside a run of
+/// Aeon: what comes of a change is tested in the library.
 #[test]
-fn config_reads_and_changes_one_setting_at_a_time() {
+fn config_reads_the_file_and_refuses_what_can_not_be() {
     let home = Home::new("settings-config");
     let file = home.path(".aeonrc");
     assert_eq!(
@@ -244,43 +246,14 @@ fn config_reads_and_changes_one_setting_at_a_time() {
     );
     assert!(!file.exists());
 
-    let (out, err, code) = home.aeon("config set screen.look panels");
-    assert_eq!((&*err, code), ("", 0));
-    assert!(
-        out.starts_with("screen.look = panels  (") && out.contains(".aeonrc, line "),
-        "{out}"
-    );
+    home.write("[screen]\nlook = panels\n[ledger]\nfolder = ~/ledger\nnotes = none\n");
     assert_eq!(home.aeon("config get screen.look").0, "panels\n");
-    let text = home.file();
-    assert!(
-        text.contains("\nlook = panels\n") && text.contains("\n#theme = btop\n"),
-        "{text}"
-    );
-
-    // A folder is made, and a path is taken from the current folder.
-    let (_, _, code) = home.aeon("config set ledger.folder new");
-    assert!(code == 0 && home.path("new").is_dir());
-    let new = home.aeon("config get ledger.folder").0;
-    assert!(
-        Path::new(new.trim()).is_absolute() && new.trim().ends_with("new"),
-        "{new}"
-    );
-    home.record();
-    assert!(home.recorded("new") && !home.recorded(USUAL));
-
-    // Quotes as they stand in the file.
-    assert_eq!(home.aeon("config set identity.name \"Ana\"").2, 0);
-    assert_eq!(home.aeon("config get identity.name").0, "Ana\n");
-    assert_eq!(home.aeon("config unset identity.name").2, 0);
-
-    // A list may be empty.
-    assert_eq!(home.aeon("config set ledger.notes none").2, 0);
-    assert!(home.file().contains("\nnotes = none\n"));
     assert_eq!(home.aeon("config get ledger.notes").0, "none\n");
-
-    let (out, _, code) = home.aeon("config unset screen.look");
-    assert_eq!((&*out, code), ("screen.look = classic  (default)\n", 0));
-    assert!(home.file().contains("\n#look = panels\n"));
+    let folder = home.aeon("config get ledger.folder").0;
+    assert!(
+        Path::new(folder.trim()).is_absolute() && folder.trim().ends_with("ledger"),
+        "{folder}"
+    );
 
     let before = home.file();
     let secret = ["sk-ant-", "api03-", &"aB3dE5fG7h".repeat(4)].concat();
@@ -295,16 +268,6 @@ fn config_reads_and_changes_one_setting_at_a_time() {
         ("config set screen.look panel", "did you mean panels?", 2),
         ("config set screen.minutes 0", "from 1 to 90", 2),
         (&secret, "looks like a key", 2),
-        (
-            "config set ledger.notes ~/none",
-            "there is no such folder",
-            1,
-        ),
-        (
-            "config set ledger.notes ~/new",
-            "lies in the folder of the ledger",
-            1,
-        ),
         ("config set screen.look", "", 2),
         ("config", "", 2),
     ] {
@@ -321,17 +284,13 @@ fn config_reads_and_changes_one_setting_at_a_time() {
     let (_, err, code) = inside.aeon("config set ledger.folder other");
     assert!(code == 1 && err.contains("only the owner"), "{err}");
     assert_eq!(inside.file(), before);
-}
-
-/// A name in the ledger can't be taken back.
-#[test]
-fn a_name_for_this_computer_is_checked_before_the_ledger_has_it() {
-    let twice = "[ledger]\nhost = one\nhost = two\n";
-    let home = Home::with("settings-host", twice);
-    let before = home.all();
-    let (_, err, code) = home.aeon("config set ledger.host desk");
-    assert!(code == 1 && err.contains("the lines 2 and 3"), "{err}");
-    assert_eq!((home.all(), &*home.file()), (before, twice));
+    // Without the variable the processes tell it, and count as those of a run
+    // where they can't be told.
+    inside.more.clear();
+    fs::write(inside.path("ledger/pause.json"), "damaged").unwrap();
+    let (_, err, code) = inside.aeon("config set ledger.folder other");
+    assert!(code == 1 && err.contains("only the owner"), "{err}");
+    assert_eq!(inside.file(), before);
 }
 
 /// By hand it could go into the ledger, too.
@@ -427,25 +386,10 @@ fn a_run_takes_its_folder_and_hands_on_the_ledger() {
     assert!(out.contains("\"r1\""), "{out}");
 }
 
+/// What the owner gets is tested in the library.
 #[test]
-fn a_copy_of_the_program_goes_where_it_is_told_to() {
+fn install_wants_right_words_and_the_owner() {
     let mut home = Home::new("settings-install");
-    let name = format!("aeon{}", std::env::consts::EXE_SUFFIX);
-    let to = home.path("bin").join(&name);
-    let (out, err, code) = home.aeon("install --to bin");
-    assert_eq!((&*err, code), ("", 0));
-    assert!(
-        out.contains("is a copy of this program") && out.contains("not on your path"),
-        "{out}"
-    );
-    let same = |a: &Path| fs::read(a).unwrap() == fs::read(env!("CARGO_BIN_EXE_aeon")).unwrap();
-    assert!(same(&to));
-    fs::write(&to, "another").unwrap();
-    let (_, err, code) = home.aeon("install --to bin");
-    assert!(code == 1 && err.contains("--replace"), "{err}");
-    assert_eq!(fs::read(&to).unwrap(), b"another");
-    assert_eq!(home.aeon("install --to bin --replace").2, 0);
-    assert!(same(&to));
     for wrong in ["install bin", "install --to", "install --to a --to b"] {
         assert_eq!(home.aeon(wrong).2, 2, "{wrong}");
     }
