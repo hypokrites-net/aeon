@@ -1164,7 +1164,7 @@ fn roster_fixture(t: &Temp) -> crate::profile::Inputs {
     }
     fs::write(crate::store::ledger_dir(&t.0).join("day.jsonl"), l).unwrap();
     crate::profile::Inputs {
-        ledger: crate::store::ledger_dir(&t.0),
+        root: t.0.to_path_buf(),
         benchmarks: t.0.join("benchmarks"),
     }
 }

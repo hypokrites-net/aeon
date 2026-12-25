@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The ledger's records as the reports read them, and what each run cost.
-use crate::ledger::archive::{self, Unread};
+use crate::ledger::source::{self, Unread};
 use crate::names::agent_name;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use serde_json::Value;
@@ -14,9 +14,8 @@ pub type Time = DateTime<Utc>;
 /// holds. None when there is nothing to read; a file that cannot be read is
 /// an error that names it.
 pub fn read_records(root: &Path) -> Result<Option<Vec<Value>>, Unread> {
-    let dir = crate::store::ledger_dir(root);
     let mut out = Vec::new();
-    for (_, text) in archive::records(&dir)? {
+    for (_, text) in source::records(root)? {
         for line in text.lines() {
             let Ok(Value::Object(mut r)) = serde_json::from_str::<Value>(line) else {
                 continue;
@@ -33,7 +32,7 @@ pub fn read_records(root: &Path) -> Result<Option<Vec<Value>>, Unread> {
     }
     crate::ledger::own::merge(&mut out, root);
     crate::ledger::newest::merge(&mut out, root);
-    Ok((dir.is_dir() || !out.is_empty()).then_some(out))
+    Ok((source::has_records(root) || !out.is_empty()).then_some(out))
 }
 
 /// The time of a record; without a zone it is UTC.

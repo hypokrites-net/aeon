@@ -31,9 +31,10 @@ fn connections(frame: &crate::Frame, tree: &crate::Tree) -> String {
     count(peers, tree.sockets.known == tree.members.len())
 }
 
-/// The one line for every process of a provider's desktop app: count, CPU
-/// and RSS summed. The processes themselves are in the detail.
-pub(super) fn app_line(s: &Snapshot, provider: &str) -> Option<String> {
+/// The one row for every process of a provider's desktop app: what it is
+/// called, and their figures summed, which stand in the table's own columns.
+/// The processes themselves are in the detail.
+pub(super) fn app(s: &Snapshot, provider: &str) -> Option<(&'static str, Resources)> {
     let mut sum = Resources::default();
     let mut agent = None;
     for (id, (a, tree)) in &s.agents.as_ref()?.trees {
@@ -42,10 +43,7 @@ pub(super) fn app_line(s: &Snapshot, provider: &str) -> Option<String> {
             agent = Some(*a);
         }
     }
-    let [cpu, rss, ..] = sum.cells();
-    let (name, count) = (super::procs::app_name(agent?), sum.members);
-    let es = if count == 1 { "" } else { "es" };
-    Some(format!("{name}  {count} process{es}  cpu {cpu}  rss {rss}"))
+    Some((super::procs::app_name(agent?), sum))
 }
 
 /// The ids in the order the view sorts by.
@@ -69,7 +67,7 @@ pub(super) fn sorted(s: &Snapshot, mut ids: Vec<Lifetime>) -> Vec<Lifetime> {
             Sort::Memory => y.resident_bytes.value.cmp(&x.resident_bytes.value),
         }
     });
-    if s.board().is_some_and(super::board::Board::reversed) {
+    if view.reversed {
         ids.reverse();
     }
     ids
@@ -140,30 +138,39 @@ pub(super) fn indented(lines: &mut Vec<String>, text: &str, indent: usize, width
 
 pub(super) fn detail(s: &Snapshot, detail: &[String]) -> Vec<String> {
     let (Some(frame), Some(id)) = (&s.agents, super::jobs::picked_tree(s)) else {
-        return s.render_detail(detail);
+        return s.render_detail(detail, true);
     };
     let Some((agent, tree)) = frame.trees.get(&id) else {
-        return s.render_detail(detail);
+        return s.render_detail(detail, true);
     };
     let width = width(s.size);
     // The normal header would fill a very short screen.
     let mut rows = if (1..6).contains(&s.rows()) && s.size.0 != 0 {
         vec![format!("{agent:?} #{}", id.pid), s.account()]
     } else {
-        s.render_detail(&detail[..detail.len().min(1)])
+        s.render_detail(detail, false)
     };
     let net = count(
         tree.sockets.value.as_ref().map(|v| v.len() as u128),
         tree.sockets.known == tree.members.len(),
     );
+    // Admin mode: what its processes sent, received and wrote so far.
+    let pids = tree.members.iter().map(|m| m.pid);
+    let moved = super::admin::sums(&s.admin, pids);
     // Give run history priority over an unavailable network reading.
-    let history = detail.iter().skip(1).cloned();
+    let history = s.rest(detail).into_iter().map(|(_, line)| line);
     if net == "-" && frame.sockets.is_empty() {
         rows.extend(history);
         wrap(&mut rows, "Net - sockets", width);
+        if let Some(moved) = &moved {
+            wrap(&mut rows, moved, width);
+        }
         return rows;
     }
     wrap(&mut rows, &format!("Net {net} sockets"), width);
+    if let Some(moved) = &moved {
+        wrap(&mut rows, moved, width);
+    }
     if !frame.sockets.is_empty() {
         let conn = connections(frame, tree);
         wrap(&mut rows, &format!("Conn {conn}"), width);
@@ -206,6 +213,12 @@ impl Resources {
                 *a += b;
             }
         }
+    }
+
+    /// The memory in bytes, and whether every process told its own.
+    pub fn memory(&self) -> Option<(u128, bool)> {
+        let all = self.rss.known >= self.members;
+        self.rss.value.map(|bytes| (bytes, all))
     }
 
     pub fn cells(&self) -> Cells {
@@ -285,6 +298,15 @@ impl Columns {
 
     pub fn refresh(&self) -> bool {
         self.refresh
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    /// Whether the table has a column for the number of processes.
+    pub fn counts(&self) -> bool {
+        self.metrics.len() == HEADS.len()
     }
 
     /// The cells of a row before its figures.

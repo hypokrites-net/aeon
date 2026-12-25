@@ -74,6 +74,9 @@ pub(crate) use host::standing;
 pub enum Deed {
     Freeze,
     Resume,
+    /// End its processes and keep what it takes to go on later
+    /// ([`super::hibernate`]).
+    Hibernate,
     Halt,
     Priority(Level),
     /// Idle priority and a cap at this many percent of the processor.
@@ -88,6 +91,7 @@ impl Deed {
         match self {
             Deed::Freeze => "not frozen",
             Deed::Resume => "not resumed",
+            Deed::Hibernate => "not hibernated",
             Deed::Halt => "not halted",
             Deed::Priority(_) => "priority not set",
             Deed::Slow(_) => "not slowed",
@@ -301,6 +305,9 @@ impl Hands for Os {
         host::end_process(pid, start, true).map(|_| ())
     }
     fn tell(&mut self, run: &str, dir: &Path, deed: Deed) -> io::Result<Option<String>> {
+        if deed == Deed::Hibernate {
+            return super::hibernate::put_to_sleep(&self.state, run).map(Some);
+        }
         let signal = match deed {
             Deed::Freeze => crate::signals::Signal::STOP,
             Deed::Resume => crate::signals::Signal::CONT,
@@ -323,12 +330,17 @@ pub(crate) fn act(deed: Deed, target: &Target, name: &str, hands: &mut impl Hand
         (Deed::Priority(level), _) => ranked(target, level, hands),
         (Deed::Slow(percent), _) => slow::slow(target, percent, hands),
         (Deed::FullSpeed, _) => slow::full(target, hands),
+        (Deed::Hibernate, Target::Tree(..)) => Err(io::Error::other(NOT_OURS)),
         (_, Target::Run(run, dir)) => on_run(deed, run, dir, hands),
         (_, Target::Tree(pid, start)) => on_tree(deed, *pid, *start, hands),
     };
     done.map(|what| format!("{name}: {what}"))
         .map_err(|e| format!("{name} {}: {e}", deed.missed()))
 }
+
+/// Why a task that Aeon did not start cannot be hibernated.
+pub(crate) const NOT_OURS: &str =
+    "Aeon did not start it, so nothing could wake it. Freeze stops it and keeps its memory";
 
 /// What came of it, or why it did not happen.
 pub(crate) type Answer = Result<String, String>;
@@ -390,6 +402,8 @@ fn on_run(deed: Deed, run: &str, dir: &Path, hands: &mut impl Hands) -> io::Resu
     living.ok_or_else(ended)?;
     let answer = hands.tell(run, dir, deed)?.unwrap_or_default();
     match (deed, answer.as_str()) {
+        // Its answer says what came free.
+        (Deed::Hibernate, said) if !said.is_empty() => Ok(answer),
         (Deed::Freeze, "paused" | "already paused") => Ok("frozen".into()),
         (Deed::Resume, "resumed" | "not paused") => Ok("goes on".into()),
         _ => Err(io::Error::other(answer)),

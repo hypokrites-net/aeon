@@ -9,8 +9,8 @@
 //! that other programs see.
 
 use super::Log;
-use std::fs::{self, File};
-use std::io;
+use crate::ledger::source::{self, Raw};
+use std::fs::File;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -29,7 +29,7 @@ pub(super) fn take(root: &Path, wait: Duration) -> Result<Lock, String> {
     let mut pause = Duration::from_millis(1);
     let mut refused = 0;
     loop {
-        match open(&root.join(name)).map(|f| (system::try_lock(&f), f)) {
+        match source::made(root, Log::Records).map(|f| (system::try_lock(&f), f)) {
             Ok((Ok(true), file)) => return Ok(Lock(file)),
             Ok((Ok(false), _)) => {}
             Ok((Err(e), _)) => return Err(format!("this folder cannot lock files ({e})")),
@@ -46,19 +46,6 @@ pub(super) fn take(root: &Path, wait: Duration) -> Result<Lock, String> {
         std::thread::sleep(pause);
         pause = (pause * 2).min(Duration::from_millis(20));
     }
-}
-
-/// Open a file of records, which is made when there is none.
-pub(super) fn open(path: &Path) -> io::Result<File> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(path)
 }
 
 #[cfg(not(windows))]
@@ -133,11 +120,11 @@ fn own_copy(really: &Path) -> bool {
 
 /// Why this program cannot see the whole chain: some of its files are a
 /// private copy and others are not. None when all are the one or the other.
-pub(super) fn split<'a>(files: impl Iterator<Item = (&'a str, &'a Path)>) -> Option<String> {
+pub(super) fn split<'a>(files: impl Iterator<Item = (&'a String, &'a Raw)>) -> Option<String> {
     if cfg!(not(windows)) {
         return None;
     }
-    split_by(files.filter_map(|(name, path)| Some((name, own_copy(&path.canonicalize().ok()?)))))
+    split_by(files.filter_map(|(name, file)| Some((&**name, own_copy(&file.really().ok()?)))))
 }
 
 fn split_by<'a>(files: impl Iterator<Item = (&'a str, bool)>) -> Option<String> {
@@ -180,7 +167,7 @@ mod tests {
         let path = root.join(Log::Records.name());
         let mut old = File::options().append(true).open(&path).unwrap();
         old.write_all(b"{}\n").unwrap();
-        assert_eq!(fs::read_to_string(&path).unwrap(), "{}\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}\n");
         drop(held);
         drop(take(&root, Duration::ZERO).unwrap());
     }

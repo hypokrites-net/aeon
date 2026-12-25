@@ -3,7 +3,7 @@
 #![allow(unsafe_code)]
 use super::{
     ADMIN,
-    decode::{self, DNS, Decoder, FILE, PROCESS, System, TCP},
+    decode::{self, DISK, DNS, Decoder, FILE, NETWORK, PROCESS, System, TCP},
     record,
 };
 use std::{
@@ -44,7 +44,9 @@ struct Properties {
     props: EVENT_TRACE_PROPERTIES,
     name: [u16; 128],
 }
-pub(super) struct Owned(CONTROLTRACE_HANDLE, Properties);
+/// The last field: say on stderr what went wrong at the stop. Not while a
+/// screen is drawn.
+pub(super) struct Owned(CONTROLTRACE_HANDLE, Properties, bool);
 // SAFETY: the handle and properties are plain data owned by this value; the
 // pointer-sized fields of the properties are never dereferenced here.
 unsafe impl Send for Owned {}
@@ -54,6 +56,9 @@ impl Drop for Owned {
         // returned handle, never by a name that could belong to another trace.
         let code =
             unsafe { ControlTraceW(self.0, null(), &mut self.1.props, EVENT_TRACE_CONTROL_STOP) };
+        if !self.2 {
+            return;
+        }
         if code != 0 {
             eprintln!("deep: ETW stop failed ({code})");
         }
@@ -77,23 +82,27 @@ fn start(name: &[u16], providers: &[(u128, u64)]) -> io::Result<Owned> {
     let mut handle = CONTROLTRACE_HANDLE::default();
     // SAFETY: nul-terminated name and aligned properties with trailing storage.
     status(unsafe { StartTraceW(&mut handle, name.as_ptr(), &mut props.props) })?;
-    let owned = Owned(handle, props);
+    let owned = Owned(handle, props, true);
     for &(provider, mask) in providers {
-        // SAFETY: owned handle and valid GUID for the duration of the call.
-        status(unsafe {
-            EnableTraceEx2(
-                handle,
-                &GUID::from_u128(provider),
-                EVENT_CONTROL_CODE_ENABLE_PROVIDER,
-                4,
-                mask,
-                0,
-                2000,
-                null(),
-            )
-        })?;
+        enable(&owned, provider, mask)?;
     }
     Ok(owned)
+}
+
+fn enable(session: &Owned, provider: u128, mask: u64) -> io::Result<()> {
+    // SAFETY: owned handle and valid GUID for the duration of the call.
+    status(unsafe {
+        EnableTraceEx2(
+            session.0,
+            &GUID::from_u128(provider),
+            EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+            4,
+            mask,
+            0,
+            2000,
+            null(),
+        )
+    })
 }
 
 unsafe extern "system" fn receive(raw: *mut EVENT_RECORD) {
@@ -150,9 +159,11 @@ fn width(h: &EVENT_HEADER) -> usize {
 }
 
 /// Where the system-wide callback delivers; `lost` marks a full queue.
+/// Bytes are counted here and not queued: there are many such events.
 pub(super) struct Sink {
     pub(super) tx: SyncSender<System>,
     pub(super) lost: Arc<AtomicBool>,
+    pub(super) bytes: Arc<crate::observe::admin::Counters>,
 }
 
 unsafe extern "system" fn receive_system(raw: *mut EVENT_RECORD) {
@@ -167,6 +178,14 @@ unsafe extern "system" fn receive_system(raw: *mut EVENT_RECORD) {
         std::slice::from_raw_parts(event.UserData.cast::<u8>(), event.UserDataLength as usize)
     };
     let sink = unsafe { &*event.UserContext.cast::<Sink>() };
+    let (id, version) = (h.EventDescriptor.Id, h.EventDescriptor.Version);
+    match decode::bytes(provider(h), id, version, h.ProcessId, width(h), data) {
+        Some(decode::Moved::Bytes(pid, figure, bytes)) => {
+            return sink.bytes.add(pid, figure, bytes);
+        }
+        Some(decode::Moved::Unknown(figure)) => return sink.bytes.unknown(figure),
+        None => {}
+    }
     if let Some(found) = decode::system(
         provider(h),
         h.EventDescriptor.Id,
@@ -182,13 +201,87 @@ unsafe extern "system" fn receive_system(raw: *mut EVENT_RECORD) {
 
 /// Start the system-wide Kernel-Process, TCPIP and DNS-Client session.
 /// Needs admin. Dropping the returned session stops it, which ends the
-/// consumer thread and closes `sink`.
-pub(super) fn system(sink: Sink) -> io::Result<Owned> {
+/// consumer thread and closes `sink`. Also says whether it counts the bytes
+/// of the network (Kernel-Network, IPv4 and IPv6) and of the disks
+/// (Kernel-Disk): without them the events come all the same.
+pub(super) fn system(sink: Sink) -> io::Result<(Owned, [bool; 2])> {
+    let name = format!("aeon-system-{}", std::process::id());
+    let providers = [(PROCESS, 0x10), (TCP, 0x4_0000_0000), (DNS, 0)];
+    system_as(sink, &name, &providers, false)
+}
+
+/// The one name of the session that the helper of admin mode has.
+const HELPER: &str = "aeon-admin";
+
+/// The helper's session: starts and ends and the bytes, nothing of where a
+/// process connects to. Under one fixed name, so that a session which a
+/// crash left behind is found, stopped and taken over.
+pub(super) fn helper(sink: Sink) -> io::Result<(Owned, [bool; 2])> {
+    system_as(sink, HELPER, &[(PROCESS, 0x10)], true)
+}
+
+/// Start under a name that a session left by a crash may still have: that
+/// one is stopped, and the start tried once more.
+pub(super) fn taken_over<T>(
+    mut start: impl FnMut() -> io::Result<T>,
+    stop: impl FnOnce() -> io::Result<()>,
+) -> io::Result<T> {
+    const ALREADY_EXISTS: i32 = 183;
+    match start() {
+        Err(e) if e.raw_os_error() == Some(ALREADY_EXISTS) => {
+            stop()?;
+            start()
+        }
+        other => other,
+    }
+}
+
+/// What a stop by name says, when a session that is gone already (4201)
+/// is as good as one that was stopped.
+pub(super) fn stopped(code: u32) -> u32 {
+    const NOT_FOUND: u32 = 4201;
+    match code {
+        NOT_FOUND => 0,
+        code => code,
+    }
+}
+
+/// Stop the session of this name, whoever started it.
+fn stop_named(name: &[u16]) -> io::Result<()> {
+    let mut props = Properties {
+        props: Default::default(),
+        name: [0; 128],
+    };
+    props.props.Wnode.BufferSize = size_of::<Properties>() as u32;
+    props.props.LoggerNameOffset = std::mem::offset_of!(Properties, name) as u32;
+    let none = CONTROLTRACE_HANDLE::default();
+    // SAFETY: nul-terminated name and aligned properties with trailing storage.
+    let code = unsafe {
+        ControlTraceW(
+            none,
+            name.as_ptr(),
+            &mut props.props,
+            EVENT_TRACE_CONTROL_STOP,
+        )
+    };
+    status(stopped(code))
+}
+
+fn system_as(
+    sink: Sink,
+    name: &str,
+    providers: &[(u128, u64)],
+    takeover: bool,
+) -> io::Result<(Owned, [bool; 2])> {
     check_admin()?;
-    let name: Vec<_> = format!("aeon-system-{}\0", std::process::id())
-        .encode_utf16()
-        .collect();
-    let owned = start(&name, &[(PROCESS, 0x10), (TCP, 0x4_0000_0000), (DNS, 0)])?;
+    let name: Vec<_> = format!("{name}\0").encode_utf16().collect();
+    let mut owned = match takeover {
+        true => taken_over(|| start(&name, providers), || stop_named(&name))?,
+        false => start(&name, providers)?,
+    };
+    // F12 stops it while the live view is on the screen.
+    owned.2 = false;
+    let counted = [(NETWORK, 0x30), (DISK, 0)].map(|(p, mask)| enable(&owned, p, mask).is_ok());
     let sink = Arc::new(sink);
     thread::Builder::new()
         .name("etw-system".into())
@@ -198,7 +291,7 @@ pub(super) fn system(sink: Sink) -> io::Result<Owned> {
             let _ = open_trace(name, context, receive_system);
             drop(sink);
         })?;
-    Ok(owned)
+    Ok((owned, counted))
 }
 
 fn consume(name: Vec<u16>, state: Arc<Mutex<Decoder>>) -> io::Result<()> {

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, BufRead, Read},
+    io::{self, BufRead, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
@@ -94,10 +94,12 @@ pub(crate) fn quota_time(value: &Value) -> Option<String> {
     Some(crate::clock::nanos(time))
 }
 
-pub(crate) fn quota_tail(mut file: fs::File, mut visit: impl FnMut(&[u8])) -> io::Result<()> {
-    use std::io::{Seek, SeekFrom};
+pub(crate) fn quota_tail(
+    mut file: impl Read + Seek,
+    mut visit: impl FnMut(&[u8]),
+) -> io::Result<()> {
     const LIMIT: u64 = 256 * 1024;
-    let start = file.metadata()?.len().saturating_sub(LIMIT);
+    let start = file.seek(SeekFrom::End(0))?.saturating_sub(LIMIT);
     let offset = start.saturating_sub(1); // Include the preceding newline at a record boundary.
     file.seek(SeekFrom::Start(offset))?;
     let mut bytes = Vec::new();

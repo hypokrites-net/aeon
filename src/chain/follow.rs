@@ -4,8 +4,11 @@
 //! check through here.
 
 use super::check::{Checker, Place, Read, Status, Waits, Witness, parse_hash, time_in};
+use super::sealed::{Keys, Named};
 use super::{Log, hash_of, note_file};
 use crate::clock::Time;
+use crate::ledger::source::{self, Pack, Raw};
+use crate::seal::readers::Set;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -34,6 +37,53 @@ pub(super) struct Note {
     /// Lines of an older Aeon that the next writer seals.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     waits: Vec<Waits>,
+    /// The records' keys of an encrypted ledger, as the chain names them up
+    /// to here: the next writer locks with the last one.
+    #[serde(default, skip_serializing_if = "Keys::none")]
+    keys: Keys,
+}
+
+/// The key that the last writer of `root` locked with. None when the ledger
+/// is not encrypted, or nothing tells.
+pub(super) fn noted_key(root: &Path) -> Option<Set> {
+    Note::load(root)?.keys.last().cloned()
+}
+
+/// The fingerprint of the administrator's key before the record `number`, as
+/// the records in the clear say it, live and packed. None when nobody was
+/// the administrator then. An error when a file can't be read: nobody can
+/// say then, and that is not the same.
+fn admin_before(root: &Path, number: u64) -> Result<Option<String>, String> {
+    let (mut logs, mut records) = (Vec::new(), Vec::new());
+    let mut seen = BTreeSet::new();
+    let mut take = |name: String, bytes: &[u8]| {
+        // A file that is live and packed counts as it is live.
+        if !seen.insert(name.clone()) {
+            return;
+        }
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        if let Some(log) = Log::ALL.into_iter().find(|log| log.name() == name) {
+            logs.push((log, text.clone()));
+        }
+        if let Some(file) = name.strip_prefix(RECORDS) {
+            records.push((file.to_owned(), text));
+        }
+    };
+    for (name, raw) in source::raw(root).map_err(|e| e.to_string())? {
+        let mut bytes = Vec::new();
+        match raw.open().and_then(|mut file| file.read_to_end(&mut bytes)) {
+            Ok(_) => take(name, &bytes),
+            // Archived in between: it is read from there.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{name}: {e}")),
+        }
+    }
+    for pack in source::packs(root) {
+        for (name, bytes) in pack.members().map_err(|_| damaged(&pack))? {
+            take(format!("{RECORDS}{name}"), &bytes);
+        }
+    }
+    Ok(crate::identity::admin_before(&logs, &records, number))
 }
 
 impl Note {
@@ -61,36 +111,12 @@ fn changed(meta: &Metadata) -> u64 {
 /// The files of a state dir that hold records, by the name that the chain
 /// gives them. An error when this program does not see all of them as the
 /// others do.
-fn live(root: &Path) -> io::Result<BTreeMap<String, PathBuf>> {
-    let out = files(root)?;
-    let each = out
-        .iter()
-        .map(|(name, path)| (name.as_str(), path.as_path()));
-    match super::lock::split(each) {
+fn live(root: &Path) -> io::Result<BTreeMap<String, Raw>> {
+    let out = source::raw(root)?;
+    match super::lock::split(out.iter()) {
         Some(why) => Err(io::Error::other(why)),
         None => Ok(out),
     }
-}
-
-fn files(root: &Path) -> io::Result<BTreeMap<String, PathBuf>> {
-    let mut out = BTreeMap::new();
-    let events = root.join(Log::Events.name());
-    if events.symlink_metadata().is_ok() {
-        out.insert(Log::Events.name().to_owned(), events);
-    }
-    let dir = crate::store::ledger_dir(root);
-    let entries = match fs::read_dir(&dir) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
-        found => found.map_err(|e| crate::files::at(&dir, e))?,
-    };
-    for entry in entries {
-        let path = entry.map_err(|e| crate::files::at(&dir, e))?.path();
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if name.ends_with(".jsonl") && path.is_file() {
-            out.insert(format!("records/{name}"), path.clone());
-        }
-    }
-    Ok(out)
 }
 
 /// The hash of the last bytes before `end`.
@@ -112,49 +138,29 @@ fn rest(file: &mut File, from: u64) -> io::Result<(Vec<u8>, u64)> {
     Ok((bytes, changed(&file.metadata()?)))
 }
 
-/// The archives of a state dir and how each is named when it can't be read.
-fn archives(root: &Path) -> Vec<(PathBuf, String)> {
-    let dir = crate::store::ledger_dir(root).join("archive");
-    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
-    let mut paths: Vec<_> = entries.map(|e| e.path()).collect();
-    paths.retain(|p| p.to_string_lossy().ends_with(".jsonl.gz"));
-    paths.sort();
-    let named = |path: PathBuf| {
-        let file = path.file_name().unwrap_or_default().to_string_lossy();
-        let why = format!("{ARCHIVE}{file}: damaged or unreadable");
-        (path, why)
-    };
-    paths.into_iter().map(named).collect()
+/// How an archive is named when it can't be read.
+fn damaged(pack: &Pack) -> String {
+    format!("{ARCHIVE}{}: damaged or unreadable", pack.file)
 }
 
 /// A file that was packed: None when no archive has it.
 fn packed(root: &Path, name: &str) -> Result<Option<Vec<u8>>, String> {
-    let Some(name) = name.strip_prefix("records/") else {
+    let Some(name) = name.strip_prefix(RECORDS) else {
         return Ok(None);
     };
     let mut unread = None;
-    for (path, why) in archives(root) {
-        match crate::ledger::archive::members(&path) {
+    for pack in source::packs(root) {
+        match pack.members() {
             Ok(members) => {
                 if let Some((_, bytes)) = members.into_iter().find(|(member, _)| member == name) {
                     return Ok(Some(bytes));
                 }
             }
-            Err(_) => unread = Some(why),
+            Err(_) => unread = Some(damaged(&pack)),
         }
     }
     // It may be in the one that cannot be read.
     unread.map_or(Ok(None), Err)
-}
-
-/// How long the archives are and when they were changed last.
-fn packs(root: &Path) -> Vec<(PathBuf, u64, u64)> {
-    let of = |(path, _): (PathBuf, String)| {
-        let meta = fs::metadata(&path).ok();
-        let (long, when) = meta.map_or((0, 0), |m| (m.len(), changed(&m)));
-        (path, long, when)
-    };
-    archives(root).into_iter().map(of).collect()
 }
 
 /// Parts of the files, each opened once.
@@ -168,7 +174,7 @@ fn on_disk(
         let read = || -> io::Result<Vec<u8>> {
             let mut open = open.borrow_mut();
             if !open.contains_key(name) {
-                open.insert(name.to_owned(), File::open(root.join(name))?);
+                open.insert(name.to_owned(), source::raw_named(&root, name)?);
             }
             let file = open.get_mut(name).ok_or(io::ErrorKind::NotFound)?;
             file.seek(SeekFrom::Start(from))?;
@@ -198,7 +204,9 @@ fn cut(all: &[u8], from: u64, bytes: u64) -> &[u8] {
     &all[from..end]
 }
 
-/// How a file of the archive is named when it cannot be read.
+/// What the names of the files in the folder begin with, and those of the
+/// archives when one cannot be read.
+const RECORDS: &str = "records/";
 pub(super) const ARCHIVE: &str = "records/archive/";
 
 /// What came of looking for more.
@@ -216,7 +224,7 @@ pub(crate) struct Watch {
     /// The files that are not in the archive.
     live: BTreeSet<String>,
     /// The archives as they were when they were read.
-    packs: Vec<(PathBuf, u64, u64)>,
+    packs: Vec<Pack>,
     /// Everything that was read, as long as it is still of use.
     pub(super) texts: BTreeMap<String, Vec<u8>>,
     /// Numbers were missing the last time too.
@@ -253,15 +261,15 @@ impl Watch {
             root: root.to_owned(),
             checker,
             live: BTreeSet::new(),
-            packs: packs(root),
+            packs: source::packs(root),
             texts: BTreeMap::new(),
             missing: false,
             followed: false,
             begun: Instant::now(),
         };
-        for (name, path) in live(root)? {
+        for (name, raw) in live(root)? {
             let read = || -> io::Result<_> {
-                let mut file = File::open(path)?;
+                let mut file = raw.open()?;
                 Ok((rest(&mut file, 0)?, file))
             };
             match read() {
@@ -281,7 +289,7 @@ impl Watch {
         // had no end yet has one now.
         for name in new.live.clone() {
             let from = new.checker.files[&name].bytes;
-            if let Ok(mut file) = File::open(root.join(&name))
+            if let Ok(mut file) = source::raw_named(root, &name)
                 && let Ok((bytes, changed)) = rest(&mut file, from)
             {
                 new.take(&name, &bytes, end);
@@ -296,6 +304,7 @@ impl Watch {
         new.checker.finish(&part);
         drop(part);
         new.texts = texts;
+        new.judge();
         // Now it is followed: what comes is an addition.
         new.checker.resumed = true;
         Ok(new)
@@ -303,24 +312,43 @@ impl Watch {
 
     /// The members of the archive that are in no live file.
     fn archived(&mut self) {
-        for (path, why) in archives(&self.root) {
-            match crate::ledger::archive::members(&path) {
+        for pack in source::packs(&self.root) {
+            match pack.members() {
                 Ok(members) => {
                     for (name, bytes) in members {
-                        let name = format!("records/{name}");
+                        let name = format!("{RECORDS}{name}");
                         if !self.texts.contains_key(&name) {
                             self.take(&name, &bytes, true);
                             self.texts.insert(name, bytes);
                         }
                     }
                 }
-                Err(_) => self.checker.status.unread.push(why),
+                Err(_) => self.checker.status.unread.push(damaged(&pack)),
             }
         }
     }
 
     fn take(&mut self, name: &str, bytes: &[u8], end: bool) {
         self.checker.feed(name, bytes, end);
+    }
+
+    /// Say of the `keys` records that were read whether they count. Who the
+    /// administrator was is asked for the first of a ledger only.
+    fn judge(&mut self) {
+        let root = &self.root;
+        self.checker.judge(&mut |number| admin_before(root, number));
+    }
+
+    /// Whether a record that names a key would count, were it written now
+    /// with the number `number`. An error when that can't be told.
+    pub(super) fn counts(&self, number: u64, named: Named) -> Result<bool, String> {
+        let mut keys = self.checker.status.keys.clone();
+        let chain = self.checker.status.id.as_deref();
+        let before = keys.sets.len();
+        keys.take(number, Ok(named), chain, &mut |number| {
+            admin_before(&self.root, number)
+        })?;
+        Ok(keys.sets.len() > before)
     }
 
     /// How a file was when it was read so far.
@@ -343,6 +371,11 @@ impl Watch {
     /// fit it.
     pub(super) fn resume(root: &Path) -> Option<Self> {
         let note = Note::load(root)?;
+        // An Aeon that knows no locked records wrote the note: it names none
+        // of their keys, and the chain itself has to be asked.
+        if note.keys.none() && source::has_log(root, Log::Sealed) {
+            return None;
+        }
         let head = (note.number, parse_hash(&note.hash)?);
         let at = Place {
             file: 0,
@@ -352,6 +385,7 @@ impl Watch {
         };
         let live = note.files.keys().cloned().collect();
         let mut checker = Checker::resume(note.files, head, &note.file, at, note.chain);
+        checker.status.keys = note.keys;
         checker.expect(note.waits);
         let mut new = Self {
             root: root.to_owned(),
@@ -395,30 +429,38 @@ impl Watch {
             return Ok(Grown::Over);
         }
         let mut added = false;
-        for (name, path) in &files {
+        for (name, raw) in &files {
             let was = self.checker.files.get(name).cloned().unwrap_or_default();
-            let meta = match fs::metadata(path) {
+            let at = |e| crate::files::at(Path::new(name), e);
+            let meta = match raw.meta() {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Grown::Over),
-                found => found.map_err(|e| crate::files::at(path, e))?,
+                found => found.map_err(at)?,
             };
             // Aeon itself adds nothing to other files: who added a line there
             // may have changed one that is sealed, too. So may who put a file
             // back that was packed.
-            let other = Log::ALL.iter().all(|log| log.name() != name);
+            let own = Log::ALL.into_iter().chain([Log::Sealed]);
+            let other = own.into_iter().all(|log| log.name() != name);
             let back = was.bytes > 0 && !self.live.contains(name);
             if meta.len() < was.bytes || back || !ours && other && meta.len() > was.bytes {
                 return Ok(Grown::Over);
             }
             if meta.len() == was.bytes {
-                // Written to, and not longer.
-                if self.live.contains(name) && changed(&meta) != was.changed {
-                    return Ok(Grown::Over);
+                match self.live.contains(name) {
+                    // Written to, and not longer.
+                    true if changed(&meta) != was.changed => return Ok(Grown::Over),
+                    true => {}
+                    // Made, and no line in it yet: as it is now, or the next
+                    // look takes it for one that was written to.
+                    false => {
+                        let read = self.checker.files.entry(name.clone()).or_default();
+                        read.changed = changed(&meta);
+                        self.live.insert(name.clone());
+                    }
                 }
-                self.live.insert(name.clone());
                 continue;
             }
-            let at = |e| crate::files::at(path, e);
-            let mut file = File::open(path).map_err(at)?;
+            let mut file = raw.open().map_err(at)?;
             // Longer because something was put in further up.
             if !was.tail.is_empty() && tail(&mut file, was.bytes).map_err(at)? != was.tail {
                 return Ok(Grown::Over);
@@ -436,6 +478,7 @@ impl Watch {
         // Another file may have the missing numbers, the next time at last.
         let last = end || self.missing;
         self.missing = self.settle(last);
+        self.judge();
         Ok(Grown::On)
     }
 
@@ -447,7 +490,7 @@ impl Watch {
         let known = self.checker.status.faults.len();
         let fine = known == 0 && self.checker.status.unread.is_empty();
         (fine || self.begun.elapsed() < AGAIN)
-            && self.packs == packs(&self.root)
+            && self.packs == source::packs(&self.root)
             && matches!(self.grow(false, false), Ok(Grown::On))
             && self.checker.status.faults.len() == known
     }
@@ -477,6 +520,7 @@ impl Watch {
             line: at.line,
             files: files.map(|(k, v)| (k.clone(), v.clone())).collect(),
             waits: self.checker.waits(),
+            keys: self.checker.status.keys.clone(),
         };
         fs::write(
             note_file(&self.root),

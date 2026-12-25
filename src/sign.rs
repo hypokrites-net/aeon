@@ -21,7 +21,7 @@ mod platform;
 #[cfg(any(windows, target_os = "linux", test))]
 mod tpm2;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 
 #[cfg(test)]
 mod chip_tests;

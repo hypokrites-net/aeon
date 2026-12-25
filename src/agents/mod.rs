@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Agent identities for the live monitor, session readers and quota ledger.
 //! The roster is Aeon's own registry (registry.rs).
+use crate::ledger::source;
 use crate::names::agent_name;
 use crate::{
     Agent as Process, quiet,
@@ -12,7 +13,7 @@ use std::{
     collections::BTreeMap,
     env,
     fs::File,
-    io::{self, Read},
+    io::{self, Read, Seek},
     path::{Path, PathBuf},
     sync::LazyLock,
 };
@@ -236,18 +237,8 @@ impl Probe {
 // its readings, and only what is new is looked for here.
 pub(crate) fn recorded_probes(state: &Path, agent: &str) -> io::Result<Vec<Quota>> {
     let mut rows = Vec::new();
-    let dir = crate::store::ledger_dir(state);
-    if !dir.try_exists()? {
-        return Ok(rows);
-    }
-    let mut files: Vec<_> = std::fs::read_dir(&dir)?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "jsonl") && p.is_file())
-        .collect();
-    files.sort();
-    for path in files {
-        recorded_tail(File::open(path)?, agent, &mut rows)?;
+    for file in source::live(state)? {
+        recorded_tail(file.open()?, agent, &mut rows)?;
     }
     // One that says the same again is no record.
     let again = crate::store::readings::again(state);
@@ -255,7 +246,7 @@ pub(crate) fn recorded_probes(state: &Path, agent: &str) -> io::Result<Vec<Quota
     Ok(rows)
 }
 
-fn recorded_tail(file: File, agent: &str, rows: &mut Vec<Quota>) -> io::Result<()> {
+fn recorded_tail(file: impl Read + Seek, agent: &str, rows: &mut Vec<Quota>) -> io::Result<()> {
     sessions::quota_tail(file, |line| {
         let v = serde_json::from_slice::<Value>(line);
         rows.extend(v.ok().and_then(|v| recorded(&v, agent)));

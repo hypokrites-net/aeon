@@ -21,6 +21,7 @@ pub(crate) mod evaluate;
 mod events;
 pub mod explain;
 pub(crate) mod held;
+pub mod hibernate;
 mod inbox;
 mod log;
 pub mod pause;
@@ -103,19 +104,34 @@ pub struct RunOutcome {
     /// A browser or URL opener appeared in the run's process tree (headless
     /// runs stop at once: the tripwire).
     pub browser: bool,
+    /// The run was put to sleep ([`hibernate`]): its tree has ended, the run
+    /// has not. It is neither stopped nor failed.
+    pub asleep: bool,
 }
 
 /// Launch `req.program` and block until the tree has stopped.
 ///
 /// One run at a time in this process: the console control handler is global.
 pub fn execute(req: RunRequest, hooks: &mut dyn EventCollector) -> io::Result<RunOutcome> {
+    execute_carried(req, hooks, None)
+}
+
+/// The same for the run of a task that Aeon was given: with what is carried
+/// it can be put to sleep, and go on after one.
+pub fn execute_carried(
+    req: RunRequest,
+    hooks: &mut dyn EventCollector,
+    carried: Option<&hibernate::Carried>,
+) -> io::Result<RunOutcome> {
+    crate::rights::may_start()?;
     let cwd = std::env::current_dir()?;
+    let state = crate::store::default_root();
     execute_at(
         req,
         &cwd,
-        &crate::store::default_root(),
+        &state,
         Some(crate::agents::capture_usage),
-        |req, evidence| execute_coder(req, hooks, &cwd, &crate::store::default_root(), evidence),
+        |req, evidence| execute_coder(req, hooks, &cwd, &state, evidence, carried),
     )
 }
 
@@ -127,7 +143,7 @@ pub(crate) fn execute_in(
     cwd: &Path,
 ) -> io::Result<RunOutcome> {
     execute_at(req, cwd, cwd, None, |req, evidence| {
-        execute_coder(req, hooks, cwd, cwd, evidence)
+        execute_coder(req, hooks, cwd, cwd, evidence, None)
     })
 }
 
@@ -168,11 +184,12 @@ fn execute_coder(
     cwd: &Path,
     state: &Path,
     evidence: &mut dyn FnMut(&mut Value),
+    carried: Option<&hibernate::Carried>,
 ) -> io::Result<RunOutcome> {
     crate::secrets::learn_environment();
     let _stop = host::StopGuard::arm()?;
     let inbox = Inbox::new().open();
-    let mut run = Run::open(req, hooks, cwd, state, evidence, inbox)?;
+    let mut run = Run::open(req, hooks, cwd, state, evidence, inbox, carried)?;
     let mut ticket = pause::Ticket::new(state, req)?;
     if !run.may_start(&mut ticket)? {
         return run.never_started();
@@ -185,18 +202,34 @@ fn execute_coder(
     let Some(mut live) = run.launch(&ticket)? else {
         return Ok(run.outcome);
     };
-    let ended = run.follow(&mut live, ticket);
+    let ended = run.follow(&mut live, &mut ticket);
+    // Who asked for a sleep reads from the board whether this `aeon run`
+    // still works on it: it stays there until what the task goes on from is
+    // kept. Any other run leaves the board with its command.
+    let _held = run.asleep.is_some().then_some(ticket);
     if let Err(e) = ended.and_then(|()| run.finish(&mut live)) {
         let _ = live.tree.kill();
         run.actions.exit_code = live.exit;
-        let _ = run.actions.close_with(run.elapsed());
+        let _ = run.actions.close_with(run.used() + run.elapsed());
         live.join();
         return Err(e);
     }
     drop(live);
+    // A run that sleeps has no end to keep a record of.
+    if run.outcome.asleep {
+        return Ok(run.outcome);
+    }
     run.files.after = watchdog::files(&run.workspace, &run.logs);
     run.save();
     Ok(run.outcome)
+}
+
+/// A run on its way to sleep: its tree was asked to end for that.
+struct Asleep {
+    plan: hibernate::Plan,
+    until: Option<u64>,
+    /// The commands that were stopped half-way.
+    running: Vec<String>,
 }
 
 /// One run: what was asked, its logs and what is known of it.
@@ -226,7 +259,20 @@ struct Run<'a> {
     next_scan: u64,
     output: Arc<Output>,
     outcome: RunOutcome,
+    /// What the run of a task carries: with it the run can sleep, and go on
+    /// after a sleep.
+    carried: Option<&'a hibernate::Carried>,
+    /// Its tree was ended for a sleep.
+    asleep: Option<Asleep>,
+    /// It was told why it stays awake; the request is still there.
+    refused: bool,
+    /// How long its outputs were when this `aeon run` began to add to them.
+    grown: [u64; 2],
 }
+
+/// A woken run that ends this soon with a word that its session is not known
+/// could not go on.
+const GONE_WITHIN: u64 = 120_000;
 
 /// The command while it runs.
 struct Live {
@@ -270,8 +316,22 @@ impl<'a> Run<'a> {
         state: &'a Path,
         evidence: &'a mut dyn FnMut(&mut Value),
         inbox: Inbox,
+        carried: Option<&'a hibernate::Carried>,
     ) -> io::Result<Self> {
-        let actions = log::ActionLog::create(&req.log_dir.join("actions.jsonl"), &req.run_id)?;
+        let path = req.log_dir.join("actions.jsonl");
+        let mut limits = req.limits;
+        let actions = match carried.and_then(|c| c.woken.as_ref()) {
+            // Its log goes on. Until this `aeon run` has said that it carries
+            // the run, the log gets no end from it: the run sleeps on.
+            Some(woken) => {
+                limits = limits.after(woken.ran());
+                let mut actions = log::ActionLog::append(&path, &req.run_id)?;
+                actions.before = (woken.cpu_ms, woken.io_bytes);
+                actions.peak_memory = woken.peak_memory;
+                actions
+            }
+            None => log::ActionLog::create(&path, &req.run_id)?,
+        };
         let started = Instant::now();
         Ok(Self {
             req,
@@ -286,7 +346,7 @@ impl<'a> Run<'a> {
             actions,
             files: record::Seen::default(),
             dog: Watchdog {
-                limits: req.limits,
+                limits,
                 ..Watchdog::default()
             },
             ctl: control::State::default(),
@@ -297,11 +357,37 @@ impl<'a> Run<'a> {
             next_scan: 60_000,
             output: Arc::new(Output::new(started)),
             outcome: RunOutcome::default(),
+            carried,
+            asleep: None,
+            refused: false,
+            grown: [0, 0],
         })
     }
 
     fn elapsed(&self) -> u64 {
         elapsed_ms(&self.started)
+    }
+
+    /// What a run that slept goes on from.
+    fn woken(&self) -> Option<&'a hibernate::Woken> {
+        self.carried.and_then(|c| c.woken.as_ref())
+    }
+
+    /// How long the run ran before its last sleep, its pauses included.
+    fn used(&self) -> u64 {
+        self.woken().map_or(0, |w| w.used_ms)
+    }
+
+    /// The first row of this `aeon run`: the start of the run, or that it goes
+    /// on after a sleep. From that row on it sleeps no more.
+    fn begin(&mut self, containment: &str, control: u64) -> io::Result<()> {
+        let Some(woken) = self.woken() else {
+            return write_start(&mut self.actions, self.req, self.cwd, containment, control);
+        };
+        book::write_woken(&mut self.actions, self.req, containment, control, woken)?;
+        hibernate::forget(self.state, &self.req.run_id)?;
+        self.hooks.woken();
+        Ok(())
     }
 
     fn stamp(&self, ms: u64) -> String {
@@ -353,12 +439,21 @@ impl<'a> Run<'a> {
     /// The end of a run that was stopped while a pause held it: no command was
     /// started, and the log says so to the one who asked.
     fn never_started(mut self) -> io::Result<RunOutcome> {
-        write_start(&mut self.actions, self.req, self.cwd, "none", self.control)?;
-        if let Some(by) = supervise::stop_requester(&self.req.log_dir, self.control) {
+        let by = supervise::stop_requester(&self.req.log_dir, self.control);
+        // Only who names the run ends one that sleeps: an Aeon that is ended
+        // while it waits to wake it, as when the computer shuts down, leaves
+        // it asleep.
+        if self.woken().is_some() && by.is_none() {
+            return Err(io::Error::other(
+                "ended before the task was woken: it sleeps on",
+            ));
+        }
+        self.begin("none", self.control)?;
+        if let Some(by) = by {
             supervise::write_stop(&mut self.actions, &by, "graceful")?;
         }
         self.actions.stopped = true;
-        self.actions.close_with(0)?;
+        self.actions.close_with(self.used())?;
         self.outcome.stopped = true;
         // As a command that ended by TERM.
         self.outcome.exit_code = 128 + 15;
@@ -369,7 +464,9 @@ impl<'a> Run<'a> {
     /// What the worktree holds before the command changes it.
     fn look_at_files(&mut self) {
         self.dog.previous.worktree = watchdog::fingerprint(&self.workspace, &self.logs);
-        self.files.before = watchdog::files(&self.workspace, &self.logs);
+        // What a run changed before it slept is change of the run.
+        let kept = self.woken().and_then(|_| hibernate::files(&self.logs));
+        self.files.before = kept.or_else(|| watchdog::files(&self.workspace, &self.logs));
         // A log folder used again: its old record is not this run's.
         let _ = std::fs::remove_file(self.logs.join(record::FILE));
     }
@@ -378,14 +475,30 @@ impl<'a> Run<'a> {
     /// says.
     fn launch(&mut self, ticket: &pause::Ticket) -> io::Result<Option<Live>> {
         let req = self.req;
-        let out = File::create(self.logs.join("stdout.log"))?;
-        let err = File::create(self.logs.join("stderr.log"))?;
+        let woken = self.woken();
+        let open = |name: &str| -> io::Result<(File, u64)> {
+            let path = self.logs.join(name);
+            match woken {
+                // What it printed before its sleep stays.
+                Some(_) => {
+                    let file = File::options().create(true).append(true).open(path)?;
+                    let length = file.metadata()?.len();
+                    Ok((file, length))
+                }
+                None => Ok((File::create(path)?, 0)),
+            }
+        };
+        let (out, out_length) = open("stdout.log")?;
+        let (err, err_length) = open("stderr.log")?;
+        self.grown = [out_length, err_length];
         self.started = Instant::now();
         self.origin = SystemTime::now();
         self.output = Arc::new(Output::new(self.started));
         let limits = req.limits;
-        let start = json!({"event":"start","role":limits.role,"size":limits.size});
-        self.record(start, 0)?;
+        if woken.is_none() {
+            let start = json!({"event":"start","role":limits.role,"size":limits.size});
+            self.record(start, 0)?;
+        }
         let (mut cmd, _) = child_command(req, self.cwd, io::stdin().is_terminal());
         if req.stdin == Input::PromptFile {
             let prompt = req.prompt.as_ref();
@@ -396,6 +509,12 @@ impl<'a> Run<'a> {
         launch.apply(&mut cmd);
         let mut child = match cmd.spawn() {
             Ok(child) => child,
+            // A run that cannot be woken has not failed: it sleeps on.
+            Err(e) if woken.is_some() => {
+                launch.abort();
+                let why = format!("cannot start {}: {e}", req.program.display());
+                return Err(io::Error::new(e.kind(), why));
+            }
             Err(e) => {
                 launch.abort();
                 self.not_started(127, &e)?;
@@ -424,12 +543,20 @@ impl<'a> Run<'a> {
                 let _ = child.kill();
                 let _ = child.wait();
                 copies.for_each(|copy| _ = copy.join());
+                if woken.is_some() {
+                    return Err(e);
+                }
                 self.actions.exit_code = Some(1);
                 self.not_started(1, &e)?;
                 return Err(e);
             }
         };
-        write_start(&mut self.actions, req, self.cwd, tree.label(), self.control)?;
+        self.begin(tree.label(), self.control)?;
+        if let Some(woken) = woken {
+            let row = json!({"event":"woken","role":limits.role,"size":limits.size,
+                "slept_s":woken.slept_ms / 1000,"session":woken.session});
+            self.record(row, 0)?;
+        }
         let root = tree.root();
         self.inbox.refuse([root].into());
         self.inbox.open_object(self.control);
@@ -465,10 +592,10 @@ impl<'a> Run<'a> {
     }
 
     /// Watch the command until it ended by itself or was ended.
-    fn follow(&mut self, live: &mut Live, mut ticket: pause::Ticket) -> io::Result<()> {
+    fn follow(&mut self, live: &mut Live, ticket: &mut pause::Ticket) -> io::Result<()> {
         let mut next_sample = Instant::now();
         loop {
-            self.answer(live, &ticket)?;
+            self.answer(live, ticket)?;
             if live.exit.is_some() {
                 return Ok(());
             }
@@ -504,8 +631,9 @@ impl<'a> Run<'a> {
     /// Do what the signals that came ask for.
     fn answer(&mut self, live: &mut Live, ticket: &pause::Ticket) -> io::Result<()> {
         // A transient state-dir failure must never kill a running tree.
-        let pending = ticket.request(self.ctl.paused(), condition::clock());
-        let pending = pending.unwrap_or_default().into_iter();
+        let asked = ticket.asked(self.ctl.paused(), condition::clock());
+        let (pending, sleep) = asked.unwrap_or_default();
+        let pending = pending.into_iter();
         for signal in pending.chain(self.inbox.take()) {
             let marker = signal.via == control::Via::Marker;
             if marker && let Some(status) = live.child.try_wait()? {
@@ -519,7 +647,7 @@ impl<'a> Run<'a> {
             self.killed |= effect.killed;
             if effect.dump || effect.checkpoint {
                 row["pids"] = live.seen.keys().copied().collect::<Vec<_>>().into();
-                row["cpu_ms"] = self.actions.cpu_ms.into();
+                row["cpu_ms"] = self.actions.cpu().into();
                 row["peak_memory"] = self.actions.peak_memory.into();
                 row["last_output_ms"] = self.output.timestamp.load(Ordering::Relaxed).into();
                 row["state"] = self.dog.state.name().into();
@@ -530,7 +658,10 @@ impl<'a> Run<'a> {
                 row["role"] = limits.role.into();
                 row["size"] = limits.size.into();
                 row["probation"] = limits.probation.into();
-                self.dog.limits = limits;
+                self.dog.limits = match self.woken() {
+                    Some(woken) => limits.after(woken.ran()),
+                    None => limits,
+                };
             }
             if let Some(d) = effect.resumed_after {
                 self.files.resumed = true;
@@ -546,7 +677,181 @@ impl<'a> Run<'a> {
                 eprintln!("Aeon: cannot record pause state: {e}");
             }
         }
+        // After the signals: a stop that came with the request to sleep wins.
+        match sleep {
+            None => self.refused = false,
+            Some(hold) if !self.refused => {
+                self.sleep(live, ticket, hold)?;
+            }
+            Some(_) => {}
+        }
         Ok(())
+    }
+
+    /// Someone asked for the run to end: it is not put to sleep instead.
+    fn stopping(&self) -> bool {
+        self.stop_asked
+            || host::stop_requested()
+            || supervise::stop_requester(&self.req.log_dir, self.control).is_some()
+    }
+
+    /// How this run could go on after a sleep; why not, in words that follow
+    /// "it".
+    fn plan(&self) -> Result<hibernate::Plan, String> {
+        if self.carried.is_none() {
+            return Err("is a trial run, which nothing would wake".into());
+        }
+        if self.stopping() {
+            return Err("is being stopped".into());
+        }
+        // No secret is kept in a file: the check of the task is kept as it is.
+        let accept = self.req.accept.as_deref();
+        if accept.is_some_and(|check| crate::secrets::blank(check) != check) {
+            return Err(
+                "has a secret in the check of its task, and Aeon keeps none in a file".into(),
+            );
+        }
+        let text = |s: &std::ffi::OsString| s.to_str().map(str::to_owned);
+        let no_text = "has a command line that is no text";
+        let program = text(&self.req.program).ok_or(no_text)?;
+        let args: Option<Vec<_>> = self.req.args.iter().map(text).collect();
+        let args = args.ok_or(no_text)?;
+        // Nothing is stopped for a sleep that could not be kept.
+        hibernate::ready(self.state)
+            .map_err(|e| format!("could not be kept in the state folder ({e})"))?;
+        let output = hibernate::output(&self.logs);
+        let tools = hibernate::tools::TOOLS;
+        hibernate::plan(&program, &args, &output, tools, &mut |tool| {
+            hibernate::home_of(tool)
+        })
+    }
+
+    /// Someone asked the run to sleep. When it can go on later, its tree is
+    /// asked to end as for a stop; true when it has ended. A run that cannot
+    /// go on stays as it is, and who asked is told why.
+    fn sleep(
+        &mut self,
+        live: &mut Live,
+        ticket: &pause::Ticket,
+        hold: pause::Hold,
+    ) -> io::Result<bool> {
+        let plan = match self.plan() {
+            Ok(plan) => plan,
+            Err(why) => {
+                self.refused = true;
+                let row = json!({"outcome": "refused", "reason": why});
+                self.actions.line("hibernate", &json_fields(&row))?;
+                if let Err(e) = ticket.stay_awake(&why) {
+                    eprintln!("Aeon: cannot answer a request to hibernate: {e}");
+                }
+                return Ok(false);
+            }
+        };
+        if let Some(status) = live.child.try_wait()? {
+            live.exit = Some(status_code(&status));
+            return Ok(true);
+        }
+        // A frozen tree hears nothing until it goes on.
+        let now = self.elapsed();
+        if let Some(d) = self.ctl.thaw_for_stop(&mut live.tree, now) {
+            self.dog.resume(d);
+            self.hooks.paused(false);
+        }
+        // The builds that are stopped half-way are named when it goes on.
+        let _ = observe(&mut self.book(live));
+        let seen = live.seen.iter();
+        let procs: Vec<_> = seen
+            .map(|(pid, t)| (*pid, t.ppid, t.command.clone()))
+            .collect();
+        let running = hibernate::running(&procs, live.tree.root());
+        let start = Instant::now();
+        let asked = supervise::shutdown(
+            live,
+            &mut self.actions,
+            Some("aeon hibernate"),
+            || start.elapsed(),
+            || thread::sleep(Duration::from_millis(50)),
+        )?;
+        live.exit = Some(status_code(&live.child.wait()?));
+        // A command that had ended by itself has an end, and no sleep.
+        if asked {
+            self.asleep = Some(Asleep {
+                plan,
+                until: hold.until,
+                running,
+            });
+        }
+        Ok(true)
+    }
+
+    /// The tree has ended for a sleep: keep what it takes to go on, and say
+    /// in the log that the run sleeps. It gets no end.
+    fn fall_asleep(&mut self, asleep: Asleep) -> io::Result<()> {
+        let ms = self.elapsed();
+        let paused = self.ctl.paused_ms(ms);
+        let before = self.woken();
+        let task = self.carried.map(|c| c.a2a.clone()).unwrap_or_default();
+        let logs = self.cwd.join(&self.req.log_dir);
+        let mut s = hibernate::Sleeper::of(self.req, self.cwd, &logs, &asleep.plan, &task);
+        // As the deadline of a run counts: its pauses are no time of it.
+        let ran = ms.saturating_sub(paused);
+        let left = |limit: Duration| (limit.as_millis() as u64).saturating_sub(ran);
+        s.timeout_left_ms = self.req.timeout.map(left);
+        s.used_ms = self.used() + ms;
+        s.paused_ms = before.map_or(0, |w| w.paused_ms) + paused;
+        s.cpu_ms = self.actions.cpu();
+        s.peak_memory = self.actions.peak_memory;
+        s.io_bytes = self.actions.io();
+        s.place = before.map_or_else(|| log::epoch(self.origin), |w| w.place);
+        s.since = condition::clock();
+        s.until = asleep.until;
+        s.sleeps = before.map_or(0, |w| w.sleeps) + 1;
+        s.running = asleep.running;
+        let row = json!({"event": "hibernated", "wall_s": s.used_ms / 1000,
+            "active_s": s.ran() / 1000, "tool": s.tool, "session": s.session});
+        self.record(row, ms)?;
+        let mut fields = vec![
+            log::field_str("tool", &s.tool),
+            log::field_str("session", &s.session),
+            log::field_u64("used_ms", s.used_ms),
+            log::field_u64("paused_ms", s.paused_ms),
+            log::field_strings("running", &s.running),
+        ];
+        if let Some(until) = s.until {
+            fields.push(log::field_str("until", &log::stamp(until)));
+        }
+        // What it changed so far is change of the run, also after its sleep.
+        if let Some(before) = &self.files.before
+            && let Err(e) = hibernate::keep_files(&self.logs, before)
+        {
+            eprintln!("Aeon: the files from before the run are not kept: {e}");
+        }
+        // First what it goes on from, then the word that it sleeps: a run
+        // that says so can be woken.
+        hibernate::keep(self.state, s)?;
+        self.actions.suspend(&log::join_fields(&fields))?;
+        self.outcome.asleep = true;
+        self.outcome.exit_code = hibernate::EXIT;
+        self.outcome.first_output_ms = self.output.first.get().copied();
+        Ok(())
+    }
+
+    /// The tree has ended for a sleep: true when the run sleeps now. What
+    /// could not be kept cannot go on, and its command has ended all the
+    /// same: that run is listed no more and ends as stopped, not as failed,
+    /// with a word that the task needs a new start.
+    fn kept_asleep(&mut self, asleep: Asleep) -> bool {
+        let Err(e) = self.fall_asleep(asleep) else {
+            return true;
+        };
+        let why = format!(
+            "it was stopped to sleep, and could not be kept for that ({e}): the task needs a new start"
+        );
+        eprintln!("Aeon: {why}");
+        let _ = hibernate::forget(self.state, &self.req.run_id);
+        self.outcome.stopped = true;
+        self.files.gone = Some(why);
+        false
     }
 
     /// End the command when someone asked for it, its time is over or it
@@ -619,7 +924,7 @@ impl<'a> Run<'a> {
         }
         let row = format!(
             r#""cpu_ms":{},"peak_memory":{},"last_output_ms":{},"last_progress":"{last}","state":"{state}""#,
-            self.actions.cpu_ms,
+            self.actions.cpu(),
             self.actions.peak_memory,
             self.output.timestamp.load(Ordering::Relaxed),
         );
@@ -641,10 +946,16 @@ impl<'a> Run<'a> {
         settle(&mut book)?;
         live.join();
         self.output.calls.flush(&mut self.actions)?;
+        if let Some(asleep) = self.asleep.take()
+            && self.kept_asleep(asleep)
+        {
+            return Ok(());
+        }
 
         let code = live.exit.unwrap_or(1);
         // A tree killed by QUIT or KILL was stopped on request.
         self.outcome.stopped |= self.killed;
+        self.session_gone(code)?;
         self.outcome.exit_code = code;
         self.outcome.tui = self.output.tui.load(Ordering::Relaxed);
         self.outcome.first_output_ms = self.output.first.get().copied();
@@ -655,6 +966,14 @@ impl<'a> Run<'a> {
         // The end of a stalled run is told by the watchdog, even if its
         // shutdown was clean.
         let mut end = self.dog.end(code, ms);
+        // The time before a sleep is time of the run; the sleep is none.
+        let (used, paused) = self.woken().map_or((0, 0), |w| (w.used_ms, w.paused_ms));
+        if let Some(woken) = self.woken() {
+            let wall = end["wall_s"].as_u64().unwrap_or_default();
+            end["wall_s"] = (wall + used / 1000).into();
+            end["sleeps"] = woken.sleeps.into();
+        }
+        watchdog::active(&mut end, used + ms, paused + self.ctl.paused_ms(ms));
         self.files.stalled = end["reason"].as_str().map(str::to_owned);
         end["last_progress"] = self.stamp(self.dog.last).into();
         self.record(end, ms)?;
@@ -666,7 +985,32 @@ impl<'a> Run<'a> {
             fields.push(log::field_u64("output_tokens", n));
         }
         self.actions.line("output", &log::join_fields(&fields))?;
-        self.actions.close_with(ms)
+        self.actions.close_with(used + ms)
+    }
+
+    /// A woken run whose tool said at once that it does not know the session
+    /// has not failed: it could not go on, and needs a new start.
+    fn session_gone(&mut self, code: i32) -> io::Result<()> {
+        let Some(woken) = self.woken() else {
+            return Ok(());
+        };
+        let ended = code != 0 && !self.outcome.stopped && !self.outcome.timed_out;
+        if !ended || self.elapsed() >= GONE_WITHIN {
+            return Ok(());
+        }
+        let tools = hibernate::tools::TOOLS.iter();
+        let said = hibernate::output_since(&self.logs, self.grown);
+        if tools
+            .filter(|t| t.name == woken.tool)
+            .any(|t| t.says_gone(&said))
+        {
+            let why = hibernate::gone_line(&woken.tool, &woken.session);
+            eprintln!("Aeon: {why}");
+            supervise::write_stop(&mut self.actions, "aeon wake", "session_gone")?;
+            self.outcome.stopped = true;
+            self.files.gone = Some(why);
+        }
+        Ok(())
     }
 }
 

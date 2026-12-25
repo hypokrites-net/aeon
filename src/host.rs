@@ -437,7 +437,8 @@ fn look(
 ) -> Result<(), String> {
     let seen = || {
         let note = notes(root).remove(FAMILY);
-        note.is_some_and(|n| n.day == day) && crate::store::records_file(root).is_file()
+        note.is_some_and(|n| n.day == day)
+            && crate::ledger::source::has_log(root, crate::chain::Log::Records)
     };
     if seen() {
         return Ok(());

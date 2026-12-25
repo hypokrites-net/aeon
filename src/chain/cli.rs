@@ -65,13 +65,20 @@ pub(super) fn check(root: &Path, head: Option<Witness>, outside: &mut Outside) -
     match Watch::asked(root, true, others, outside.numbers()) {
         Ok(watch) => {
             let mut status = watch.now(clock::now());
-            match crate::identity::audit(root) {
-                Ok(signatures) => status.signatures = signatures,
-                Err(why) => status.unread.push(why.0),
+            // Without a key the chain is checked all the same, and the
+            // signatures of the machines against the keys that it shows. Who
+            // signed and what was decided needs a reader.
+            match crate::ledger::source::shut(root) {
+                Some(why) => status.locked = Some(super::sealed::look(&watch.texts, why)),
+                None => match crate::identity::audit(root) {
+                    Ok(signatures) => status.signatures = signatures,
+                    Err(why) => status.unread.push(why.0),
+                },
             }
             outside.judge(&mut status, &watch.checker.asked);
-            // Without a chain, or with a broken one, that is told first.
-            if status.head.is_some() && !status.broken() {
+            // Without a chain, or with a broken one, that is told first. The
+            // index is made of what the records say.
+            if status.head.is_some() && !status.broken() && status.locked.is_none() {
                 drop(watch);
                 status.index = super::index::compare(root);
             }
@@ -105,6 +112,14 @@ fn code(status: &Status, outside: &Outside) -> i32 {
             .signatures
             .as_ref()
             .is_some_and(|s| !s.refused.is_empty()) =>
+        {
+            LOOK
+        }
+        _ if !status.keys.refused.is_empty() => LOOK,
+        _ if status
+            .locked
+            .as_ref()
+            .is_some_and(|l| !l.refused.is_empty()) =>
         {
             LOOK
         }
@@ -203,6 +218,31 @@ fn text(status: &Status, hosts: Option<String>, outside: &[String]) -> String {
         }
         if s.refused.len() > 10 {
             out.push(format!("and {} more refused", s.refused.len() - 10));
+        }
+    }
+    if let Some(set) = status.keys.last() {
+        out.push(format!(
+            "encrypted: new records are locked with the records' key {}",
+            set.number
+        ));
+    }
+    for (number, why) in &status.keys.refused {
+        out.push(format!(
+            "refused: number {number}, a record that names a records' key: {why}"
+        ));
+    }
+    if let Some(locked) = &status.locked {
+        out.push(format!(
+            "locked: {} records open only with a reader's key ({}). Checked without one: their \
+             order, that none was changed, and {} signatures of computers, {} of them refused. \
+             Whose the keys are and what was decided needs a reader",
+            locked.records,
+            locked.why,
+            locked.signed + locked.refused.len() as u64,
+            locked.refused.len()
+        ));
+        for (number, why) in locked.refused.iter().take(10) {
+            out.push(format!("refused: number {number}: {why}"));
         }
     }
     out.extend(hosts);

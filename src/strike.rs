@@ -11,7 +11,7 @@
 
 use crate::cause;
 use crate::identity::{Book, By, Marks, Rank, Verdict};
-use crate::ledger::archive::Unread;
+use crate::ledger::source::{self, Unread};
 use crate::names::agent_name;
 use crate::store::kept::Kept;
 use serde_json::{Map, Value, json};
@@ -359,8 +359,7 @@ impl Strikes {
     /// log. records.db is no reason: it only repeats what the log said, a
     /// moment after each event.
     fn kept(kept: &mut Read, root: &Path) -> Result<Arc<Self>, Unread> {
-        let mut files = crate::store::kept::records(root);
-        files.push(crate::ledger::own::log(root));
+        let files = source::stamp(root).and(source::events_stamp(root));
         let read = || Ok(Arc::new(Self::now(root)?.0));
         kept.get(files, String::new(), read).clone()
     }
@@ -815,7 +814,7 @@ pub(crate) fn events(root: &Path) -> Result<Vec<Value>, Unread> {
 
 /// [`events`] with their place in the chain, for [`crate::identity`].
 pub(crate) fn rows(root: &Path) -> Result<Vec<Value>, Unread> {
-    let files = crate::ledger::archive::records(&crate::store::ledger_dir(root))?;
+    let files = crate::ledger::source::records(root)?;
     let mut out = crate::identity::rows(&files);
     crate::ledger::own::add_records(&mut out, root);
     Ok(out)
@@ -835,11 +834,7 @@ fn known(
         .filter(|e| e["event"] != STRIKE && e["event"] != UNDO && e["event"] != "flag")
         .filter_map(|e| text(e, "run_id").map(str::to_owned))
         .collect();
-    let db = crate::store::ledger_db(root);
-    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
-    if db.is_file()
-        && let Ok(conn) = rusqlite::Connection::open_with_flags(&db, flags)
-    {
+    if let Ok(conn) = source::db(root) {
         // Older installations can hold runs only in the built database.
         let sql = "SELECT d.run_id,d.agent,coalesce(r.model,d.model),d.task,d.sent,
                           r.effort,r.end,r.usd,l.run_id

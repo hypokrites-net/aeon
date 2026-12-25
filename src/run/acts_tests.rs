@@ -305,6 +305,7 @@ fn run(wrapper: u32, members: &[Id]) -> Living {
             .iter()
             .map(|(pid, start)| Member::outside(*pid, *start, "x", None))
             .collect(),
+        ..Living::default()
     }
 }
 

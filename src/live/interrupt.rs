@@ -86,6 +86,13 @@ pub(super) fn pending() -> bool {
     PENDING.load(Ordering::SeqCst) != 0
 }
 
+/// A Ctrl+C that was typed to another program while it had the terminal
+/// (sudo's question for admin mode) reached this one too: it is no end.
+pub(super) fn forgive() {
+    const INT: i32 = 130;
+    let _ = PENDING.compare_exchange(INT, 0, Ordering::SeqCst, Ordering::SeqCst);
+}
+
 /// The recorded exit status, once.
 pub(super) fn take() -> Option<i32> {
     match PENDING.swap(0, Ordering::SeqCst) {
@@ -263,12 +270,31 @@ impl Drop for Armed {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    // The flags are process-wide; these tests take turns.
-    static SERIAL: Mutex<()> = Mutex::new(());
+    // The flags are process-wide; these tests take turns, and so does
+    // every other test that reads them.
+    pub(in crate::live) static SERIAL: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_ctrl_c_typed_to_another_program_is_no_end_and_any_other_end_stays() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        take();
+        // Ctrl+C at sudo's question reached this process too.
+        note(130);
+        forgive();
+        assert!(!pending());
+        // The terminal was closed, or Aeon was told to end, meanwhile.
+        for end in [129, 143] {
+            note(end);
+            forgive();
+            assert_eq!(take(), Some(end));
+        }
+        forgive();
+        assert_eq!(take(), None);
+    }
 
     #[test]
     fn first_event_wins_and_is_taken_once() {

@@ -59,6 +59,29 @@ pub fn first_fit(tries: &[String], room: usize) -> &str {
     found.map_or("", String::as_str)
 }
 
+/// What a list says that is longer than its place: which of its `all` rows
+/// show, `shown` from `first` on, then the keys that go to the others, as in
+/// `rows 1-20 of 41 · J K scroll · Esc closes`. The whole first, then ever
+/// shorter ones for less room. Nothing when all of them show.
+pub fn rows_note(what: &str, [first, shown, all]: [usize; 3], keys: &[&str]) -> Vec<String> {
+    if shown == 0 || all <= shown {
+        return Vec::new();
+    }
+    let last = (first + shown).min(all);
+    let (what, range) = match last - first.min(last) {
+        0 | 1 => (what.trim_end_matches('s'), format!("{last} of {all}")),
+        _ => (what, format!("{}-{last} of {all}", first + 1)),
+    };
+    let named = format!("{what} {range}");
+    let mut forms = Vec::new();
+    for n in (0..=keys.len()).rev() {
+        let parts = std::iter::once(named.as_str()).chain(keys[..n].iter().copied());
+        forms.push(parts.collect::<Vec<_>>().join(" · "));
+    }
+    forms.push(range);
+    forms
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
     pub x: usize,
@@ -212,9 +235,17 @@ impl Canvas {
 
     /// A thin frame. Its title stands between notches, as btop's do: the
     /// number of its key, and one letter of the name, which is a key, too.
-    pub fn frame(&mut self, r: Rect, ink: Ink, number: &str, title: &str, letter: Option<char>) {
+    /// Gives the cell of its upper line where the title is over.
+    pub fn frame(
+        &mut self,
+        r: Rect,
+        ink: Ink,
+        number: &str,
+        title: &str,
+        letter: Option<char>,
+    ) -> usize {
         if r.w < 2 || r.h < 2 {
-            return;
+            return r.x;
         }
         let (right, foot) = (r.right() - 1, r.y + r.h - 1);
         let line = Style::from(ink);
@@ -246,7 +277,7 @@ impl Canvas {
             let x = from + width(&title[..at]);
             self.put((x, r.y), c.encode_utf8(&mut text), key, 1);
         }
-        self.put((x, r.y), "┌", line, 1);
+        x + self.put((x, r.y), "┌", line, 1)
     }
 
     /// How much of a longer list shows, and where in it: the frame's right line
@@ -287,6 +318,16 @@ impl Canvas {
     pub fn on_frame(&mut self, r: Rect, y: usize, text: &str) {
         let room = r.w.saturating_sub(14);
         self.put_right((r.right() - 2, y), &format!(" {text} "), Ink::Dim, room);
+    }
+
+    /// The first of these notes that is whole between the cells `from` and
+    /// `to` of a frame's line, with its end at `to` and a cell of the line
+    /// before it. None of them is cut: where none has room, none is there.
+    pub fn note(&mut self, (from, to): (usize, usize), y: usize, tries: &[String]) {
+        let room = to.saturating_sub(from + 1);
+        if let Some(text) = tries.iter().find(|t| width(t) + 2 <= room) {
+            self.put_right((to, y), &format!(" {text} "), Ink::Dim, room);
+        }
     }
 
     /// Every row as the terminal gets it.
@@ -345,6 +386,57 @@ mod tests {
             assert_eq!(fit(text, room), kept, "{text} in {room}");
             assert!(width(kept) <= room, "{kept}");
         }
+    }
+
+    #[test]
+    fn a_longer_list_says_which_rows_show_and_how_to_get_to_the_others() {
+        let keys = ["J K scroll", "Esc closes"];
+        let forms = rows_note("rows", [0, 20, 41], &keys);
+        let all = [
+            "rows 1-20 of 41 · J K scroll · Esc closes",
+            "rows 1-20 of 41 · J K scroll",
+            "rows 1-20 of 41",
+            "1-20 of 41",
+        ];
+        assert_eq!(forms, all);
+        assert_eq!(rows_note("rows", [21, 20, 41], &[])[0], "rows 22-41 of 41");
+        // The last ones, also where the place would have room for more.
+        assert_eq!(
+            rows_note("lines", [30, 20, 41], &[])[0],
+            "lines 31-41 of 41"
+        );
+        assert_eq!(
+            rows_note("rows", [40, 1, 41], &keys[..1])[0],
+            "row 41 of 41 · J K scroll"
+        );
+        // All of them show: nothing is said.
+        for shown in [41, 50] {
+            assert_eq!(rows_note("rows", [0, shown, 41], &keys), [""; 0]);
+        }
+        assert_eq!(rows_note("rows", [0, 0, 41], &keys), [""; 0]);
+        // In a frame: the longest that is whole there, and none that is cut.
+        let theme = &crate::live::panels::THEMES[0];
+        let mut last = usize::MAX;
+        for to in (0..60).rev() {
+            let mut c = Canvas::new(60, 1);
+            c.note((10, to), 0, &forms);
+            let row = c.rows(theme, Depth::None).remove(0);
+            let mut parts = row.split('\x1b');
+            let first = parts.next().unwrap().to_owned();
+            let row = parts.fold(first, |row, part| row + part.split_once('m').unwrap().1);
+            let said = row.trim();
+            let at = forms.iter().position(|f| f == said);
+            let at = at.unwrap_or_else(|| forms.len() + usize::from(!said.is_empty()));
+            assert!(
+                at <= forms.len() && (last == usize::MAX || at >= last),
+                "{to} {row:?}"
+            );
+            if at < forms.len() {
+                assert!(row.contains(&format!(" {said} ")) && width(said) + 3 <= to - 10);
+            }
+            last = at;
+        }
+        assert_eq!(last, forms.len(), "at last there is no room for any");
     }
 
     #[test]

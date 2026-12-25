@@ -7,8 +7,8 @@ use super::origin::{self, Origin};
 use super::{Time, label, worker::Worker};
 use crate::{
     instances::LiveRow,
-    sessions::turn::Turn,
-    words::{age, folder_name},
+    sessions::turn::{Clock, Turn},
+    words::{age, folder_name, processor, short},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -49,7 +49,19 @@ pub(super) struct Run {
     pub pace: Option<String>,
     /// Fresh input and output tokens so far, where they were cheap to read.
     pub tokens: Option<(u64, u64)>,
+    /// The real time: seconds since it started, its rests included. For a
+    /// conversation in an app, which has no `began`, since it last changed.
     pub elapsed: Option<i64>,
+    /// Its time in turns, where its session's log tells.
+    pub turns: Option<Clock>,
+    /// The seconds it worked: in turns, or for a run of `aeon run` its time
+    /// without pauses and freezes. None where no source tells.
+    pub worked: Option<i64>,
+    /// Between turns, while a command it started still runs.
+    pub waits: bool,
+    /// Processor time of its own processes in milliseconds; None for one
+    /// inside another process.
+    pub cpu_ms: Option<u64>,
     pub worktree: Option<PathBuf>,
     /// The worker line of what its events report.
     pub reported: Option<String>,
@@ -280,6 +292,17 @@ impl Run {
         self.id.split('/').next()?.parse().ok()
     }
 
+    /// The real time since it started, where its start is known.
+    pub fn total(&self) -> Option<i64> {
+        self.elapsed.filter(|_| self.began.is_some())
+    }
+
+    /// What of its real time it did not work.
+    pub fn rested(&self) -> Option<i64> {
+        let both = self.worked.zip(self.total());
+        both.map(|(worked, total)| (total - worked).max(0))
+    }
+
     /// Runs inside another process: a subagent, or a session an app hosts.
     pub fn inside(&self) -> bool {
         self.id.contains('/')
@@ -362,7 +385,12 @@ pub(super) fn row(
         0 => run.model.is_none().then_some(&run.who),
         _ => run.other_model.as_ref(),
     };
-    let elapsed = run.elapsed.map(|s| age(Some(s)));
+    // The real time since it started, and no other: the rest is in its
+    // details. A conversation in an app tells only when it last changed.
+    let time = match (run.began, run.elapsed) {
+        (None, Some(quiet)) => Some(format!("changed {} ago", short(quiet))),
+        _ => run.total().map(|s| age(Some(s))),
+    };
     let as_first = run.started.then_some("started as");
     let first = |who: Option<&String>| {
         joined([
@@ -375,7 +403,7 @@ pub(super) fn row(
             run.place(),
             Some(run.state.as_str()),
             run.pace.as_deref(),
-            elapsed.as_deref(),
+            time.as_deref(),
         ])
     };
     let mut line = first(who);
@@ -402,6 +430,17 @@ pub(super) fn row(
     (out, second)
 }
 
+/// The four times of a job in words; `-` for what no source tells.
+pub(super) fn times(run: &Run) -> String {
+    format!(
+        "Real time {}  CPU time {}  worked {}  rested {}",
+        age(run.total()),
+        processor(run.cpu_ms),
+        age(run.worked),
+        age(run.rested())
+    )
+}
+
 /// All that is known of a job, for its detail.
 pub(super) fn facts(run: &Run, lines: &Lines) -> Vec<String> {
     let said = |v: &Option<String>| label(v.as_deref().unwrap_or("-"), 120);
@@ -422,8 +461,11 @@ pub(super) fn facts(run: &Run, lines: &Lines) -> Vec<String> {
     } else {
         &run.state
     };
-    let elapsed = age(run.elapsed);
-    out.push(format!("State {state}  elapsed {elapsed}  {tokens}"));
+    out.push(format!("State {state}  {tokens}"));
+    out.push(times(run));
+    if run.waits {
+        out.push("Waits for a command it started: that time is rest".into());
+    }
     if let Some(pace) = &run.pace {
         out.push(format!("On this computer: {pace}"));
     }

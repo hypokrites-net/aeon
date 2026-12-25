@@ -398,6 +398,7 @@ fn isolated_trials_grade_source_and_report_by_version() {
             acceptance: None,
             tui: false,
             browser: false,
+            asleep: false,
         })
     };
     let result = batch(&cfg, &suite, now, agent, |_, task, code| {
@@ -659,6 +660,7 @@ fn harness_errors_are_recorded_apart_and_not_graded() {
             acceptance: None,
             tui: false,
             browser: false,
+            asleep: false,
         };
         match n {
             1 => {
@@ -716,6 +718,7 @@ fn outcome() -> RunOutcome {
         acceptance: None,
         tui: false,
         browser: false,
+        asleep: false,
     }
 }
 

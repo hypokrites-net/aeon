@@ -183,6 +183,8 @@ pub struct ActionLog {
     pub cpu_ms: u64,
     pub peak_memory: u64,
     pub io_bytes: u64,
+    /// What the run used before it slept: processor time and bytes moved.
+    pub before: (u64, u64),
     closed: bool,
 }
 
@@ -191,8 +193,33 @@ impl ActionLog {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let file = File::create(path)?;
-        Ok(Self {
+        Ok(Self::of(File::create(path)?, run_id))
+    }
+
+    /// The log of a run that sleeps, to write on at its end. Half a line that
+    /// a killed writer left stays a line of its own. The run still sleeps:
+    /// this log gives it no end before [`Self::goes_on`].
+    pub fn append(path: &Path, run_id: &str) -> io::Result<Self> {
+        let mut file = File::options().read(true).append(true).open(path)?;
+        if file.seek(SeekFrom::End(-1)).is_ok() {
+            let mut last = [0];
+            file.read_exact(&mut last)?;
+            if last != *b"\n" {
+                file.write_all(b"\n")?;
+            }
+        }
+        let mut log = Self::of(file, run_id);
+        log.closed = true;
+        Ok(log)
+    }
+
+    /// The run was woken: from now on it ends with this log.
+    pub fn goes_on(&mut self) {
+        self.closed = false;
+    }
+
+    fn of(file: File, run_id: &str) -> Self {
+        Self {
             file,
             run_id: run_id.to_string(),
             exit_code: None,
@@ -202,8 +229,37 @@ impl ActionLog {
             cpu_ms: 0,
             peak_memory: 0,
             io_bytes: 0,
+            before: (0, 0),
             closed: false,
-        })
+        }
+    }
+
+    /// The processor time of the run, what it used before a sleep included.
+    pub fn cpu(&self) -> u64 {
+        self.before.0.saturating_add(self.cpu_ms)
+    }
+
+    /// The bytes it read and wrote, the same.
+    pub fn io(&self) -> u64 {
+        self.before.1.saturating_add(self.io_bytes)
+    }
+
+    /// The run sleeps: what it used so far, and no end. Nothing more is
+    /// written by this `aeon run`.
+    pub fn suspend(&mut self, fields: &str) -> io::Result<()> {
+        if self.closed {
+            return Ok(());
+        }
+        let resources = format!(
+            "\"cpu_ms\":{},\"peak_memory\":{},\"io_bytes\":{}",
+            self.cpu(),
+            self.peak_memory,
+            self.io()
+        );
+        self.line("resources", &resources)?;
+        self.line("hibernated", fields)?;
+        self.closed = true;
+        Ok(())
     }
 
     pub fn line(&mut self, kind: &str, fields: &str) -> io::Result<()> {
@@ -233,7 +289,9 @@ impl ActionLog {
         }
         let resources = format!(
             "\"cpu_ms\":{},\"peak_memory\":{},\"io_bytes\":{}",
-            self.cpu_ms, self.peak_memory, self.io_bytes
+            self.cpu(),
+            self.peak_memory,
+            self.io()
         );
         self.line("resources", &resources)?;
         let mut end = match self.exit_code {

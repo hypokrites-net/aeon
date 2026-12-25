@@ -731,6 +731,7 @@ impl Worker {
             timed_out: false,
             tui: false,
             browser: false,
+            asleep: false,
             first_output_ms: None,
             acceptance: None,
         };
@@ -1109,6 +1110,7 @@ mod tests {
                             timed_out: false,
                             tui: false,
                             browser: false,
+                            asleep: false,
                             first_output_ms: None,
                             acceptance: None,
                         })

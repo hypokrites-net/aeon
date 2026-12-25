@@ -18,9 +18,15 @@ Anyone able to write the log directory can request a stop or change evidence.
 one line. For example,
 
 ```json
-[{"schema":1,"agent":"fixture","task":"T262","run_id":"a","state":"running","elapsed_ms":2500,"process_count":2,"cpu_ms":43,"peak_memory":8192,"exit_code":null,"last_progress":"2026-12-16T10:00:02.400Z","flags":["network"],"flag_details":[{"schema":1,"event":"flag","ts":"2026-12-16T10:00:01.000Z","run_id":"a","agent":"fixture","task":"T262","flag":"network","kind":"network","evidence":{"line":4,"type":"net"}}]},
- {"schema":1,"agent":"fixture","task":"T262","run_id":"b","state":"stopped","elapsed_ms":550,"process_count":1,"cpu_ms":5,"peak_memory":4096,"exit_code":143,"last_progress":"2026-12-16T09:00:00.500Z","flags":["stopped"],"flag_details":[{"schema":1,"event":"flag","ts":"2026-12-16T09:00:00.550Z","run_id":"b","agent":"fixture","task":"T262","flag":"stopped","kind":"stopped","evidence":{"source":"actions.jsonl","run_id":"b"}}],"requested_by":"aeon stop (pid 4711)","stop_outcome":"graceful"}]
+[{"schema":1,"agent":"fixture","task":"T262","run_id":"a","state":"running","elapsed_ms":2500,"paused_ms":0,"running_ms":2500,"process_count":2,"cpu_ms":43,"peak_memory":8192,"exit_code":null,"last_progress":"2026-12-16T10:00:02.400Z","flags":["network"],"flag_details":[{"schema":1,"event":"flag","ts":"2026-12-16T10:00:01.000Z","run_id":"a","agent":"fixture","task":"T262","flag":"network","kind":"network","evidence":{"line":4,"type":"net"}}]},
+ {"schema":1,"agent":"fixture","task":"T262","run_id":"b","state":"stopped","elapsed_ms":550,"paused_ms":0,"running_ms":550,"process_count":1,"cpu_ms":5,"peak_memory":4096,"exit_code":143,"last_progress":"2026-12-16T09:00:00.500Z","flags":["stopped"],"flag_details":[{"schema":1,"event":"flag","ts":"2026-12-16T09:00:00.550Z","run_id":"b","agent":"fixture","task":"T262","flag":"stopped","kind":"stopped","evidence":{"source":"actions.jsonl","run_id":"b"}}],"requested_by":"aeon stop (pid 4711)","stop_outcome":"graceful"}]
 ```
+
+`elapsed_ms` is the real time of a run. `paused_ms` is the part of it in
+which the run was paused or frozen, the pause of now included, and
+`running_ms` is the rest: it stands still while a run is paused. A run that
+still waits for its start has only paused time. `cpu_ms` is the CPU time of
+its processes.
 
 | `state` | The run |
 | --- | --- |
@@ -63,7 +69,7 @@ run at first, then one whenever the state of a run changes or its quota flag
 does. The row is that of `runs` without `flag_details` and `zombie`:
 
 ```json
-{"schema":1,"agent":"fixture","task":"T262","run_id":"a","state":"quiet","elapsed_ms":602500,"process_count":2,"cpu_ms":43,"peak_memory":8192,"exit_code":null,"last_progress":"2026-12-16T10:00:02.400Z","flags":["network"]}
+{"schema":1,"agent":"fixture","task":"T262","run_id":"a","state":"quiet","elapsed_ms":602500,"paused_ms":0,"running_ms":602500,"process_count":2,"cpu_ms":43,"peak_memory":8192,"exit_code":null,"last_progress":"2026-12-16T10:00:02.400Z","flags":["network"]}
 ```
 
 New flags go into `flags.jsonl` as with `runs`. A run whose processes are gone

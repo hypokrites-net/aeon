@@ -174,7 +174,7 @@ pub fn execute(args: Vec<OsString>) -> io::Result<String> {
         )?)?),
         ("list", None) if json_flag => {
             let inp = crate::profile::Inputs {
-                ledger: crate::store::ledger_dir(&root),
+                root: root.clone(),
                 benchmarks: crate::store::benchmarks(&root),
             };
             let profile = crate::profile::build(&inp, None)?;
@@ -244,7 +244,7 @@ pub fn execute_prompt(args: Vec<OsString>) -> io::Result<(String, i32)> {
         (None, Some(l)) => compile::tier_for_level(l),
         (None, None) => {
             let inp = crate::profile::Inputs {
-                ledger: crate::store::ledger_dir(&root),
+                root: root.clone(),
                 benchmarks: crate::store::benchmarks(&root),
             };
             let key = agent_name(&queue).to_lowercase();
@@ -350,7 +350,7 @@ impl Select {
             root, agent, model, ..
         } = self;
         let inp = crate::profile::Inputs {
-            ledger: crate::store::ledger_dir(root),
+            root: root.clone(),
             benchmarks: crate::store::benchmarks(root),
         };
         let measured = ab::measured_tier(&crate::profile::build(&inp, None)?, agent, Some(model));

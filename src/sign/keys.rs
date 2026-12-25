@@ -227,6 +227,8 @@ impl System {
     /// Ask the process that uses the key. It gets the request on its standard
     /// input and answers with one JSON object.
     fn ask(&self, request: Value, asks: bool, limit: Option<Duration>) -> Result<Value, String> {
+        // Its file may be one that the account can change.
+        crate::rights::may_start().map_err(|e| format!("the key's process: {e}"))?;
         let program = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut command = Command::new(program);
         command

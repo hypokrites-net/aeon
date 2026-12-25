@@ -211,7 +211,7 @@ fn run_ids_resolve_to_readings_missing_reasons_and_refusals_after_rebuild() {
     );
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(crate::ledger::db::SCHEMA).unwrap();
-    crate::ledger::db::carry(&conn, &crate::store::ledger_db(root)).unwrap();
+    crate::ledger::db::carry(&conn, root).unwrap();
     for (row, window, expected) in [
         (&start, "5h", Some(1.)),
         (&start, "weekly", Some(100.)),
@@ -342,10 +342,9 @@ fn dispatch_samples_both_boundaries_and_preserves_missing_reasons() {
         |_| panic!("unrelated pool"),
         |_| (),
     );
-    let db = crate::store::ledger_db(root);
     let fresh = Connection::open_in_memory().unwrap();
     fresh.execute_batch(db::SCHEMA).unwrap();
-    db::carry(&fresh, &db).unwrap();
+    db::carry(&fresh, root).unwrap();
     let rows: Vec<Value> = fresh
         .prepare(
             "SELECT json_array(run_id, phase, window, used_pct, missing_reason)

@@ -16,6 +16,8 @@ use std::{
 type Time = DateTime<Utc>;
 mod accounts;
 mod actions;
+mod admin;
+mod ask;
 mod bar;
 mod board;
 mod cells;
@@ -27,6 +29,7 @@ mod errand;
 mod feed;
 mod feedback;
 mod head;
+mod hold;
 mod hosted;
 mod interrupt;
 mod jobs;
@@ -34,6 +37,7 @@ mod keys;
 mod limits;
 mod load;
 mod look;
+mod menu;
 mod origin;
 mod outcomes;
 mod page;
@@ -106,6 +110,9 @@ struct Snapshot {
     outcomes: Arc<outcomes::Outcomes>,
     /// The event collector's status line; None in replay and plain output.
     events: Option<String>,
+    /// Admin mode: whether Aeon has the rights of the system, and what the
+    /// readings that need them say.
+    admin: crate::observe::admin::Shown,
     /// Balance and pace per agent name from readings recorded in the state
     /// dir (`aeon record probe|balance`).
     readings: BTreeMap<String, crate::agents::usage::Usage>,
@@ -138,6 +145,7 @@ impl Snapshot {
             run_lines: Default::default(),
             sessions: Default::default(),
             origins: Default::default(),
+            admin: Default::default(),
             recorded: Vec::new(),
             live: Vec::new(),
             reported: Default::default(),
@@ -201,7 +209,7 @@ fn render(s: &Snapshot) -> (String, usize) {
     if let Some(screen) = s.settings_screen() {
         return (screen.rows.join("\r\n"), s.offset);
     }
-    if let Some((rows, _, offset)) = s.window_screen() {
+    if let Some((rows, _, offset)) = s.window_screen().filter(|_| !s.holds_keys()) {
         return (rows.join("\r\n"), offset);
     }
     let (frame, offset, _) = layout(s, None);
@@ -212,9 +220,7 @@ fn render(s: &Snapshot) -> (String, usize) {
 /// answer and what is under way.
 fn above(s: &Snapshot) -> Vec<String> {
     let mut lines = Vec::new();
-    if let Some(prompt) = &s.view.pause {
-        panes::wrap(&mut lines, &prompt.text(), panes::width(s.size));
-    }
+    lines.extend(s.hold_line());
     if s.view.editing || !s.view.filter.is_empty() {
         let prompt = if s.view.editing { "_" } else { "" };
         lines.push(format!("Search /{}{prompt}", s.view.filter));
@@ -240,7 +246,9 @@ fn layout(s: &Snapshot, hit: Option<usize>) -> (String, usize, Option<jobs::Pick
     let mut own = None;
     let mut offset = s.offset;
     let height = usize::from(s.rows());
-    if let Some(form) = &s.view.form {
+    if let Some((window, at)) = s.hold_text() {
+        (lines, offset) = (window, at);
+    } else if let Some(form) = &s.view.form {
         lines = form.window(s).text(panes::width(s.size));
         offset = 0;
     } else if let Some(at) = s.view.help {
@@ -276,6 +284,7 @@ fn layout(s: &Snapshot, hit: Option<usize>) -> (String, usize, Option<jobs::Pick
             ));
         }
         lines.extend(s.events.clone());
+        lines.extend(s.admin_lines());
         if s.agents.is_none() && !s.view.waiting {
             lines.push("Process sample unavailable".into());
         }
@@ -325,6 +334,10 @@ fn layout(s: &Snapshot, hit: Option<usize>) -> (String, usize, Option<jobs::Pick
                     _ => offset.clamp(bottom, provider.max(bottom)),
                 };
             }
+        }
+        // What a pause came to stands over the list, and shows.
+        if s.hold_line().is_some() {
+            offset = 0;
         }
     }
     let (w, h) = s.size;
@@ -393,13 +406,27 @@ pub(crate) fn kept(state: &std::path::Path) -> BTreeMap<&'static str, String> {
     choices::Choices::kept(state).named()
 }
 
+/// Whether the providers' account figures are read: their tools are programs
+/// that the account could have changed, so not with the rights.
+fn reads_accounts(replay: bool, rights: bool) -> bool {
+    !replay && !rights
+}
+
+/// What the view says once when it has the rights.
+fn alone(rights: bool) -> Option<String> {
+    rights.then(|| crate::rights::ALONE.to_owned())
+}
+
 /// The CLI owns stdin until exit. Raw mode delivers Ctrl-C as byte 3.
 /// A terminating signal or console event ends the view through the same
 /// guards as `q`, then the process exits with its conventional status.
 /// `delay` is how often the figures are read; None: as chosen last. `panels`
 /// is whether they stand in panels; None: as the settings say.
 pub fn run(delay: Option<Delay>, panels: Option<bool>) -> io::Result<()> {
-    let result = view(delay, panels);
+    let result = match resident(delay, panels) {
+        Some(result) => result,
+        None => view(delay, panels, None),
+    };
     if let Some(code) = interrupt::take() {
         crate::machine::leave();
         std::process::exit(code);
@@ -407,22 +434,229 @@ pub fn run(delay: Option<Delay>, panels: Option<bool>) -> io::Result<()> {
     result
 }
 
-fn view(delay: Option<Delay>, panels: Option<bool>) -> io::Result<()> {
-    use std::{io::Read, sync::mpsc::sync_channel};
+/// Whether a terminal shows the view.
+fn interactive() -> bool {
+    io::stdout().is_terminal()
+        && io::stdin().is_terminal()
+        && std::env::var("TERM").as_deref() != Ok("dumb")
+}
+
+/// The view in the resident of this state folder, shown here. None: it runs
+/// in this process, and one line said why where a user would ask.
+fn resident(delay: Option<Delay>, panels: Option<bool>) -> Option<io::Result<()>> {
+    use crate::resident::{Alone, choice, reach};
+    let replay = !matches!(replayed(|key| std::env::var_os(key)), Ok(None));
+    let never = crate::settings::here().value("screen.background") == Some("never");
+    let reached = choice(replay, interactive(), crate::rights::held(), never)
+        .map_err(|why| match why {
+            Alone::Silent => None,
+            Alone::Said(why) => Some(why.to_owned()),
+        })
+        .and_then(|()| {
+            let state = storage::state_dir().map_err(|why| Some(why.to_string()))?;
+            reach(&state, panels).map_err(Some)
+        });
+    match reached {
+        Ok(reached) => Some(relay(reached, delay)),
+        Err(why) => {
+            if let Some(why) = why {
+                eprintln!("Aeon: {why}; the view runs in this window alone");
+            }
+            None
+        }
+    }
+}
+
+/// Between a resident and this terminal until one of them lets go. The
+/// terminal is given back however that ends.
+fn relay(reached: crate::resident::Reached, delay: Option<Delay>) -> io::Result<()> {
+    use crate::resident::{BACKGROUND, Bye, Ear, LOST, Message, TAKEN, send};
+    use std::io::{Read, Write};
+    let line = reached.line;
+    if let Some(note) = reached.note {
+        eprintln!("Aeon: {note}");
+    }
+    let take = Message::Take {
+        size: terminal::size().unwrap_or_default(),
+        delay: delay.map_or(0, Delay::ms),
+    };
+    send(&*line, &take)?;
+    // Only the system's own signals: the resident hears the others.
+    let _signals = interrupt::Armed::arm_with(None)?;
+    let input = screen::input()?;
+    let var = |name: &str| std::env::var(name).ok();
+    let depth = board::depth(var, beyond_ascii(var)).filter(|_| reached.panels);
+    let colours = panels::own_colours(depth);
+    let mouse = match reached.panels {
+        true => "\x1b[?1002h\x1b[?1006h",
+        false => "\x1b[?1000h\x1b[?1006h",
+    };
+    let screen = Screen(|| screen::leave(colours));
+    screen::enter(mouse)?;
+    let typed = line.clone();
+    std::thread::Builder::new().spawn(move || {
+        let mut bytes = [0; 256];
+        let mut stdin = io::stdin().lock();
+        while let Ok(count @ 1..) = stdin.read(&mut bytes) {
+            if send(&*typed, &Message::Input(bytes[..count].to_vec())).is_err() {
+                return;
+            }
+        }
+        // Nothing more will be typed here: the view goes on without.
+        typed.close();
+    })?;
+    let watched = line.clone();
+    std::thread::Builder::new().spawn(move || {
+        let mut size = terminal::size().unwrap_or_default();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if interrupt::pending() {
+                return watched.close();
+            }
+            let now = terminal::size().unwrap_or(size);
+            if now != size {
+                size = now;
+                if send(&*watched, &Message::Size(now.0, now.1)).is_err() {
+                    return;
+                }
+            }
+        }
+    })?;
+    let mut out = io::stdout();
+    let bye = loop {
+        match Message::read(&mut Ear(&*line)) {
+            Ok(Message::Output(bytes)) => {
+                if out.write_all(&bytes).and_then(|()| out.flush()).is_err() {
+                    break None;
+                }
+            }
+            Ok(Message::Bye(bye)) => break Some(bye),
+            Ok(_) | Err(_) => break None,
+        }
+    };
+    line.close();
+    drop(screen);
+    drop(input);
+    let said = match bye {
+        Some(Bye::Quit) => return Ok(()),
+        Some(Bye::Taken) => TAKEN,
+        Some(Bye::Background) => BACKGROUND,
+        // A signal ended this relay, and the view goes on.
+        None if interrupt::pending() => return Ok(()),
+        Some(Bye::Fault) | None => return Err(io::Error::other(LOST)),
+    };
+    eprintln!("{said}");
+    Ok(())
+}
+
+/// `aeon top --quit`: end the resident of this state folder. What to say.
+pub fn quit() -> io::Result<&'static str> {
+    let state = storage::state_dir()?;
+    Ok(match crate::resident::quit(&state)? {
+        true => "Aeon in the background has ended",
+        false => "Aeon is not running in the background",
+    })
+}
+
+/// The program as the resident: the view without a window, until it is quit.
+/// `look` is what the first caller asked for. The status to end with.
+pub fn stay(look: Option<&str>) -> i32 {
+    use crate::resident::{Bye, Door, Window};
+    use std::sync::{Arc, mpsc::sync_channel};
+    let Ok(state) = storage::state_dir() else {
+        return 1;
+    };
+    // An error: one lives already, and the caller finds it.
+    let Ok(mut door) = Door::open(&state) else {
+        return 1;
+    };
+    let settings = crate::settings::here();
+    let panels = crate::resident::look(look);
+    let panels = panels.unwrap_or(settings.value("screen.look") == Some("panels"));
+    let window = Arc::new(Window::new(panels, crate::resident::program()));
+    let (sender, events) = sync_channel(16);
+    let (served, typed) = (window.clone(), sender.clone());
+    let listen = move || {
+        loop {
+            let Ok(line) = door.accept() else {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                continue;
+            };
+            let (served, typed) = (served.clone(), typed.clone());
+            let serve = move || {
+                let typed = |byte| typed.send(watch::Event::Byte(Ok(byte))).is_ok();
+                served.serve(Arc::new(line), &typed);
+            };
+            let _ = std::thread::Builder::new().spawn(serve);
+        }
+    };
+    if std::thread::Builder::new().spawn(listen).is_err() {
+        return 1;
+    }
+    // The view begins with the first window's size.
+    let first = Instant::now();
+    while window.size() == (0, 0) {
+        if window.quitting() || first.elapsed() > std::time::Duration::from_secs(10) {
+            crate::resident::clear(&state);
+            return 1;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let ends = Ends {
+        window: &window,
+        sender,
+        events,
+    };
+    let result = view(None, Some(panels), Some(ends));
+    window.end(match result {
+        Ok(()) => Bye::Quit,
+        Err(_) => Bye::Fault,
+    });
+    crate::resident::clear(&state);
+    interrupt::take().unwrap_or(i32::from(result.is_err()))
+}
+
+/// What the view of a resident has in place of a terminal.
+struct Ends<'a> {
+    window: &'a crate::resident::Window,
+    sender: std::sync::mpsc::SyncSender<watch::Event>,
+    events: std::sync::mpsc::Receiver<watch::Event>,
+}
+
+/// What the view draws, sent to the window that has it.
+struct Wire<'a>(&'a crate::resident::Window, Vec<u8>);
+
+impl io::Write for Wire<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.1.extend(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.show(&self.1);
+        self.1.clear();
+        Ok(())
+    }
+}
+
+fn view(delay: Option<Delay>, panels: Option<bool>, ends: Option<Ends>) -> io::Result<()> {
+    use crate::resident::Seen;
+    use std::sync::mpsc::sync_channel;
     use watch::{Event, Reader};
     let settings = crate::settings::here();
     let asked = panels == Some(true);
     let modern = panels.unwrap_or(settings.value("screen.look") == Some("panels"));
-    let mut out = io::stdout();
-    let interactive = out.is_terminal()
-        && io::stdin().is_terminal()
-        && std::env::var("TERM").as_deref() != Ok("dumb");
-    let size = || {
-        if interactive {
-            terminal::size().unwrap_or_default()
-        } else {
-            (0, 0)
-        }
+    let window = ends.as_ref().map(|ends| ends.window);
+    let (mut stdout, mut wire) = (io::stdout(), window.map(|w| Wire(w, Vec::new())));
+    let mut out: &mut dyn io::Write = match &mut wire {
+        Some(wire) => wire,
+        None => &mut stdout,
+    };
+    let interactive = window.is_some() || interactive();
+    let size = || match window {
+        Some(window) => window.size(),
+        None if interactive => terminal::size().unwrap_or_default(),
+        None => (0, 0),
     };
     let start = Instant::now();
     let replay = replayed(|key| std::env::var_os(key))?.is_some();
@@ -433,7 +667,6 @@ fn view(delay: Option<Delay>, panels: Option<bool>) -> io::Result<()> {
         pulse.beat(&Os, &shown, crate::clock::now(), start.elapsed())
     };
     if matches!(viewport, (0, _) | (_, 0)) {
-        use std::io::Write;
         beat(Vec::new());
         if asked {
             eprintln!("Aeon: the panels need a terminal; this is the classic view");
@@ -450,7 +683,10 @@ fn view(delay: Option<Delay>, panels: Option<bool>) -> io::Result<()> {
         crate::machine::start(state);
     }
     // They end after the terminal is given back: a look may take a moment.
-    let (sender, events) = sync_channel(16);
+    let (sender, events) = match ends {
+        Some(ends) => (ends.sender, ends.events),
+        None => sync_channel(16),
+    };
     let look = Reader::new("aeon-look", sender.clone(), move || {
         let mut read = Look::new(true, modern);
         move |asked| {
@@ -466,8 +702,19 @@ fn view(delay: Option<Delay>, panels: Option<bool>) -> io::Result<()> {
     })?;
 
     // Declared first, so it drops last: every restore has run before it is set.
-    let _signals = interrupt::Armed::arm()?;
-    let _input = screen::input()?;
+    // With the rights only the system's own signals count, none that
+    // another process sends through the node network.
+    let rights = crate::rights::held();
+    let _signals = match rights {
+        true => interrupt::Armed::arm_with(None)?,
+        false => interrupt::Armed::arm()?,
+    };
+    // A resident has no terminal: its relay has one, and takes and gives it.
+    let own = window.is_none();
+    let _input = match own {
+        true => screen::input()?,
+        false => None,
+    };
     let var = |name: &str| std::env::var(name).ok();
     let depth = board::depth(var, beyond_ascii(var)).filter(|_| modern);
     let colours = panels::own_colours(depth);
@@ -476,17 +723,23 @@ fn view(delay: Option<Delay>, panels: Option<bool>) -> io::Result<()> {
         true => "\x1b[?1002h\x1b[?1006h",
         false => "\x1b[?1000h\x1b[?1006h",
     };
-    let _screen = Screen(|| screen::leave(colours));
-    screen::enter(mouse)?;
-    let bytes = sender.clone();
-    std::thread::Builder::new().spawn(move || {
-        for byte in io::stdin().lock().bytes() {
-            if bytes.send(Event::Byte(byte)).is_err() {
-                return;
+    let _screen = own.then_some(Screen(|| screen::leave(colours)));
+    // The keys' thread leaves the terminal alone while sudo asks on it.
+    let gate = Arc::<ask::Gate>::default();
+    if own {
+        screen::enter(mouse)?;
+        let (bytes, keys) = (sender.clone(), gate.clone());
+        std::thread::Builder::new().spawn(move || {
+            let mut open = true;
+            ask::typed(&keys, |byte| {
+                open = bytes.send(Event::Byte(byte)).is_ok();
+                open
+            });
+            if open {
+                let _ = bytes.send(Event::End);
             }
-        }
-        let _ = bytes.send(Event::End);
-    })?;
+        })?;
+    }
     let errand = |errand: errand::Errand| {
         let sender = sender.clone();
         let work = move || {
@@ -498,6 +751,9 @@ fn view(delay: Option<Delay>, panels: Option<bool>) -> io::Result<()> {
             .spawn(work);
     };
     let suspend = || {
+        if !own {
+            return Ok(());
+        }
         // TSTP and the other stops: the terminal back first.
         screen::leave(colours);
         interrupt::stop_self();
@@ -505,6 +761,15 @@ fn view(delay: Option<Delay>, panels: Option<bool>) -> io::Result<()> {
             return Ok(());
         }
         screen::enter(mouse)
+    };
+    let ask = || {
+        let asker = crate::observe::helper::Asker::system();
+        admin::ask(
+            asker,
+            own.then_some(&gate),
+            || screen::leave(colours),
+            || screen::enter(mouse),
+        )
     };
     let chosen = state.as_deref().map(choices::Choices::kept);
     let chosen = chosen.unwrap_or_default().with(settings);
@@ -520,13 +785,15 @@ fn view(delay: Option<Delay>, panels: Option<bool>) -> io::Result<()> {
     let said = board::missing(panels.is_some(), viewport).filter(|_| modern);
     first.view = keys::View {
         board: panels,
-        said: said.map(Into::into),
+        said: said.map(Into::into).or_else(|| alone(rights)),
         unicode: beyond_ascii(|name| std::env::var(name).ok()),
         actions: acts::on(|name| std::env::var(name).ok()),
         shade: bar::Shade::of(|name| std::env::var(name).ok(), cfg!(windows)),
         delay: delay.or(chosen.delay).unwrap_or_default(),
         accounts: match &state {
-            Some(_) if !replay => accounts::Accounts::new(start, chosen.minutes),
+            Some(_) if reads_accounts(replay, rights) => {
+                accounts::Accounts::new(start, chosen.minutes)
+            }
             _ => Default::default(),
         },
         waiting: true,
@@ -540,12 +807,27 @@ fn view(delay: Option<Delay>, panels: Option<bool>) -> io::Result<()> {
         beat: &|shown| beats.ask(shown),
         errand: &errand,
         size: &size,
-        signal: &interrupt::next,
+        // `aeon top --quit` ends a resident as a signal ends the view.
+        signal: &|| match window.is_some_and(|w| w.quitting()) {
+            true => Some(interrupt::Signal::End),
+            false => interrupt::next(),
+        },
         suspend: &suspend,
+        ask: &ask,
         logs: &logs,
         state: state.as_deref().filter(|_| !replay),
+        window: &|| window.map_or(Seen::Here, |w| w.seen()),
+        part: &|| window.is_some_and(|w| w.part()),
     };
-    watch::watch(&desk, &mut out, &mut first)
+    let result = watch::watch(&desk, &mut out, &mut first);
+    // Before the readers are waited for: the terminal is given back at once.
+    if let Some(window) = window {
+        window.end(match result {
+            Ok(()) => crate::resident::Bye::Quit,
+            Err(_) => crate::resident::Bye::Fault,
+        });
+    }
+    result
 }
 
 #[cfg(test)]

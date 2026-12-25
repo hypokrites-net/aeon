@@ -258,6 +258,7 @@ pub(super) fn nest(runs: Vec<Run>, sessions: &Sessions, now: Time) -> Vec<Run> {
         let pid = run.pid().unwrap_or_default();
         if let Some((_, h)) = sessions.cli.iter().find(|(p, _)| *p == pid) {
             run.turn = h.turn;
+            run.turns = h.turns;
         }
         let Some(s) = sessions.claude.iter().find(|s| s.pid == pid) else {
             out.push(run);
@@ -268,6 +269,7 @@ pub(super) fn nest(runs: Vec<Run>, sessions: &Sessions, now: Time) -> Vec<Run> {
         }
         run.title.clone_from(&s.name);
         run.tokens = s.tokens;
+        run.turns = s.turns;
         run.turn = match s.agents.is_empty() {
             true => s.turn,
             false => Some(Turn::Work("a background agent works in it")),
@@ -305,6 +307,7 @@ pub(super) fn nest(runs: Vec<Run>, sessions: &Sessions, now: Time) -> Vec<Run> {
                 state: super::feed::watchdog((now - a.wrote).num_seconds().max(0)).into(),
                 elapsed: a.began.map(|t| (now - t).num_seconds()),
                 tokens: a.tokens,
+                turns: a.turns,
                 ..Run::default()
             });
         }
@@ -383,6 +386,7 @@ fn codex(pid: u32, h: &Hosted, now: Time) -> Run {
         turn: h.turn,
         state: super::feed::watchdog((now - h.wrote).num_seconds().max(0)).into(),
         elapsed: h.began.map(|t| (now - t).num_seconds()),
+        turns: h.turns,
         worktree: h.cwd.as_deref().map(Into::into),
         ..Run::default()
     }
@@ -420,6 +424,7 @@ mod tests {
             began: Some(at("2026-12-17T11:30:00Z")),
             wrote: at("2026-12-17T11:59:58Z"),
             tokens: Some((120, 34)),
+            turns: None,
             task: None,
             others: Vec::new(),
         }
@@ -436,6 +441,7 @@ mod tests {
             wrote: at("2026-12-17T12:00:00Z"),
             parent: None,
             turn,
+            turns: None,
             desktop: true,
             running: true,
         }
@@ -793,12 +799,12 @@ mod tests {
         let got: Vec<_> = chats.map(|j| (j.kind().0, j.state.as_str())).collect();
         let idle = || ("-".to_owned(), "idle");
         assert_eq!(got, [idle(), ("TASK".into(), "busy"), idle()]);
-        // Three of the app at 100 MiB and two of the command at 10.
+        // Three of the app at 100 MiB and two of the command at 10, under
+        // the table's own headings.
         let text = shown(&s).join("\n");
-        assert!(
-            text.contains("Grok app  5 processes  cpu -  rss 320MiB"),
-            "{text}"
-        );
+        let app = text.lines().find(|l| l.contains("Grok app"));
+        let app: Vec<_> = app.unwrap_or_default().split_whitespace().collect();
+        assert_eq!(app.join(" "), "Grok app - 320MiB - - 5", "{text}");
         assert!(!text.contains("powershell"), "{text}");
     }
 
@@ -838,10 +844,10 @@ mod tests {
             rows,
             [
                 "Grok (xAI) unknown unknown - 400MiB - - 4",
-                "Grok app 3 processes cpu - rss 300MiB",
+                "Grok app - 300MiB - - 3",
                 "- Grok·model not reported 37s",
-                r#"TASK "Trip 'north'" Grok·model not reported app busy 59s"#,
-                r#"- "Grok Bot" Grok·model not reported app idle 1m00s"#,
+                r#"TASK "Trip 'north'" Grok·model not reported app busy changed 59s ago"#,
+                r#"- "Grok Bot" Grok·model not reported app idle changed 1m ago"#,
             ]
         );
         let jobs = super::super::jobs::all(&s);

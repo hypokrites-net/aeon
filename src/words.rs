@@ -32,6 +32,28 @@ pub(crate) fn age(seconds: Option<i64>) -> String {
     }
 }
 
+/// `42s`, `47m`, `1h25m`, `2d04h`: a time in other words, without seconds
+/// from a minute on.
+pub(crate) fn short(seconds: i64) -> String {
+    let s = seconds.max(0);
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m", s / 60),
+        3600..86_400 => format!("{}h{:02}m", s / 3600, s / 60 % 60),
+        _ => format!("{}d{:02}h", s / 86_400, s / 3600 % 24),
+    }
+}
+
+/// CPU time in seconds, from a minute on in minutes: `42s`, `125m`; `-`
+/// for one that is not known.
+pub(crate) fn processor(ms: Option<u64>) -> String {
+    match ms.map(|ms| ms / 1000) {
+        None => "-".into(),
+        Some(s @ 0..60) => format!("{s}s"),
+        Some(s) => format!("{}m", s / 60),
+    }
+}
+
 /// `42s`, `12m`, `1h 05m`, `2d 4h`.
 pub(crate) fn span(time: Duration) -> String {
     let s = time.as_secs();

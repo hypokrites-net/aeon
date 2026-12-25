@@ -24,6 +24,10 @@ pub(super) const OTHER: &str = "Other";
 
 /// The state of a job whose process may not run.
 pub(super) const FROZEN: &str = "frozen";
+/// Between turns, while a command it started still runs: it rests.
+pub(super) const WAITING: &str = "waiting";
+/// What a session says of itself between turns.
+const IDLE: &str = "idle";
 const STALLED: &str = "stalled";
 
 /// The agents with a client of their own that Aeon recognises.
@@ -293,7 +297,53 @@ pub(super) fn all(s: &Snapshot) -> Vec<Run> {
             };
         }
     }
+    for job in &mut jobs {
+        timed(s, job);
+    }
     jobs
+}
+
+/// A job's time worked and its processor time, from what was read of it.
+fn timed(s: &Snapshot, job: &mut Run) {
+    let Some(pid) = job.pid() else { return };
+    let held = managed(s, pid).is_some_and(|r| r.paused) || s.frozen(pid);
+    // Paused or frozen, an open turn stands at its newest record; so does
+    // one of a session that says it is idle: its turn was broken off.
+    let runs = !held && job.state != IDLE;
+    let turns = job.turns.map(|c| c.worked(s.now, runs, job.began));
+    let own = !job.inside();
+    let carried = |r: &&crate::run::condition::Living| r.members.iter().any(|p| p.pid == pid);
+    let run = s.living.iter().find(carried).filter(|_| own);
+    // A run of `aeon run`: its time without the pauses its log tells.
+    let running = run.zip(job.total()).map(|(r, total)| {
+        let paused = i64::try_from(r.paused_ms / 1000).unwrap_or(i64::MAX);
+        total.saturating_sub(paused).max(0)
+    });
+    let worked = match (turns, running) {
+        (Some(t), Some(r)) => Some(t.min(r)),
+        (t, r) => t.or(r),
+    };
+    job.worked = worked.map(|w| job.total().map_or(w, |total| w.min(total.max(0))));
+    let tree = tree_of(s, pid).filter(|_| own);
+    let tree = tree.and_then(|id| Some(&s.agents.as_ref()?.trees.get(&id)?.1));
+    let spent = tree.and_then(|t| u64::try_from(t.cpu_ms.value?).ok());
+    job.cpu_ms = spent.max(run.and_then(|r| r.cpu_ms));
+    // A process that began in its last turn and outlives it is its command.
+    let began = |m: &crate::Lifetime| {
+        let age = s.ages.get(&m.pid).filter(|_| m.pid != pid)?;
+        Some(s.now - chrono::Duration::seconds(*age))
+    };
+    let resting = job.turns.filter(|c| c.rests() && !held);
+    if let (Some(clock), Some(tree)) = (resting, tree)
+        && tree
+            .members
+            .iter()
+            .filter_map(began)
+            .any(|at| clock.during(at))
+    {
+        job.waits = true;
+        job.state = WAITING.into();
+    }
 }
 
 /// The rows each process tree's figures count in.
@@ -567,7 +617,7 @@ pub(super) fn table(s: &Snapshot, now: &Now) -> (Vec<String>, Vec<Row>) {
                 model.push(family.iter().collect());
             }
         }
-        let app = panes::app_line(s, name);
+        let app = panes::app(s, name);
         let mine = |z: &&crate::run::condition::Zombie| zombie_provider(s, z) == *name;
         let ill: Vec<_> = s.zombies.iter().filter(mine).collect();
         let ended = s.ended_rows(records.of(name));
@@ -607,6 +657,12 @@ pub(super) fn table(s: &Snapshot, now: &Now) -> (Vec<String>, Vec<Row>) {
         let notes: Vec<_> = note.into_iter().chain(next).chain(seen).collect();
         if !notes.is_empty() {
             panes::indented(&mut more, &notes.join("  "), base + 2, width);
+        }
+        // Admin mode: what the provider's agents send, receive and write.
+        let mine = groups.iter().filter(|(_, g)| g.provider == *name);
+        let pids = s.admin_members(mine.map(|(id, _)| *id));
+        if let Some(line) = super::admin::rates(&s.admin, pids).filter(|_| totals.is_some()) {
+            panes::indented(&mut more, &line, base + 2, width);
         }
         rows.push(Row {
             dim: false,
@@ -648,7 +704,7 @@ pub(super) fn table(s: &Snapshot, now: &Now) -> (Vec<String>, Vec<Row>) {
             for z in ill.iter().filter(|_| open) {
                 let pick = Pick::Zombie(name.clone(), z.run.clone());
                 let indent = base + 4;
-                let mut lines = zombies::row(z, s, indent, width);
+                let mut lines = zombies::row(z, s, indent, &cols);
                 if let Some(why) = s.strikes.why(&z.run) {
                     panes::indented(&mut lines, &label(&why, 520), indent + 2, width);
                 }
@@ -658,12 +714,23 @@ pub(super) fn table(s: &Snapshot, now: &Now) -> (Vec<String>, Vec<Row>) {
                 rows.push(row(pick, 2, lines, Vec::new()));
             }
         }
-        if let Some(line) = app {
+        if let Some((app, sum)) = app {
             let pick = Pick::App(name.clone());
             let mut lines = Vec::new();
-            panes::indented(&mut lines, &line, base + 2, width);
+            let at = base + 2;
+            // Its figures stand under the table's headings, as the provider's
+            // do; without a column for the processes, its name counts them.
+            let title = match cols.counts() {
+                true => app.to_owned(),
+                false => format!("{app}  {}", procs::counted(sum.members)),
+            };
+            cols.model(
+                &mut lines,
+                &format!("{:at$}{title}", ""),
+                Some(&sum.cells()),
+            );
             if mark(&pick) {
-                select(&mut lines, base + 2);
+                select(&mut lines, at);
             }
             rows.push(row(pick, 1, lines, Vec::new()));
         }
@@ -684,7 +751,15 @@ pub(super) fn table(s: &Snapshot, now: &Now) -> (Vec<String>, Vec<Row>) {
                 let pick = Pick::Job(name.clone(), job.id.clone());
                 let level = 1 + usize::from(model.is_some()) + job.depth;
                 let indent = base + 2 * level;
-                let (mut lines, more) = runs::row(job, &s.run_lines, indent, width);
+                let (mut lines, mut more) = runs::row(job, &s.run_lines, indent, width);
+                // Admin mode: the same of a task with processes of its own.
+                let pids = job.pid().filter(|_| !job.inside());
+                let pids = pids.map(|pid| s.admin_pids(pid)).unwrap_or_default();
+                if let Some(line) = super::admin::rates(&s.admin, pids.clone())
+                    && !pids.is_empty()
+                {
+                    panes::indented(&mut more, &line, indent + 2, width);
+                }
                 if mark(&pick) {
                     select(&mut lines, indent);
                 }
@@ -701,6 +776,10 @@ pub(super) fn table(s: &Snapshot, now: &Now) -> (Vec<String>, Vec<Row>) {
     }
     (cols.head(), rows)
 }
+
+#[cfg(test)]
+#[path = "times_tests.rs"]
+mod times_tests;
 
 /// Put the selection mark in the two cells before a row's text.
 fn select(lines: &mut [String], indent: usize) {

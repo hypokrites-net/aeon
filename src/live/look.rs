@@ -126,6 +126,18 @@ pub(super) fn strikes(state: Option<&Path>) -> (Option<Arc<Strikes>>, Option<Str
     }
 }
 
+/// Whether the view answers dispatch requests: with the rights of the system
+/// it answers none, and they wait for a normal Aeon.
+pub(super) fn serves(view: bool, rights: bool) -> bool {
+    view && !rights
+}
+
+/// Whether the installed tools are asked for their versions: each is a
+/// program that the account could have changed, so not with the rights.
+pub(super) fn scans(view: bool, rights: bool) -> bool {
+    view && !rights
+}
+
 /// Makes a [`Snapshot`] of what the machine and the records say, and keeps
 /// what the next one needs. It opens much, so it is made on the thread that
 /// uses it.
@@ -143,6 +155,8 @@ pub(super) struct Look {
     processes: Commands,
     reducer: crate::Reducer,
     collector: Option<crate::observe::Collector>,
+    /// Admin mode, where there is a collector.
+    admin: Option<crate::observe::admin::Mode>,
     instances: Option<Store>,
     /// The live rows of the store were compared with the processes.
     swept: bool,
@@ -175,6 +189,7 @@ struct Sweep {
     hz: u64,
     /// Agents whose session is gone.
     alone: Vec<Zombie>,
+    admin: crate::observe::admin::Shown,
 }
 
 impl Look {
@@ -184,13 +199,19 @@ impl Look {
         let real = replay.is_none();
         let state = storage::state_dir().ok();
         // Events first, the 2 s scan without privilege; the first tick sweeps.
-        let collector = real.then(crate::observe::Collector::start);
+        // With the rights of the system that is admin mode, on from the start;
+        // without them F12 has the system ask for a helper that has them.
+        use crate::observe::{NEEDS, admin};
+        let (admin, collector) = real
+            .then(|| admin::Mode::start(crate::observe::helper::source(), NEEDS))
+            .unzip();
         let instances = state.as_deref().filter(|_| real);
         let instances = instances.and_then(|dir| Store::open(dir).ok());
         let root = crate::store::default_root();
         let roots = Arc::<Mutex<Vec<u32>>>::default();
         // Where nobody can say which ledger it is, nothing is asked for it.
-        let serves = view && real && state.is_some();
+        let rights = crate::rights::held();
+        let serves = serves(view && real && state.is_some(), rights);
         let dispatch = serves.then(|| dispatch_server(&root, roots.clone()));
         Ok(Self {
             _dispatch: dispatch.flatten(),
@@ -201,6 +222,7 @@ impl Look {
             processes: Commands::default(),
             reducer: crate::Reducer::default(),
             collector,
+            admin,
             instances,
             swept: false,
             roots,
@@ -231,7 +253,7 @@ impl Look {
         }
     }
 
-    fn sweep(&mut self, now: Time) -> io::Result<Sweep> {
+    fn sweep(&mut self, now: Time, admin: Option<bool>) -> io::Result<Sweep> {
         if let Some(raw) = &self.replay {
             let (recorded, live) = self.rows()?;
             return Ok(Sweep {
@@ -249,6 +271,15 @@ impl Look {
             sweep.hz = sample.process_ticks_per_second;
             crate::machine::listed(sample);
             sweep.alone = self.parents.look(sample, now.timestamp_millis());
+        }
+        if let (Some(mode), Some(c)) = (&mut self.admin, &mut self.collector) {
+            let lives = |pid: u32| {
+                sample
+                    .as_ref()
+                    .is_ok_and(|s| s.processes.contains_key(&pid))
+            };
+            let alive: Option<&dyn Fn(u32) -> bool> = sample.is_ok().then_some(&lives);
+            sweep.admin = mode.look(admin, c, self.start.elapsed(), alive);
         }
         if let Some(c) = &mut self.collector {
             let found = c.tick(sample.as_ref().ok());
@@ -287,7 +318,7 @@ impl Look {
     pub fn look(&mut self, size: (u16, u16), asked: Question) -> io::Result<Snapshot> {
         let now: Time = crate::clock::now();
         // Installed CLIs, at the start and every ten minutes.
-        if self.view && self.state.is_some() {
+        if scans(self.view && self.state.is_some(), crate::rights::held()) {
             self.scanner.poll(Instant::now(), false);
         }
         if let Some(limits) = &mut self.limits {
@@ -307,7 +338,8 @@ impl Look {
             commands,
             hz,
             mut alone,
-        } = self.sweep(now)?;
+            admin,
+        } = self.sweep(now, asked.admin)?;
         if let Some(frame) = &agents {
             self.watch.observe(frame, now);
             self.load.observe(frame, now);
@@ -332,11 +364,13 @@ impl Look {
         let state = self.state.as_deref();
         // The state folder of the machine's own processes.
         let own = state.filter(|_| self.replay.is_none());
-        let log = state.map(|d| d.join("events.jsonl"));
-        let events = self.events.get(log.clone(), String::new(), || match &log {
-            Some(log) => feed::Events::read(log),
-            None => feed::Events::default(),
-        });
+        let stamp = state.map(crate::ledger::source::events_stamp);
+        let events = self
+            .events
+            .get(stamp.unwrap_or_default(), String::new(), || match state {
+                Some(dir) => feed::Events::read(dir),
+                None => feed::Events::default(),
+            });
         // The tables follow the log from where they stopped, on a thread.
         if let Some(dir) = own {
             crate::ledger::own::catch_up_in_background(dir);
@@ -402,6 +436,7 @@ impl Look {
                 .as_ref()
                 .map(crate::observe::Collector::status),
             readings: readings.unwrap_or_default(),
+            admin,
             ..Snapshot::unread(size)
         };
         if self.replay.is_none() {

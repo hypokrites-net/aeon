@@ -38,6 +38,9 @@ mod index;
 mod lock;
 #[cfg(test)]
 mod outside_tests;
+mod sealed;
+#[cfg(test)]
+pub(crate) mod sealed_tests;
 #[cfg(test)]
 mod tests;
 mod write;
@@ -48,6 +51,8 @@ pub(crate) use cli::look;
 pub use cli::{head, verify};
 pub(crate) use follow::{note, seen, status};
 pub(crate) use index::remember;
+pub use sealed::{Keys, Locked};
+pub(crate) use sealed::{Outer, placed};
 pub use write::said;
 pub(crate) use write::{append, append_signed, begin, seal};
 
@@ -79,6 +84,10 @@ pub const JOIN: &str = "join";
 /// Names what is wrong with the chain before it, and goes on.
 pub const BREAK: &str = "break";
 
+/// The event kind of a record that names a records' key of an encrypted
+/// ledger and who opens it ([`sealed`]).
+pub const KEYS: &str = "keys";
+
 /// The file a record goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Log {
@@ -88,9 +97,13 @@ pub(crate) enum Log {
     Prompt,
     /// What tuning runs cost.
     Tuning,
+    /// Every record of an encrypted ledger, whichever of the others it is
+    /// for: only the chain writes there ([`sealed`]).
+    Sealed,
 }
 
 impl Log {
+    /// The files that a record is for.
     pub(crate) const ALL: [Self; 4] = [Self::Records, Self::Events, Self::Prompt, Self::Tuning];
 
     /// Its name below the state dir, as the chain's records say it.
@@ -100,7 +113,19 @@ impl Log {
             Self::Events => "events.jsonl",
             Self::Prompt => crate::prompt::ab::EVENTS,
             Self::Tuning => crate::prompt::tune::COST_LEDGER,
+            Self::Sealed => "sealed/ledger.jsonl",
         }
+    }
+}
+
+/// The records' keys of the ledger in `root` that count, in their order. None
+/// while it is not encrypted. An error when the chain could not be read
+/// whole: then nobody can say which keys count.
+pub(crate) fn sets(root: &Path) -> Result<Vec<crate::seal::readers::Set>, String> {
+    let status = status(root);
+    match status.unread.first() {
+        Some(why) => Err(format!("the chain could not be read: {why}")),
+        None => Ok(status.keys.sets),
     }
 }
 

@@ -123,6 +123,8 @@ pub struct ProcStat {
     pub pgrp: Pid,
     pub user_ticks: Option<u64>,
     pub system_ticks: Option<u64>,
+    /// `cutime` and `cstime` together: the children it waited for.
+    pub waited_ticks: Option<u64>,
     pub start_ticks: u64,
     /// State `R`: running or runnable.
     pub runnable: bool,
@@ -143,13 +145,16 @@ pub fn parse_proc_stat(pid: Pid, text: &str) -> Option<ProcStat> {
     let user_ticks = fields.nth(8).and_then(|s| s.parse().ok());
     let system_ticks = fields.next().and_then(|s| s.parse().ok());
     // After stime: cutime, cstime, priority, nice, num_threads, itrealvalue, then starttime.
-    let threads = fields.nth(4).and_then(|s| s.parse().ok());
+    let mut waited = || fields.next().and_then(|s| s.parse::<u64>().ok());
+    let waited_ticks = waited().zip(waited()).map(|(user, system)| user + system);
+    let threads = fields.nth(2).and_then(|s| s.parse().ok());
     let start_ticks = fields.nth(1)?.parse().ok()?;
     Some(ProcStat {
         parent,
         pgrp,
         user_ticks,
         system_ticks,
+        waited_ticks,
         start_ticks,
         runnable: state == "R",
         threads,
@@ -165,6 +170,7 @@ pub(crate) fn process(pid: Pid, text: &str) -> Option<ProcessSample> {
             .user_ticks
             .zip(stat.system_ticks)
             .map(|(user, system)| CpuTicks { user, system }),
+        waited: stat.waited_ticks,
         runnable: Some(stat.runnable),
         threads: stat.threads,
         ..Default::default()
@@ -412,6 +418,14 @@ mod tests {
         assert_eq!(process(42, &line("R")).unwrap().runnable, Some(true));
         let stat = parse_proc_stat(42, &line("R")).unwrap();
         assert_eq!((stat.threads, stat.start_ticks), (Some(1), 99));
+        // utime 7 and stime 3 are its own; cutime and cstime are those of
+        // the children it waited for.
+        let waited = line("S").replace(" 7 3 0 0 20 ", " 7 3 40 2 20 ");
+        let sample = process(42, &waited).unwrap();
+        assert_eq!(sample.waited, Some(42));
+        assert_eq!(sample.cpu.map(|c| (c.user, c.system)), Some((7, 3)));
+        assert_eq!(parse_proc_stat(42, &waited).unwrap().threads, Some(1));
+        assert_eq!(process(42, &line("S")).unwrap().waited, Some(0));
         assert_eq!(process(42, &line("S")).unwrap().threads, Some(1));
     }
 }

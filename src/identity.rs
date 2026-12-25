@@ -268,14 +268,101 @@ pub(crate) fn statement(event: &Map<String, Value>) -> String {
     crate::canonical::text(&Value::Object(event))
 }
 
-/// What the signature of a record in its place covers.
+/// What the signature of a record in its place covers. One that was read out
+/// of an encrypted ledger was signed as the line that it is locked in.
 fn placed(event: &Value) -> String {
+    if let Some(line) = crate::ledger::source::signed(event) {
+        return line;
+    }
     let mut event = event.clone();
     if let Value::Object(map) = &mut event {
         map.remove("lmhash");
         map.remove("lmsig");
     }
     crate::canonical::text(&event)
+}
+
+/// The fingerprint of the administrator's key before the record `number` was
+/// written. `logs` and `records` are the files of the chain as they are, the
+/// records by their names in their folder: the first records' key of a ledger
+/// is named when all before it stands in the clear, so that a writer without
+/// a key can ask this.
+pub(crate) fn admin_before(
+    logs: &[(crate::chain::Log, String)],
+    records: &[(String, String)],
+    number: u64,
+) -> Option<String> {
+    let mut marks = Marks {
+        read: true,
+        ..Marks::default()
+    };
+    for (log, text) in logs {
+        marks.add(log.name(), text, false);
+    }
+    let mut events = rows(records);
+    events.retain(|e| e["lmseq"].as_u64().is_some_and(|n| n < number));
+    let book = Book::read(&events, marks).0;
+    book.admin().map(|at| book.all[at].fingerprint.clone())
+}
+
+/// Name a records' key of the ledger and who opens it: `set` is written as a
+/// `keys` record that the administrator signs, whose key this account has to
+/// have. From then on records are locked with it. An error when the chain
+/// does not take it.
+pub fn name_readers(
+    root: &Path,
+    keys: &dyn sign::Keys,
+    set: &crate::seal::readers::Set,
+) -> Result<(), String> {
+    let book = Book::load(root, false)?;
+    let who = book.admin().map(|at| &book.all[at]);
+    let who = who.ok_or("nobody is the administrator yet, who names the ledger's readers")?;
+    if !keys.holds(&who.held) {
+        return Err(
+            "only the administrator names the ledger's readers, and this account does not \
+             have their key"
+                .into(),
+        );
+    }
+    let machine = working_machine(root, keys);
+    let status = crate::chain::status(root);
+    let (Some((number, hash)), Some(id)) = (&status.head, &status.id) else {
+        return Err("the ledger has no chain to sign for".into());
+    };
+    // It stands in the clear: it is bound to this ledger and to the second,
+    // and names no computer and nobody.
+    let Value::Object(mut event) = json!({"event": crate::chain::KEYS, "set": set,
+        "lmpub": who.held.key.line(), "after": format!("{number}:{hash}"), "chain": id,
+        "nonce": crate::chain::name(), "ts": crate::clock::seconds(crate::clock::now())})
+    else {
+        return Err("a statement is an object".into());
+    };
+    if let Some(machine) = &machine {
+        event.insert("machine".into(), machine.fingerprint().into());
+    }
+    let mut signed = sign_all(keys, who, vec![event])?;
+    let event = signed.pop().ok_or("the key gave no signature")?;
+    let log = crate::chain::Log::Records;
+    let written = match &machine {
+        Some(machine) => crate::chain::append_signed(root, log, event, &|t| machine.sign(t)),
+        None => crate::chain::append(root, log, event),
+    };
+    written.map_err(|e| e.to_string())?;
+    // Who follows the chain waits one look for numbers that are missing:
+    // behind a cut, the record shows at the second.
+    let mut keys = crate::chain::status(root).keys;
+    if keys.last() != Some(set) && keys.refused.is_empty() {
+        keys = crate::chain::status(root).keys;
+    }
+    match keys.last() == Some(set) {
+        true => Ok(()),
+        false => Err(match keys.refused.last() {
+            Some((number, why)) => {
+                format!("the ledger does not take the key, number {number}: {why}")
+            }
+            None => "the ledger does not take the key".into(),
+        }),
+    }
 }
 
 /// All that the records say about who may decide, and who did.

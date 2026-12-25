@@ -4,6 +4,7 @@
 use super::{invalid, rate, stored};
 use crate::names::agent_name;
 use crate::{
+    ledger::source::{self, Rating},
     profile::runs::role,
     report::hourly::when,
     store,
@@ -145,13 +146,12 @@ pub(super) fn record(dir: &Path, doc: &Value) -> io::Result<()> {
     if events.is_empty() {
         return Ok(());
     }
-    let records = store::ledger_dir(state).join("ratings");
     let mut lines = Vec::new();
     for event in events {
         serde_json::to_writer(&mut lines, &event)?;
         lines.push(b'\n');
     }
-    crate::files::replace(&records.join(format!("{id}.jsonl")), &lines)
+    source::keep_rating(state, id, &lines)
 }
 
 /// A run or attempt that does not count: whose it was, when, and why.
@@ -227,24 +227,16 @@ fn marked(
 fn tests_from_state(state: &Path, strikes: &Strikes, found: &mut Found) -> io::Result<Vec<Event>> {
     let mut events = vec![];
     let bench = store::bench(state);
-    let records = store::ledger_dir(state).join("ratings");
-    if records.try_exists()? {
-        for entry in fs::read_dir(&records)? {
-            let entry = entry?;
-            let path = entry.path();
-            if !entry.file_type()?.is_file() || path.extension().is_none_or(|s| s != "jsonl") {
-                continue;
+    for rating in source::ratings(state)? {
+        let id = &rating.id;
+        events.extend(found.events(|outs| {
+            // The stream was written before a strike: the pass itself says
+            // what is left. Without the pass, only the whole can be struck.
+            if let Some((doc, true)) = marked(strikes, &bench.join(id), id, outs)? {
+                return test_events(id, &doc);
             }
-            let id = path.file_stem().unwrap_or_default().to_string_lossy();
-            events.extend(found.events(|outs| {
-                // The stream was written before a strike: the pass itself says
-                // what is left. Without the pass, only the whole can be struck.
-                if let Some((doc, true)) = marked(strikes, &bench.join(&*id), &id, outs)? {
-                    return test_events(&id, &doc);
-                }
-                stream_events(&path, &id, strikes, outs).map_err(|e| crate::files::at(&path, e))
-            }));
-        }
+            stream_events(&rating, strikes, outs).map_err(|e| rating.wrong(e))
+        }));
     }
     // Older passes have no event stream. Only inspect top-level passes, never
     // a timed rating's internal single-item runs.
@@ -257,7 +249,7 @@ fn tests_from_state(state: &Path, strikes: &Strikes, found: &mut Found) -> io::R
             let name = entry.file_name();
             let Some(id) = name.to_str() else { continue };
             if (id.starts_with("rating-") || id.starts_with("bench-"))
-                && !records.join(format!("{id}.jsonl")).try_exists()?
+                && !source::has_rating(state, id)?
             {
                 events.extend(found.events(|outs| {
                     match marked(strikes, &entry.path(), id, outs)? {
@@ -273,14 +265,14 @@ fn tests_from_state(state: &Path, strikes: &Strikes, found: &mut Found) -> io::R
 
 /// The events a pass wrote when it ended.
 fn stream_events(
-    path: &Path,
-    id: &str,
+    rating: &Rating,
     strikes: &Strikes,
     outs: &mut Vec<Out>,
 ) -> io::Result<Vec<Event>> {
+    let id = &rating.id;
     let struck = strikes.why(id);
     let mut events = vec![];
-    for line in crate::bounded::read_text(path, crate::bounded::JSONL_MAX)?.lines() {
+    for line in rating.text()?.lines() {
         let event: Event = serde_json::from_str(line)?;
         if event.source == Source::Work || !(-10. ..=10.).contains(&event.difficulty) {
             return Err(invalid());
@@ -763,6 +755,16 @@ mod tests {
 
     fn report(state: &Path) -> Value {
         read(state, NOW, Some("codex"), Some("coder"), true).unwrap()
+    }
+
+    /// Who reads the report learns which file it is.
+    #[test]
+    fn results_that_cannot_be_read_are_named() {
+        let state = scratch("rating-unread");
+        source::keep_rating(&state, "bench-1", b"no event\n").unwrap();
+        let doc = report(&state);
+        let unread = doc["unread"][0].as_str().unwrap();
+        assert!(unread.contains("bench-1.jsonl"), "{unread}");
     }
 
     #[test]

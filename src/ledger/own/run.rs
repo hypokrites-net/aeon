@@ -26,7 +26,21 @@ pub(super) struct Attempt {
     pub(super) usd: Option<(f64, String)>,
     /// Its newest state waits for the user's answer.
     pub(super) waiting: bool,
+    /// Since when it sleeps (`liminal.hibernated`): its processes were ended
+    /// to go on later, and the run is the same when it does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) asleep: Option<String>,
+    /// How long it slept in all: no time of its work.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(super) slept_ms: i64,
 }
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+/// The status metadata of a run that goes to sleep (true) or goes on (false).
+pub(crate) const HIBERNATED: &str = "liminal.hibernated";
 
 /// A run no process carries any more, closed by Aeon: how it ended is not
 /// known, so it is neither landed nor failed.
@@ -47,6 +61,8 @@ pub(crate) struct Begun {
     pub end: Option<String>,
     pub lost: bool,
     pub waiting: bool,
+    /// It sleeps: it is open, and nothing carries it on purpose.
+    pub asleep: bool,
 }
 
 /// A delivery stage: a landing, a rejection, a review or a test run.
@@ -244,6 +260,17 @@ impl Run {
         );
         attempt.started |= matches!(state, "TASK_STATE_SUBMITTED" | "TASK_STATE_WORKING");
         let usage = &data["metadata"];
+        // A sleep ends when the run goes on, or with the run.
+        let sleeps = usage[HIBERNATED].as_bool();
+        if sleeps == Some(true) {
+            attempt.asleep.get_or_insert_with(|| ts.clone());
+        } else if (sleeps == Some(false) || word.is_some())
+            && let Some(since) = attempt.asleep.take()
+        {
+            let slept = parse_time(&ts).zip(parse_time(&since));
+            let slept = slept.map_or(0, |(now, then)| (now - then).num_milliseconds());
+            attempt.slept_ms = attempt.slept_ms.saturating_add(slept.max(0));
+        }
         let n = |k: &str| usage[k].as_i64().filter(|n| *n >= 0);
         attempt.input = n("gen_ai.usage.input_tokens").or(attempt.input);
         attempt.output = n("gen_ai.usage.output_tokens").or(attempt.output);
@@ -377,6 +404,7 @@ impl Run {
             end: a.end.clone(),
             lost: a.state.as_deref() == Some(LOST),
             waiting: a.waiting,
+            asleep: a.asleep.is_some(),
         })
     }
 
@@ -403,7 +431,8 @@ impl Run {
             if !a.started {
                 return None;
             }
-            ms += (parse_time(end)? - parse_time(at)?).num_milliseconds();
+            // The time it slept is none of its work.
+            ms += (parse_time(end)? - parse_time(at)?).num_milliseconds() - a.slept_ms;
         }
         known.then_some(ms as f64 / 1000.)
     }

@@ -316,6 +316,8 @@ fn a_large_log_is_read_from_its_tail_and_not_summed() {
     let rows = home.read_with(&mut r, START, None);
     assert_eq!(rows[0].model.as_deref(), Some("model-tail"));
     assert_eq!(rows[0].tokens, None);
+    // Nor does its end tell the turns before it.
+    assert_eq!(rows[0].turns, None);
 }
 
 #[test]
@@ -475,4 +477,211 @@ fn a_subagent_has_the_task_its_session_gave_it_last() {
     // Only its session's own messages count, not a notice or its prompt.
     let notice = told("task-notification", json!(next));
     assert_eq!(read(&[notice]), (none, vec![]));
+}
+
+fn at(time: &str) -> Time {
+    format!("2026-12-20T{time}Z").parse().unwrap()
+}
+
+/// A prompt, a tool's answer, or what the model said with its stop reason.
+fn said(kind: &str, time: &str) -> Value {
+    let timestamp = format!("2026-12-20T{time}Z");
+    match kind {
+        "prompt" => json!({"type": "user", "timestamp": timestamp,
+            "message": {"role": "user", "content": "SECRET"}}),
+        "result" => json!({"type": "user", "timestamp": timestamp,
+            "message": {"role": "user", "content": [{"type": "tool_result"}]}}),
+        stop => json!({"type": "assistant", "timestamp": timestamp, "effort": "medium",
+            "message": {"id": time, "model": "model-new", "stop_reason": stop,
+                "content": [{"type": "text", "text": "SECRET"}],
+                "usage": {"input_tokens": 1, "output_tokens": 1}}}),
+    }
+}
+
+/// Ten minutes of work, twenty of rest, one more of work.
+fn two_turns() -> Vec<Value> {
+    vec![
+        said("prompt", "10:00:00"),
+        said("tool_use", "10:00:30"),
+        said("result", "10:05:00"),
+        said("end_turn", "10:10:00"),
+        said("prompt", "10:30:00"),
+        said("end_turn", "10:31:00"),
+    ]
+}
+
+#[test]
+fn the_time_worked_is_the_time_in_turns_and_no_rest_between_them() {
+    let home = Home::new();
+    home.transcript(&two_turns());
+    let turns = home.read()[0].turns.expect("read from its first line");
+    assert!(turns.rests());
+    // Between turns no later look adds to it, whether its process runs or not.
+    for (now, runs) in [("10:31:00", true), ("18:00:00", true), ("18:00:00", false)] {
+        assert_eq!(turns.worked(at(now), runs, None), 11 * 60, "{now} {runs}");
+    }
+}
+
+#[test]
+fn a_session_taken_up_by_a_new_process_counts_from_that_ones_start() {
+    let home = Home::new();
+    home.transcript(&two_turns());
+    let read = |began: &str| {
+        let began = Some(at(began));
+        let rows = home.read_with(&mut Reader::new(home.0.clone()), START, began);
+        rows[0].turns.unwrap().worked(at("12:00:00"), true, began)
+    };
+    // Begun in the rest between the turns: the first one was another's.
+    assert_eq!(read("10:20:00"), 60);
+    // Begun two minutes into the first turn.
+    assert_eq!(read("10:02:00"), 9 * 60);
+    assert_eq!(read("09:00:00"), 11 * 60);
+}
+
+#[test]
+fn a_clock_set_back_adds_nothing_and_takes_nothing_away() {
+    let home = Home::new();
+    home.transcript(&[
+        said("prompt", "10:00:00"),
+        said("tool_use", "10:05:00"),
+        // The clock was set back an hour here: this turn ends before it
+        // began, and has no time. The next one counts as ever.
+        said("result", "09:05:30"),
+        said("end_turn", "09:06:30"),
+        said("prompt", "09:10:00"),
+        said("end_turn", "09:14:00"),
+    ]);
+    let turns = home.read()[0].turns.unwrap();
+    assert_eq!(turns.worked(at("12:00:00"), true, None), 4 * 60);
+    // An open turn that began after the look adds nothing either.
+    home.transcript(&[
+        said("prompt", "09:10:00"),
+        said("end_turn", "09:14:00"),
+        said("prompt", "10:00:00"),
+        said("tool_use", "10:05:00"),
+    ]);
+    let turns = home.read()[0].turns.unwrap();
+    assert_eq!(turns.worked(at("09:30:00"), true, None), 4 * 60);
+    assert_eq!(turns.worked(at("09:30:00"), false, None), 9 * 60);
+}
+
+#[test]
+fn a_log_cut_short_stands_at_its_last_whole_line_until_the_rest_is_there() {
+    let home = Home::new();
+    let whole = lines(&[said("prompt", "10:00:00"), said("tool_use", "10:05:00")]);
+    let end = said("end_turn", "10:09:00").to_string();
+    let log = home.project().join(format!("{SESSION}.jsonl"));
+    fs::write(&log, format!("{whole}{}", &end[..end.len() / 2])).unwrap();
+    let mut reader = Reader::new(home.0.clone());
+    let turns = home.read_with(&mut reader, START, None)[0].turns.unwrap();
+    // Its turn is open: it goes on while its process runs, and stands at
+    // the last whole line when that is paused, frozen or gone.
+    assert!(!turns.rests());
+    assert_eq!(turns.worked(at("10:20:00"), true, None), 20 * 60);
+    assert_eq!(turns.worked(at("10:20:00"), false, None), 5 * 60);
+    fs::write(&log, format!("{whole}{end}\n")).unwrap();
+    let turns = home.read_with(&mut reader, START, None)[0].turns.unwrap();
+    assert_eq!(turns.worked(at("10:20:00"), true, None), 9 * 60);
+}
+
+#[test]
+fn a_turn_without_its_end_stops_at_its_newest_record_once_nothing_runs() {
+    let home = Home::new();
+    home.transcript(&[
+        said("prompt", "10:00:00"),
+        said("tool_use", "10:05:00"),
+        said("result", "10:07:00"),
+    ]);
+    let turns = home.read()[0].turns.unwrap();
+    for now in ["10:07:00", "11:00:00", "23:00:00"] {
+        assert_eq!(turns.worked(at(now), false, None), 7 * 60, "{now}");
+    }
+}
+
+#[test]
+fn a_subagent_that_was_resumed_rested_between_its_two_turns() {
+    let home = Home::new();
+    home.agent(
+        "one",
+        open("Example coder"),
+        &[
+            said("prompt", "10:00:00"),
+            said("end_turn", "10:10:00"),
+            said("prompt", "11:00:00"),
+            said("tool_use", "11:02:00"),
+        ],
+    );
+    let rows = home.read();
+    let a = &rows[0].agents[0];
+    assert_eq!(a.began, Some(at("10:00:00")));
+    let turns = a.turns.unwrap();
+    assert_eq!(turns.worked(at("11:05:00"), true, a.began), 15 * 60);
+    assert_eq!(turns.worked(at("11:05:00"), false, a.began), 12 * 60);
+}
+
+#[test]
+fn a_turn_that_was_broken_off_ended_with_its_newest_record() {
+    let home = Home::new();
+    home.transcript(&[
+        said("prompt", "10:00:00"),
+        said("tool_use", "10:05:00"),
+        // Broken off by the person: a record of its own, and no answer.
+        said("prompt", "10:06:00"),
+        said("prompt", "12:00:00"),
+        said("end_turn", "12:02:00"),
+    ]);
+    let turns = home.read()[0].turns.unwrap();
+    // The two hours at the prompt between them were no work.
+    assert_eq!(turns.worked(at("13:00:00"), true, None), 7 * 60);
+    // Before the next prompt it stands at the record that broke it off,
+    // for a session that says it is idle.
+    home.transcript(&[
+        said("prompt", "10:00:00"),
+        said("tool_use", "10:05:00"),
+        said("prompt", "10:06:00"),
+    ]);
+    let turns = home.read()[0].turns.unwrap();
+    assert_eq!(turns.worked(at("11:00:00"), false, None), 5 * 60);
+}
+
+#[test]
+fn an_answer_written_twice_ends_its_turn_once() {
+    let home = Home::new();
+    home.transcript(&[
+        said("prompt", "10:00:00"),
+        said("end_turn", "10:10:00"),
+        said("end_turn", "10:10:01"),
+    ]);
+    let turns = home.read()[0].turns.unwrap();
+    assert!(turns.rests());
+    assert_eq!(turns.worked(at("12:00:00"), true, None), 10 * 60);
+    // The turn is still the whole of it: what began in it is found.
+    assert!(turns.during(at("10:05:00")));
+    assert!(!turns.during(at("10:20:00")));
+}
+
+#[test]
+fn a_session_ended_in_a_turn_and_taken_up_again_rested_until_its_prompt() {
+    let home = Home::new();
+    home.transcript(&[
+        said("prompt", "10:00:00"),
+        said("tool_use", "10:05:00"),
+        // Its process ended here. Another began at 11:00 and was asked
+        // at 11:10.
+        said("prompt", "11:10:00"),
+        said("tool_use", "11:12:00"),
+    ]);
+    let began = Some(at("11:00:00"));
+    let mut reader = Reader::new(home.0.clone());
+    let turns = home.read_with(&mut reader, START, began)[0].turns.unwrap();
+    assert_eq!(turns.worked(at("11:20:00"), true, began), 10 * 60);
+    // The same log under another process is counted anew for that one:
+    // the turns that ended before it began are not its own.
+    home.transcript(&two_turns());
+    let first = Some(at("09:00:00"));
+    let turns = home.read_with(&mut reader, START, first)[0].turns.unwrap();
+    assert_eq!(turns.worked(at("12:00:00"), true, first), 11 * 60);
+    let later = Some(at("10:20:00"));
+    let turns = home.read_with(&mut reader, START, later)[0].turns.unwrap();
+    assert_eq!(turns.worked(at("12:00:00"), true, later), 60);
 }

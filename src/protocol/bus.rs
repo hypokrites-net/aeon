@@ -9,8 +9,7 @@
 use liminal_net::node::scope_text;
 use liminal_net::{Call, Hillock, Interface, Map, NetError, Node, NodeConfig, NodeError, Target};
 use serde_json::Value;
-use std::fs::File;
-use std::io::{self, BufRead, BufReader};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -37,33 +36,26 @@ impl Sink for Memory {
     }
 }
 
-/// `events.jsonl` in Aeon's state dir (AEON_HISTORY_DIR, else
-/// `.aeon` under LOCALAPPDATA or HOME).
-pub fn log_path() -> io::Result<PathBuf> {
-    Ok(crate::history::storage::state_dir()?.join("events.jsonl"))
-}
-
-/// Appends each event as one canonical JSON line, in the chain of the state
-/// dir the log lies in ([`crate::chain`]).
+/// Appends each event as one canonical JSON line to the log of this state
+/// dir, in its chain ([`crate::chain`]).
 pub struct EventLog(pub PathBuf);
 
 impl Sink for EventLog {
     fn publish(&mut self, event: &Value) -> io::Result<()> {
-        let state = self.0.parent().unwrap_or(Path::new(""));
-        crate::chain::append_value(state, crate::chain::Log::Events, event)
+        crate::chain::append_value(&self.0, crate::chain::Log::Events, event)
     }
 }
 
 /// [`EventLog`] for the runs of this machine: how a run ended is signed by
 /// the machine, with the agent and the model that did the work.
 pub(crate) struct Signed {
-    pub path: PathBuf,
+    pub root: PathBuf,
     pub keys: std::sync::Arc<dyn crate::sign::Keys>,
 }
 
 impl Sink for Signed {
     fn publish(&mut self, event: &Value) -> io::Result<()> {
-        let state = self.path.parent().unwrap_or(Path::new(""));
+        let state = &*self.root;
         let log = crate::chain::Log::Events;
         match event {
             Value::Object(map) if crate::identity::is_result(event) => {
@@ -77,24 +69,6 @@ impl Sink for Signed {
             _ => crate::chain::append_value(state, log, event),
         }
     }
-}
-
-/// Every event in a log, unknown types included; a torn last line is skipped.
-pub fn read_log(path: &Path) -> io::Result<Vec<Value>> {
-    let file = match File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e),
-    };
-    let mut events = Vec::new();
-    for line in BufReader::new(file).lines() {
-        if let Ok(event) = serde_json::from_str::<Value>(&line?)
-            && event.is_object()
-        {
-            events.push(event);
-        }
-    }
-    Ok(events)
 }
 
 /// The subscriber's node name and the scope events travel in.
@@ -344,8 +318,9 @@ mod tests {
     #[test]
     fn log_lines_are_canonical_and_read_back() {
         let scratch = Scratch::new();
-        let path = scratch.0.join("state/events.jsonl");
-        let mut log = EventLog(path.clone());
+        let root = scratch.0.join("state");
+        let path = root.join("events.jsonl");
+        let mut log = EventLog(root.clone());
         log.publish(&event("e1")).unwrap();
         log.publish(&json!({"type": "x.unknown", "id": "u"}))
             .unwrap();
@@ -361,7 +336,7 @@ mod tests {
             .unwrap()
             .write_all(b"{\"torn")
             .unwrap();
-        let back = read_log(&path).unwrap();
+        let back = crate::ledger::source::events(&root).unwrap();
         assert_eq!(back.len(), 2);
         assert_eq!(back[1]["type"], "x.unknown");
     }

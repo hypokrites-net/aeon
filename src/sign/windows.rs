@@ -100,7 +100,7 @@ impl io::Read for Console {
     }
 }
 
-pub(super) fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+pub(crate) fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain([0]).collect()
 }
 
@@ -234,7 +234,7 @@ fn token(class: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<u64>> {
 ///
 /// # Safety
 /// `sid` is one of Windows, valid for the length of the call.
-unsafe fn named(sid: PSID) -> io::Result<String> {
+pub(crate) unsafe fn named(sid: PSID) -> io::Result<String> {
     let mut text: *mut u16 = null_mut();
     // SAFETY: as the caller says.
     if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
@@ -306,7 +306,7 @@ pub fn owned(path: &Path) -> io::Result<bool> {
 }
 
 /// Make something with these rights, as Windows writes them in a text.
-fn with_rights<T>(
+pub(crate) fn with_rights<T>(
     rights: &str,
     make: impl FnOnce(&SECURITY_ATTRIBUTES) -> io::Result<T>,
 ) -> io::Result<T> {

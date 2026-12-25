@@ -47,7 +47,7 @@ fn fixture() -> crate::scratch::Scratch {
 
 fn inputs(d: &Path) -> Inputs {
     Inputs {
-        ledger: crate::store::ledger_dir(d),
+        root: d.to_owned(),
         benchmarks: crate::store::benchmarks(d),
     }
 }

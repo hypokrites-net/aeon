@@ -5,7 +5,12 @@ use super::{
     jobs::{self, Pick},
     label,
 };
-use crate::{Agent, agents::matches_process, run::evaluate, store::kept::Kept};
+use crate::{
+    Agent,
+    agents::matches_process,
+    run::evaluate,
+    store::kept::{Kept, Stamp},
+};
 use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
@@ -14,47 +19,67 @@ use std::{
 };
 
 impl Snapshot {
-    // Reflow on resize without re-reading action logs.
-    pub(super) fn render_detail(&self, detail: &[String]) -> Vec<String> {
+    // Reflow on resize without re-reading action logs. `whole`: with all
+    // that follows the first line.
+    pub(super) fn render_detail(&self, detail: &[String], whole: bool) -> Vec<String> {
         let (w, h) = self.size;
         let narrow = (1..80).contains(&w) && h != 0;
         let mut rows = Vec::new();
         if let Some(id) = super::jobs::picked_tree(self) {
             if narrow {
-                if let Some((agent, tree)) = self.agents.as_ref().and_then(|f| f.trees.get(&id)) {
+                // The table of the processes has the CPU, in its own column.
+                if let Some((agent, _)) = self.agents.as_ref().and_then(|f| f.trees.get(&id)) {
                     rows.push(format!("{agent:?} #{}", id.pid));
                     rows.push(format!(
                         "State {}",
                         self.view.detail_state.as_deref().unwrap_or("-")
                     ));
-                    let partial = tree.cpu_ticks.known < tree.members.len();
-                    rows.push(match (tree.cpu_ticks.value, tree.host_share) {
-                        (Some(_), Some(share)) => {
-                            format!("CPU {:.1}%{}", share * 100., if partial { "*" } else { "" })
-                        }
-                        _ => "CPU -".into(),
-                    });
                 }
             } else {
                 rows.extend(detail.first().cloned());
             }
             rows.push(self.account());
             self.position(&mut rows);
-            rows.extend(detail.iter().skip(1).cloned());
         } else {
             rows.extend(detail.first().cloned());
             self.position(&mut rows);
-            rows.extend(detail.iter().skip(1).cloned());
+        }
+        let mut rows: Vec<_> = rows.into_iter().map(|row| (false, row)).collect();
+        if whole {
+            rows.extend(self.rest(detail));
         }
         if w != 0 && h != 0 {
             let mut wrapped = Vec::new();
-            for row in rows {
-                super::panes::wrap(&mut wrapped, &row, usize::from(w));
+            for (row, text) in rows {
+                match row {
+                    // A row of the table is one line: its end is cut.
+                    true => wrapped.push(text),
+                    false => super::panes::wrap(&mut wrapped, &text, usize::from(w)),
+                }
             }
             wrapped
         } else {
-            rows
+            rows.into_iter().map(|(_, text)| text).collect()
         }
+    }
+
+    /// All that follows the first line of the details, with the table of the
+    /// processes in its place: its lines are marked, as they are never
+    /// wrapped.
+    pub(super) fn rest(&self, detail: &[String]) -> Vec<(bool, String)> {
+        let table = self.view.procs.table.as_ref();
+        let table = table.map(|t| t.lines(super::panes::width(self.size)));
+        let mut table = table.unwrap_or_default().into_iter().map(|l| (true, l));
+        let at = self.view.procs.at;
+        let mut rows = Vec::new();
+        for (i, line) in detail.iter().enumerate().skip(1) {
+            if i >= at {
+                rows.extend(table.by_ref());
+            }
+            rows.push((false, line.clone()));
+        }
+        rows.extend(table);
+        rows
     }
 
     /// What is left of the selected row's provider, and its pace.
@@ -94,9 +119,15 @@ impl Snapshot {
 
     /// The agent whose logs belong to the details.
     pub(super) fn refresh_detail(&mut self) -> Option<Agent> {
-        let (Some(_), Some(pick)) = (&self.view.detail, self.view.selected.clone()) else {
+        let (Some(detail), Some(pick)) = (&self.view.detail, self.view.selected.clone()) else {
+            // No details: their rows are not kept for the next ones.
+            self.view.procs.forget(None);
             return None;
         };
+        // Just opened, with nothing read yet: also not for the same ones.
+        if detail.is_empty() {
+            self.view.procs.forget(None);
+        }
         self.view.detail_state = None;
         let now = jobs::Now::of(self);
         let trees = now.trees(self, &pick);
@@ -107,6 +138,9 @@ impl Snapshot {
             first.filter(|a| *a != Agent::Other)
         });
         let mut lines = Vec::new();
+        // The processes that a run left behind: no tree here has them.
+        let mut left = None;
+        let panels = self.board().is_some();
         match &pick {
             Pick::Record(p, id) => lines.extend(self.record_facts(p, id)),
             Pick::Job(_, id) => {
@@ -133,10 +167,12 @@ impl Snapshot {
                     |z: &&crate::run::condition::Zombie| jobs::zombie_provider(self, z) == provider;
                 let mine: Vec<_> = self.zombies.iter().filter(title).collect();
                 lines.push(super::zombies::counts(&mine).join("  "));
+                left = super::zombies::held(&mine, panels);
                 lines.extend(mine.into_iter().flat_map(super::zombies::facts));
             }
             Pick::Zombie(..) => {
                 let z = self.zombie(&pick)?;
+                left = super::zombies::held(&[z], panels);
                 lines.extend(super::zombies::facts(z));
             }
             _ => {
@@ -158,24 +194,22 @@ impl Snapshot {
                 }
             }
         }
-        if let Some(sum) = jobs::total(self, trees.iter().copied()) {
-            let [cpu, rss, files, _, count] = sum.cells();
-            let load = super::load::show(sum.load);
-            lines.push(format!(
-                "CPU {cpu}  RSS {rss}  Files {files}  {load}  Processes {count}"
-            ));
-        }
-        if let Some(frame) = &self.agents {
-            for id in &trees {
-                let tree = &frame.trees[id].1;
-                let shown = super::procs::members(tree, *id);
-                lines.extend(shown.map(|m| {
-                    let live = self.live.iter().find(|r| r.pid == m.id.pid);
-                    let line = super::procs::line(self, m, *id, live);
-                    line.trim_start().to_owned()
-                }));
+        // CPU, memory and the number of processes have columns in the table
+        // of the processes, whose first row is their sum.
+        let mut shown = std::mem::take(&mut self.view.procs);
+        match jobs::total(self, trees.iter().copied()) {
+            Some(sum) => {
+                let files = &sum.cells()[2];
+                let load = super::load::show(sum.load);
+                lines.push(format!("Files {files}  {load}"));
+                shown.fill(self, &pick, &trees, &sum);
             }
+            // Nothing of it runs: what a run left behind has no order to
+            // keep and no row to open.
+            None => shown.forget(left),
         }
+        shown.at = lines.len();
+        self.view.procs = shown;
         let mut logged = None;
         if let (Pick::Job(..), Some(agent), Some(id)) = (&pick, agent, trees.first()) {
             self.runs_of(agent, *id, &mut lines);
@@ -238,6 +272,7 @@ pub(super) fn actions(agent: Agent, logs: &Path) -> Vec<String> {
     for dir in dirs {
         let files = ["actions.jsonl", "ledger.jsonl", "stdout.log", "stderr.log"];
         let files = files.map(|name| dir.join(name));
+        let stamp = Stamp::of(files.clone());
         let written = files[0].metadata().and_then(|m| m.modified());
         let settled = written.is_ok_and(|t| t.elapsed().is_ok_and(|old| old > SETTLES));
         let minute = || SystemTime::UNIX_EPOCH.elapsed().map(|t| t.as_secs() / 60);
@@ -246,7 +281,7 @@ pub(super) fn actions(agent: Agent, logs: &Path) -> Vec<String> {
             false => format!("{:?}", minute().ok()),
         };
         let tail = kept.entry(dir.clone()).or_default();
-        if let Some((name, tail)) = tail.get(files, with, || tail_of(&dir))
+        if let Some((name, tail)) = tail.get(stamp, with, || tail_of(&dir))
             && matches_process(agent, name)
         {
             lines.extend_from_slice(tail);
@@ -346,20 +381,20 @@ mod tests {
         ];
         for width in [1, 2, 16, 80, 120] {
             snapshot.size = (width, 12);
-            let rows = snapshot.render_detail(&detail);
+            let rows = snapshot.render_detail(&detail, true);
             assert!(
                 rows.iter().all(|row| row.len() <= usize::from(width)),
                 "width {width}: {rows:?}"
             );
         }
         snapshot.size = (0, 12);
-        assert!(!snapshot.render_detail(&detail).is_empty());
+        assert!(!snapshot.render_detail(&detail, true).is_empty());
     }
 
     #[test]
     fn detail_wraps_unicode_without_panicking() {
         let mut snapshot = process_fixture();
         snapshot.size = (1, 12);
-        snapshot.render_detail(&["é".into()]);
+        snapshot.render_detail(&["é".into()], true);
     }
 }

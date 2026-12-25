@@ -71,7 +71,7 @@ pub fn resolve(root: &Path, who: &str) -> Result<String, String> {
     let list: Vec<_> = known.into_iter().collect();
     Err(format!(
         "no agent {who} in {} (agents: {})",
-        crate::store::ledger_dir(root).display(),
+        crate::ledger::source::place(root),
         if list.is_empty() {
             "none".into()
         } else {
@@ -200,8 +200,8 @@ pub fn document(root: &Path, who: &str, day: NaiveDate) -> Result<Value, String>
             m.insert("rework_rounds".into(), json!(0));
             m.insert("stalled".into(), json!(false));
             for k in [
-                "task", "model", "role", "start", "end", "exit", "wall_s", "verdict", "outcome",
-                "lines", "usd",
+                "task", "model", "role", "start", "end", "exit", "wall_s", "active_s", "verdict",
+                "outcome", "lines", "usd",
             ] {
                 m.insert(k.into(), Value::Null);
             }
@@ -232,7 +232,13 @@ pub fn document(root: &Path, who: &str, day: NaiveDate) -> Result<Value, String>
             Some("end") => {
                 row.insert("end".into(), r["ts"].clone());
                 let took = crate::profile::runs::seconds_field(r);
-                for (k, v) in [("exit", &r["exit"]), ("wall_s", took)] {
+                // `active_s`: the time without pause or freeze, where the
+                // record of its end tells it.
+                for (k, v) in [
+                    ("exit", &r["exit"]),
+                    ("wall_s", took),
+                    ("active_s", &r["active_s"]),
+                ] {
                     if !v.is_null() {
                         row.insert(k.into(), v.clone());
                     }
@@ -281,7 +287,7 @@ pub fn document(root: &Path, who: &str, day: NaiveDate) -> Result<Value, String>
         }
     }
     let inp = crate::profile::Inputs {
-        ledger: crate::store::ledger_dir(root),
+        root: root.to_owned(),
         benchmarks: crate::store::benchmarks(root),
     };
     let profile: Vec<Value> = crate::profile::build(&inp, Some(&who))
@@ -429,7 +435,7 @@ mod tests {
 {"ts":"2026-12-14T09:00:00Z","event":"end","run_id":"a","cost_usd":3}
 {"ts":"2026-12-14T10:00:00Z","event":"outcome","run_id":"a","result":"landed"}
 {"ts":"2026-12-17T00:00:00Z","event":"start","run_id":"b","agent":"Grok","model":"x","task":"<script>"}
-{"ts":"2026-12-17T09:00:00Z","event":"end","run_id":"b","duration_s":60,"cost_usd":1,"reason":"timeout"}
+{"ts":"2026-12-17T09:00:00Z","event":"end","run_id":"b","duration_s":60,"active_s":45,"cost_usd":1,"reason":"timeout"}
 {"ts":"2026-12-17T10:00:00Z","event":"verdict","run_id":"b","rework_rounds":2}
 {"ts":"2026-12-17T11:00:00Z","event":"outcome","run_id":"b","result":"failed","rework_rounds":1,"reasons":["no progress"]}
 {"ts":"2026-12-18T00:00:00Z","event":"start","run_id":"future","agent":"Grok"}
@@ -491,6 +497,8 @@ mod tests {
         assert_eq!(t["stalls"], 1);
         assert_eq!(d["day"]["runs"][0]["run_id"], "b");
         assert_eq!(d["day"]["runs"][0]["wall_s"], 60);
+        // The time without pauses, where the end of a run tells it.
+        assert_eq!(d["day"]["runs"][0]["active_s"], 45);
         assert_eq!(d["day"]["totals"]["runs"], 1);
         assert_eq!(d["day"]["totals"]["landed_rate"], 0.0);
         assert!(d["day"]["totals"]["usd_per_task"].is_null());

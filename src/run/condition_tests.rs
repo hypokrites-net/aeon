@@ -91,14 +91,13 @@ impl Case {
     }
 
     fn events(&self, events: &[Value]) {
-        let mut log = bus::EventLog(self.root.join("events.jsonl"));
         for e in events {
-            bus::Sink::publish(&mut log, e).unwrap();
+            crate::chain::append_value(&self.root, crate::chain::Log::Events, e).unwrap();
         }
     }
 
     fn written(&self) -> Vec<Value> {
-        bus::read_log(&self.root.join("events.jsonl")).unwrap()
+        source::events(&self.root).unwrap()
     }
 
     /// The run as the events tell of it: begun, and its log folder.
@@ -899,4 +898,34 @@ fn a_stop_finds_the_folder_the_events_name() {
 fn spans_read_like_the_views() {
     let shown = [59, 60, 185, 2879, 2880, 10_000].map(|m| span(m * MIN));
     assert_eq!(shown, ["59m", "1h00m", "3h05m", "47h59m", "2d", "6d"]);
+}
+
+#[test]
+fn a_living_run_tells_how_long_it_was_paused_and_its_processor_time() {
+    let procs = [(WRAPPER, wrapper(-50)), root()];
+    let case = Case::new("paused-for");
+    case.write(&started());
+    case.write(&still(1000, 1500));
+    let told = |after: u64| {
+        let run = case
+            .log()
+            .living(&machine(after, &procs))
+            .expect("it lives");
+        (run.paused_ms / MIN, run.cpu_ms)
+    };
+    assert_eq!(told(10 * MIN), (0, Some(7)));
+    case.write(&[json!({"type": "signal", "ts": ts(T0 + 10 * MIN), "outcome": "paused"})]);
+    // The pause of now counts up to the look.
+    assert_eq!(told(10 * MIN).0, 0);
+    assert_eq!(told(25 * MIN).0, 15);
+    case.write(&[json!({"type": "signal", "ts": ts(T0 + 30 * MIN),
+        "outcome": "resumed", "paused_ms": 20 * MIN})]);
+    assert_eq!(told(50 * MIN).0, 20);
+    // A wait before its command began was no pause of that.
+    let waited = Case::new("waited-for");
+    waited.write(&started());
+    waited.write(&[json!({"type": "signal", "ts": ts(T0 + 5 * MIN),
+        "outcome": "resumed", "paused_ms": 5 * MIN})]);
+    let run = waited.log().living(&machine(9 * MIN, &procs)).unwrap();
+    assert_eq!(run.paused_ms, 0);
 }

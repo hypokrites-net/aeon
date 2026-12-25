@@ -177,7 +177,7 @@ pub fn candidates(tier: Tier) -> Vec<String> {
 /// Every ledger record, live and packed. Runs that do not count are left out,
 /// each with one `struck` record ([`crate::strike`]).
 pub fn read_ledger(root: &Path) -> io::Result<Vec<Value>> {
-    let events = runs::records(&crate::store::ledger_dir(root))?;
+    let events = runs::records(root)?;
     Ok(crate::strike::Strikes::load(root)?.keep(events))
 }
 

@@ -208,7 +208,7 @@ impl Facts {
 /// brought up to date yet.
 pub(crate) fn facts(root: &Path) -> Option<Facts> {
     let read = || -> rusqlite::Result<Option<Facts>> {
-        let conn = read_only(&crate::store::ledger_db(root))?;
+        let conn = read_only(root)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version != VERSION
             || conn.query_row("SELECT COUNT(*) FROM own_cursor", [], |r| {

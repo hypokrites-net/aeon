@@ -336,8 +336,10 @@ impl Snapshot {
             format!("{} {name}  {end}  {}", self.ended_word(id), label(id, 256))
         }));
         if past.len() > LISTED {
-            let more = past.len() - LISTED;
-            lines.push(format!("and {more} more: Strike goes through all of them"));
+            let all = past.len();
+            lines.push(format!(
+                "runs 1-{LISTED} of {all} · Strike goes through all of them"
+            ));
         }
         lines
     }

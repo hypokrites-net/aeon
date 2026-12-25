@@ -76,6 +76,7 @@ fn line(text: impl std::fmt::Display) -> Told {
 
 /// Carry out a command line; the exit code.
 pub fn run(args: Vec<OsString>) -> i32 {
+    let (args, flagged) = flag_of(args);
     let named: Vec<_> = args.iter().take(2).filter_map(|a| a.to_str()).collect();
     let (name, action) = match named[..] {
         [name, action] => (name, action),
@@ -92,7 +93,13 @@ pub fn run(args: Vec<OsString>) -> i32 {
     if !tells_only(name) {
         tell(settings.differs(|name| std::env::var_os(name)));
     }
-    let done = parse(&args)
+    let done = with_rights(name, flagged, aeon::rights::held())
+        .map(|allowed| {
+            if allowed {
+                aeon::rights::allow();
+            }
+        })
+        .and_then(|()| parse(&args))
         .and_then(|mode| run::listed(mode, &aeon::store::default_root()))
         .and_then(Mode::carry_out);
     let (text, beside, code) = done.unwrap_or_else(|e| failed(name, action, e));
@@ -105,6 +112,53 @@ pub fn run(args: Vec<OsString>) -> i32 {
             tell(Some(format!("stdout: {e}")));
             1
         }
+    }
+}
+
+/// The commands that start another program, or do what another process
+/// asks of them.
+const STARTS: [&str; 10] = [
+    "run",
+    "bench",
+    "tune",
+    "prompt",
+    "setup",
+    "--setup",
+    "mcp",
+    "apply",
+    "hibernate",
+    "wake",
+];
+
+/// The command line without `--with-rights`, and whether it had it among
+/// Aeon's own words: what follows `--` belongs to the program to start.
+fn flag_of(mut args: Vec<OsString>) -> (Vec<OsString>, bool) {
+    let own = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let at = args[..own].iter().position(|a| a == aeon::rights::FLAG);
+    if let Some(at) = at {
+        args.remove(at);
+    }
+    (args, at.is_some())
+}
+
+/// Whether this command may start programs with the rights of the system:
+/// only when its own command line said so. Without that word such a command
+/// refuses when Aeon has them; no setting and no variable takes its place.
+fn with_rights(name: &str, flagged: bool, held: bool) -> Result<bool, CliError> {
+    let flag = aeon::rights::FLAG;
+    let starts = STARTS.contains(&name);
+    match (starts, flagged) {
+        (false, true) => Err(usage(format!(
+            "{flag} goes only with a command that starts a program: {}",
+            STARTS.join(", ")
+        ))),
+        (true, false) if held => Err(CliError::Run(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "Aeon has administrator rights, and `aeon {name}` would start a program with them. Start it without the rights, or say {flag} on this command"
+            ),
+        ))),
+        _ => Ok(flagged),
     }
 }
 
@@ -220,6 +274,10 @@ const READERS: &[(&str, Reads)] = &[
             report => line(aeon::canonical::text(&report)),
         })
     }),
+    ("chat", |a| {
+        let (text, code) = aeon::chat::execute(a)?;
+        Ok((text, None, code))
+    }),
     ("config", |a| Ok(aeon::settings::execute(a)?)),
     ("dispute", |a| Ok(line(aeon::strike::dispute(a)?))),
     ("flag", |a| Ok(line(aeon::strike::flag(a)?))),
@@ -290,6 +348,8 @@ enum Mode {
     /// How often the figures are read and whether in panels, where the command
     /// says it.
     Top(Option<aeon::live::Delay>, Option<bool>),
+    /// End the live view that stays in the background.
+    TopQuit,
     Sessions(
         &'static aeon::agents::Agent,
         Option<chrono::DateTime<chrono::Utc>>,
@@ -317,6 +377,13 @@ enum Mode {
         policy: Option<PathBuf>,
     },
     Run(Box<(aeon::protocol::a2a::Task, aeon::run::RunRequest)>),
+    /// `aeon hibernate` and `aeon wake`.
+    Sleep(aeon::run::hibernate::Command),
+    /// Go on with the run that sleeps, at once or when its time has come.
+    Wake {
+        id: String,
+        due: bool,
+    },
     Event(Box<aeon::protocol::dispatch::EventRequest>),
     Send(aeon::protocol::dispatch::SendRequest, bool),
     Scan(PathBuf),
@@ -365,6 +432,7 @@ fn parse(args: &[OsString]) -> Result<Mode, CliError> {
         "report" => return aeon::report::parse(args).map(Mode::Report).map_err(usage),
         "resume" if words.on("--root") => return run::act(name, words),
         "pause" | "resume" => return pause(name, args),
+        "hibernate" | "wake" => return sleep(name, args),
         "freeze" | "halt" | "priority" | "slow" => return run::act(name, words),
         "runs" | "watch" | "stop" | "signal" => return run::supervise(name, words),
         _ => words.once()?,
@@ -381,6 +449,7 @@ fn parse(args: &[OsString]) -> Result<Mode, CliError> {
         "quota" => Mode::Quota(state(), json),
         "doctor" => Mode::Doctor(json),
         "top" => {
+            let quit = words.on("--quit");
             let delay = words.text("--refresh")?;
             let delay = delay.map(|d| {
                 aeon::live::Delay::parse(&d)
@@ -392,7 +461,11 @@ fn parse(args: &[OsString]) -> Result<Mode, CliError> {
                 (false, true) => Some(false),
                 (false, false) => None,
             };
-            Mode::Top(delay.transpose()?, look)
+            match (quit, delay.transpose()?, look) {
+                (true, None, None) => Mode::TopQuit,
+                (true, ..) => return Err(usage("--quit takes no other option")),
+                (false, delay, look) => Mode::Top(delay, look),
+            }
         }
         "deep" => {
             use aeon::run::deep::Command::*;
@@ -467,6 +540,23 @@ fn pause(verb: &str, args: &[OsString]) -> Result<Mode, CliError> {
     Ok(Mode::Pause(command, json))
 }
 
+fn sleep(verb: &str, args: &[OsString]) -> Result<Mode, CliError> {
+    let words = args.iter().map(|s| s.clone().into_string());
+    let words = words.collect::<Result<Vec<_>, _>>().map_err(|_| wrong())?;
+    let command = aeon::run::hibernate::Command::parse(verb == "wake", &words);
+    Ok(Mode::Sleep(command.ok_or_else(wrong)?))
+}
+
+/// Whether `aeon hibernate` or `aeon wake` is refused: like the other acts
+/// they are off until tested, but for what only reads. `var` reads the
+/// environment.
+fn sleep_off(
+    command: &aeon::run::hibernate::Command,
+    var: impl Fn(&str) -> Option<String>,
+) -> bool {
+    !command.reads() && !aeon::run::acts::on(var)
+}
+
 impl Mode {
     fn carry_out(self) -> Result<Told, CliError> {
         let state = aeon::store::default_root;
@@ -480,6 +570,7 @@ impl Mode {
                 aeon::live::run(delay, look)?;
                 said("")
             }
+            Self::TopQuit => line(aeon::live::quit()?.to_owned()),
             Self::Sessions(agent, since) => {
                 let found = agent.session_adapter().scan(&agent.home()?, since)?;
                 line(found.to_json())
@@ -541,6 +632,19 @@ impl Mode {
             Self::Run(run) => {
                 let mut helper = aeon::run::deep::for_run();
                 let done = aeon::protocol::dispatch::execute(run.0, run.1, &mut helper)?;
+                (String::new(), None, done.exit_code)
+            }
+            // What only reads may be asked while the actions are off.
+            Self::Sleep(command) if sleep_off(&command, |name| std::env::var(name).ok()) => {
+                (String::new(), Some(aeon::run::acts::OFF.into()), 2)
+            }
+            Self::Sleep(command) => {
+                let (text, code) = command.execute()?;
+                (text, None, code)
+            }
+            Self::Wake { id, due } => {
+                let mut helper = aeon::run::deep::for_run();
+                let done = aeon::run::hibernate::go_on(&id, due, &mut helper)?;
                 (String::new(), None, done.exit_code)
             }
             Self::Event(event) => run::publish(&event)?,

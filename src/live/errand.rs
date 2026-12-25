@@ -113,15 +113,7 @@ impl Snapshot {
     pub(super) fn done(&mut self, done: Done, now: Instant) -> bool {
         match done {
             Done::Paused(result) => {
-                match result {
-                    Ok(report) => {
-                        self.view.said = Some(report.text().replace('\n', "  "));
-                        if !report.offers.is_empty() {
-                            self.view.pause = Some(super::keys::Prompt::Build(report.offers));
-                        }
-                    }
-                    Err(e) => self.view.said = Some(e.to_string()),
-                }
+                self.paused(result);
                 true
             }
             Done::Build(result) => {
@@ -199,7 +191,7 @@ impl Snapshot {
                     frozen: true,
                     ..*is
                 },
-                Deed::Resume | Deed::Halt => Standing {
+                Deed::Resume | Deed::Halt | Deed::Hibernate => Standing {
                     frozen: false,
                     ..*is
                 },

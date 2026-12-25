@@ -116,6 +116,35 @@ mod tests {
         fs::remove_dir_all(state).unwrap();
     }
 
+    /// `aeon run` puts what it reads into the tables, too.
+    #[test]
+    fn a_new_reading_in_the_tables_counts_at_once() {
+        let state = crate::scratch::test_dir("limits-tables");
+        let path = crate::store::ledger_db(&state);
+        let put = |used: f64, minute: u64| {
+            let db = rusqlite::Connection::open(&path).unwrap();
+            db.execute_batch(crate::ledger::db::SCHEMA).unwrap();
+            let at = format!("2026-12-22T18:{minute}:00Z");
+            let row = ("Codex", "weekly", at, used, "2026-12-26T21:00:00Z", "test");
+            db.execute("INSERT INTO quota VALUES(?,?,?,?,?,?)", row)
+                .unwrap();
+            db.close().unwrap();
+            // Two changes can come within one step of the system's clock.
+            let file = fs::File::options().write(true).open(&path).unwrap();
+            let time = std::time::UNIX_EPOCH + Duration::from_secs(minute);
+            file.set_modified(time).unwrap();
+        };
+        let mut all = crate::store::Readings::default();
+        let mut left = || {
+            let now = "2026-12-22T19:00:00Z".parse().unwrap();
+            all.at(&state, now, &[])["Codex"].balance()
+        };
+        put(28., 10);
+        assert_eq!(left(), "72%");
+        put(43., 20);
+        assert_eq!(left(), "57%");
+    }
+
     #[test]
     fn a_newer_reading_in_a_session_file_wins_as_in_quota() {
         let root = crate::scratch::test_dir("limits");

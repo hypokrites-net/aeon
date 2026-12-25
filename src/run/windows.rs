@@ -538,6 +538,34 @@ pub(crate) fn hold(procs: &[(u32, u64)], on: bool) -> io::Result<()> {
     Err(io::Error::other("its processes kept starting threads"))
 }
 
+/// Asks the system to take the memory of each of these processes out of RAM:
+/// their working sets are emptied, and the pages go to the page file when
+/// something else needs the RAM. How it was done; a process that is gone is
+/// left out.
+pub(crate) fn trim(procs: &[(u32, u64)]) -> io::Result<&'static str> {
+    let (mut done, mut refused) = (0, None);
+    for &(pid, start) in procs {
+        match exactly(pid, start, PROCESS_SET_QUOTA) {
+            // Both sizes at their highest value: as many pages as can be.
+            Ok(Some(process)) => {
+                let sized =
+                    unsafe { SetProcessWorkingSetSize(process.raw(), usize::MAX, usize::MAX) };
+                match sized {
+                    0 => refused = Some(io::Error::last_os_error()),
+                    _ => done += 1,
+                }
+            }
+            Ok(None) => {}
+            Err(e) => refused = Some(e),
+        }
+    }
+    match (done, refused) {
+        (0, Some(e)) => Err(e),
+        (0, None) => Err(io::Error::other("no process of it is left")),
+        _ => Ok("its working sets were emptied"),
+    }
+}
+
 /// The process with this number and start, opened for this too.
 fn exactly(pid: u32, start: u64, access: u32) -> io::Result<Option<Owned>> {
     if pid == 0 || pid == std::process::id() {

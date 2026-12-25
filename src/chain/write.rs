@@ -6,10 +6,13 @@
 use super::anchor::{self, Job};
 use super::check::Range;
 use super::follow::{ARCHIVE, Grown, Note, Watch};
-use super::{BREAK, DOMAIN, EVENT, HALF, JOIN, Log, MARK, OUTSIDE, START, ZERO, lock, strip};
+use super::{
+    BREAK, DOMAIN, EVENT, HALF, JOIN, Log, MARK, OUTSIDE, START, ZERO, lock, sealed, strip,
+};
+use crate::ledger::source;
 use serde_json::{Map, Value, json};
-use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::fs;
+use std::io;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -19,6 +22,14 @@ use std::time::Duration;
 const WAIT: Duration = Duration::from_secs(30);
 /// Faults a break record names; more are only counted.
 const NAMED: usize = 10;
+/// Why nothing is written to an encrypted ledger whose key is not known.
+const UNKNOWN_KEY: &str = "the ledger is encrypted and nothing here says with which key: \
+     the record was not written, as it would stand there in the clear";
+/// What is said of a record that names a key and can't take its place.
+const NOT_NAMED: &str = "the record that names a records' key was not written";
+/// Why the chain takes no record while it names fewer keys than were in use.
+const OLDER_KEY: &str = "the records name an older key than the last writer locked with: \
+     a record that named the newer one is gone";
 
 /// Why the last record of this process is outside the chain, once.
 static SAID: Mutex<Option<String>> = Mutex::new(None);
@@ -64,7 +75,7 @@ pub(crate) fn begin(root: &Path) -> io::Result<()> {
         Stop::Chain(why) => io::Error::other(why),
         Stop::Write(e) => e,
     };
-    let mut writer = ready(root, Log::Events).map_err(said)?;
+    let mut writer = ready(root, Log::Events, false).map_err(said)?;
     if !writer.lost && writer.watch.checker.unnamed().is_empty() {
         writer.watch.save()?;
     }
@@ -96,7 +107,6 @@ pub(super) fn append_within(
     if !event.contains_key("sig") {
         crate::host::due(root);
     }
-    let path = root.join(log.name());
     fs::create_dir_all(root).map_err(|e| crate::files::at(root, e))?;
     let done = match lock::take(root, wait) {
         Ok(_held) => chained(root, log, &event, sign),
@@ -111,23 +121,45 @@ pub(super) fn append_within(
         Err(Stop::Write(e)) => return Err(e),
         Err(Stop::Chain(why)) => why,
     };
+    // A record that names a key counts in its place in the chain, or is not
+    // written: left outside, anybody could put it into the chain later.
+    if sealed::is_keys(&event) {
+        return Err(io::Error::other(format!("{NOT_NAMED}: {why}")));
+    }
     crate::host::stamp(root, &mut event);
     event.insert("lmchain".into(), format!("none: {why}").into());
+    // What an encrypted ledger can't lock, it does not take.
+    let (log, event) = match super::follow::noted_key(root) {
+        Some(set) => (Log::Sealed, sealed::lock(&set, log, event)),
+        None if source::has_log(root, Log::Sealed) => (log, Err(UNKNOWN_KEY.into())),
+        None => (log, Ok(event)),
+    };
+    let event = event.map_err(|e| io::Error::other(format!("{e}; and {why}")))?;
     let line = crate::canonical::to_string(&event).map_err(io::Error::other)?;
-    write(&path, &line)?;
+    source::add(root, log, &line)?;
     *SAID.lock().unwrap_or_else(|e| e.into_inner()) =
         Some(format!("recorded, but outside the ledger's chain: {why}"));
     Ok(())
 }
 
 /// A writer that stands behind the last record, with what others left sealed.
-fn ready(root: &Path, log: Log) -> Result<Writer<'_>, Stop> {
+/// `names`: it is there to write a record that names a records' key.
+fn ready(root: &Path, log: Log, names: bool) -> Result<Writer<'_>, Stop> {
     // The reason stands in the record: it names no folder of the user.
     let here = format!("{}{}", root.display(), std::path::MAIN_SEPARATOR);
     let stop = |e: io::Error| Stop::Chain(e.to_string().replace(&here, ""));
-    // Made now, a file shows whether others see it too.
+    // Made now, a file shows whether others see it too. Of an encrypted
+    // ledger that is the file of its locked records: which other files there
+    // are would tell what was recorded.
+    // Read once: on some systems opening a file is what a record costs most.
+    let noted = super::follow::noted_key(root).map(|set| set.number);
+    let locked = noted.is_some() || source::has_log(root, Log::Sealed);
+    let log = match locked {
+        true => Log::Sealed,
+        false => log,
+    };
     for log in [log, Log::Events] {
-        lock::open(&root.join(log.name())).map_err(stop)?;
+        source::made(root, log).map_err(stop)?;
     }
     let mut writer = match Watch::resume(root) {
         Some(watch) => Writer {
@@ -151,6 +183,14 @@ fn ready(root: &Path, log: Log) -> Result<Writer<'_>, Stop> {
     if let Some(why) = unread.iter().find(|u| !u.starts_with(ARCHIVE)) {
         return Err(Stop::Chain(why.clone()));
     }
+    // The last writer locked with a newer key than the records name now: the
+    // record that named it was cut off, or is not here yet. Nothing is locked
+    // with an older key then; only a record that names one anew gets by.
+    let counted = writer.watch.checker.status.keys.last();
+    let counted = counted.map_or(0, |set| set.number);
+    if noted.unwrap_or(0) > counted && !names {
+        return Err(Stop::Chain(OLDER_KEY.into()));
+    }
     match writer.watch.checker.next().0 == 0 {
         true => writer.start(),
         false => writer.repair(),
@@ -165,7 +205,7 @@ fn chained(
     event: &Map<String, Value>,
     sign: Option<Sign>,
 ) -> Result<Vec<Job>, Stop> {
-    let mut writer = ready(root, log)?;
+    let mut writer = ready(root, log, sealed::is_keys(event))?;
     writer.put(log, event.clone(), sign).map_err(Stop::Write)?;
     // An Aeon from before the chain has no lock: its line may stand between.
     if !writer.lost
@@ -198,13 +238,17 @@ impl Writer<'_> {
     fn own(&mut self, what: &str, mut fields: Value) -> io::Result<()> {
         fields["event"] = json!(EVENT);
         fields["what"] = json!(what);
-        fields["ts"] = json!(crate::clock::stamp());
+        // What stands in the clear in an encrypted ledger tells the second.
+        fields["ts"] = json!(match self.watch.checker.status.keys.none() {
+            true => crate::clock::stamp(),
+            false => crate::clock::seconds(crate::clock::now()),
+        });
         fields["aeon"] = json!(env!("CARGO_PKG_VERSION"));
         // Two systems may write the same one in the same millisecond: they
         // are two records, not one that was copied.
         fields["nonce"] = json!(super::name());
         if let Value::Object(map) = fields {
-            self.put(Log::Records, map, None)?;
+            self.put_as(Log::Records, map, None, true)?;
         }
         // The next number is not known then.
         match self.lost {
@@ -276,17 +320,58 @@ impl Writer<'_> {
     }
 
     /// Write one record behind the last one.
-    fn put(
+    fn put(&mut self, log: Log, event: Map<String, Value>, sign: Option<Sign>) -> io::Result<()> {
+        self.put_as(log, event, sign, false)
+    }
+
+    /// [`Self::put`]. `own`: the chain's own record, which says nothing of
+    /// what was recorded and is read without a key.
+    fn put_as(
         &mut self,
         log: Log,
         mut event: Map<String, Value>,
         sign: Option<Sign>,
+        own: bool,
     ) -> io::Result<()> {
         let (number, prev) = self.watch.checker.next();
         crate::host::stamp(self.root, &mut event);
         event.insert("lmchain".into(), MARK.into());
         event.insert("lmseq".into(), (number + 1).into());
         event.insert("lmprev".into(), prev.unwrap_or_else(|| ZERO.into()).into());
+        // In an encrypted ledger the hash and the signature are of the locked
+        // line: locked first. A record that names a key is read without one,
+        // and stands in the clear when it is whole in itself.
+        let names = match own || !sealed::is_keys(&event) {
+            true => None,
+            false => sealed::named_in(&event).ok(),
+        };
+        let clear = own || names.is_some();
+        // The first key of a ledger: whether its record counts decides where
+        // it is written. When that can't be told now, it is not written.
+        let first = match names {
+            Some(named) if self.watch.checker.status.keys.none() => {
+                let counts = self.watch.counts(number + 1, named);
+                counts.map_err(|why| io::Error::other(format!("{NOT_NAMED}: {why}")))?
+            }
+            _ => false,
+        };
+        let (log, mut event) = match self.watch.checker.status.keys.last() {
+            Some(_) if clear => (Log::Sealed, event),
+            Some(set) => {
+                let locked = sealed::lock(set, log, event).map_err(io::Error::other)?;
+                (Log::Sealed, locked)
+            }
+            // Its keys do not count, or were taken away: nothing more is
+            // written there in the clear.
+            None if !clear && source::has_log(self.root, Log::Sealed) => {
+                return Err(io::Error::other(UNKNOWN_KEY));
+            }
+            // The first key: with its record the file of the locked records
+            // is there, and who can't ask the chain sees by it that nothing
+            // more is written in the clear.
+            None if first => (Log::Sealed, event),
+            None => (log, event),
+        };
         let mut text = crate::canonical::to_string(&event).map_err(io::Error::other)?;
         if let Some(sign) = sign {
             let made = sign(&text).unwrap_or_else(|why| format!("none: {why}"));
@@ -299,39 +384,11 @@ impl Writer<'_> {
         // A power failure must not lose a record and keep one after it.
         let before = self.watch.checker.file_of(self.watch.checker.head_at);
         if !before.is_empty() && before != log.name() {
-            let file = File::options().write(true).open(self.root.join(before));
-            let _ = file.and_then(|f| f.sync_data());
+            let _ = source::flush(self.root, before);
         }
-        write(&self.root.join(log.name()), &line)?;
+        source::add(self.root, log, &line)?;
         let grown = self.watch.grow(true, true);
         self.lost |= !matches!(grown, Ok(Grown::On));
         Ok(())
     }
-}
-
-/// Add one line, in one write. Half a line at the end stays by itself.
-fn write(path: &Path, line: &str) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| crate::files::at(dir, e))?;
-    }
-    let add = || -> io::Result<()> {
-        let mut file = File::options()
-            .create(true)
-            .read(true)
-            .append(true)
-            .open(path)?;
-        let mut text = String::with_capacity(line.len() + 2);
-        if file.metadata()?.len() > 0 {
-            let mut last = [0];
-            file.seek(SeekFrom::End(-1))?;
-            file.read_exact(&mut last)?;
-            if last != *b"\n" {
-                text.push('\n');
-            }
-        }
-        text.push_str(line);
-        text.push('\n');
-        file.write_all(text.as_bytes())
-    };
-    add().map_err(|e| crate::files::at(path, e))
 }

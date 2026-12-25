@@ -4,21 +4,22 @@
 //! `ledger archive` packs closed records/*.jsonl files whose every record is
 //! confirmed in records.db (a `src` or `skip` row by file and line) into
 //! records/archive/<YYYY-MM>.jsonl.gz, one gzip member per file with the file
-//! name in the member header, so [`sources`] can give `ledger build` the same
-//! (name, text) pairs it read before archiving. Task log days older than
+//! name in the member header ([`super::source`]), so that `ledger build` gets the
+//! same (name, text) pairs as before archiving. Task log days older than
 //! `--older-than` go into logs/archive/<day>.tar.gz with an index of every
 //! file. Nothing is removed until the archive on disk has been re-read and
 //! its count and sha256 match the original.
 
-use crate::bounded::{JSONL_MAX, STATE_MAX, read_text};
+pub use super::source::Unread;
+use super::source::pack;
+use crate::bounded::{STATE_MAX, read_text};
 pub use crate::chain::sha256;
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 use flate2::{Compression, GzBuilder, bufread::GzDecoder};
-use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 
 /// One archive run's settings; `today` is a parameter so tests fix it.
@@ -65,209 +66,7 @@ impl Report {
     }
 }
 
-// ---------------------------------------------------------------- ledger
-
-/// Records in a file the way `db::import` counts them: non-empty lines.
-fn record_lines(text: &str) -> Vec<i64> {
-    text.lines()
-        .enumerate()
-        .filter(|(_, l)| !l.trim().is_empty())
-        .map(|(i, _)| (i + 1) as i64)
-        .collect()
-}
-
-/// Largest decompressed size of all members of one archive together.
-pub const ARCHIVE_MAX: u64 = 4 * JSONL_MAX;
-
-/// Every gzip member of an archive as (file name from the header, bytes).
-/// A member that expands past [`JSONL_MAX`], or members past
-/// [`ARCHIVE_MAX`] together, are refused, never truncated.
-pub fn members(path: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
-    members_within(path, JSONL_MAX, ARCHIVE_MAX)
-}
-
-fn members_within(
-    path: &Path,
-    member_max: u64,
-    total_max: u64,
-) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let err = |e: io::Error| format!("{}: {e}", path.display());
-    let mut reader = BufReader::new(fs::File::open(path).map_err(err)?);
-    let mut out = Vec::new();
-    let mut total = 0u64;
-    while !reader.fill_buf().map_err(err)?.is_empty() {
-        let mut dec = GzDecoder::new(reader);
-        let mut bytes = Vec::new();
-        // Read one byte past the limit so an oversize member is seen.
-        (&mut dec)
-            .take(member_max + 1)
-            .read_to_end(&mut bytes)
-            .map_err(err)?;
-        let name = dec
-            .header()
-            .and_then(|h| h.filename())
-            .and_then(|n| std::str::from_utf8(n).ok())
-            .map(str::to_owned)
-            .ok_or_else(|| format!("{}: a member has no file name", path.display()))?;
-        if bytes.len() as u64 > member_max {
-            return Err(format!(
-                "{}: member {name} expands past {member_max} bytes",
-                path.display()
-            ));
-        }
-        total += bytes.len() as u64;
-        if total > total_max {
-            return Err(format!(
-                "{}: members expand past {total_max} bytes at {name}",
-                path.display()
-            ));
-        }
-        if out.iter().any(|(n, _)| n == &name) {
-            return Err(format!("{}: duplicate member {name}", path.display()));
-        }
-        out.push((name, bytes));
-        reader = dec.into_inner();
-    }
-    if out.is_empty() {
-        return Err(format!("{}: empty archive", path.display()));
-    }
-    Ok(out)
-}
-
-/// The ledger as `ledger build` reads it: every member of
-/// DIR/archive/*.jsonl.gz and every DIR/*.jsonl, by file name. A live file
-/// may extend an archived copy after an interruption. Refuse divergent
-/// copies instead of silently discarding records from either one.
-pub fn sources(dir: &Path) -> Result<Vec<(String, String)>, String> {
-    gather(dir, JSONL_MAX, ARCHIVE_MAX, Err)
-}
-
-/// Why the ledger cannot be read. Without all of it nobody can say which runs
-/// count, so this stops a command; it is never taken for an empty ledger.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Unread(pub String);
-
-impl From<Unread> for String {
-    fn from(why: Unread) -> Self {
-        why.0
-    }
-}
-
-impl From<Unread> for io::Error {
-    fn from(why: Unread) -> Self {
-        Self::other(why.0)
-    }
-}
-
-/// The records in DIR, a state dir's `records` folder: file names and texts,
-/// packed files like live ones. None while there is no such folder; a file
-/// that cannot be read is an error, never a gap.
-pub fn records(dir: &Path) -> Result<Vec<(String, String)>, Unread> {
-    match dir.try_exists() {
-        Ok(false) => Ok(Vec::new()),
-        _ => sources(dir).map_err(Unread),
-    }
-}
-
-/// [`records`] without the files that cannot be read, for a view of the
-/// newest readings: one bad file must not hide the others.
-pub(crate) fn readable(dir: &Path) -> Vec<(String, String)> {
-    gather(dir, JSONL_MAX, ARCHIVE_MAX, |_| Ok(())).unwrap_or_default()
-}
-
-/// A log of the ledger, whatever its size: it only grows, and what was
-/// written must stay readable.
-pub(crate) fn read_log(path: &Path) -> io::Result<String> {
-    let mut file = fs::File::open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("not a regular file"));
-    }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(decode(bytes))
-}
-
-/// Bytes that are not UTF-8 become as many that JSON does not allow: their
-/// line is no record, and every other line stays one and keeps its place.
-fn decode(bytes: Vec<u8>) -> String {
-    String::from_utf8(bytes).unwrap_or_else(|e| {
-        let mut text = String::new();
-        for part in e.as_bytes().utf8_chunks() {
-            text += part.valid();
-            text.extend(part.invalid().iter().map(|_| '\u{1}'));
-        }
-        text
-    })
-}
-
-/// `failed` says whether to go on without a file that cannot be read.
-fn gather(
-    dir: &Path,
-    member_max: u64,
-    archive_max: u64,
-    failed: impl Fn(String) -> Result<(), String>,
-) -> Result<Vec<(String, String)>, String> {
-    let mut out: BTreeMap<String, String> = BTreeMap::new();
-    // Read live first: a concurrent rollover publishes before unlinking.
-    for path in list(dir, ".jsonl")? {
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        match read_log(&path) {
-            Ok(text) => drop(out.insert(name, text)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {} // just packed
-            Err(e) => failed(format!("{}: {e}", path.display()))?,
-        }
-    }
-    let arch = dir.join("archive");
-    if !arch.try_exists().map_err(|e| e.to_string())? {
-        return Ok(out.into_iter().collect());
-    }
-    for path in list(&arch, ".jsonl.gz")? {
-        let members = match members_within(&path, member_max, archive_max) {
-            Ok(members) => members,
-            Err(why) => {
-                failed(why)?;
-                continue;
-            }
-        };
-        for (name, bytes) in members {
-            let text = decode(bytes);
-            match out.get(&name) {
-                Some(live) if live.starts_with(&text) => {}
-                Some(_) => failed(format!("{}: conflicting copies of {name}", path.display()))?,
-                None => drop(out.insert(name, text)),
-            }
-        }
-    }
-    Ok(out.into_iter().collect())
-}
-
-fn list(dir: &Path, suffix: &str) -> Result<Vec<PathBuf>, String> {
-    let err = |e: io::Error| format!("{}: {e}", dir.display());
-    let mut v = Vec::new();
-    for entry in fs::read_dir(dir).map_err(err)? {
-        let entry = entry.map_err(err)?;
-        if entry.file_name().to_string_lossy().ends_with(suffix) {
-            v.push(entry.path());
-        }
-    }
-    v.sort();
-    Ok(v)
-}
-
-fn dated(name: &str) -> Option<NaiveDate> {
-    NaiveDate::parse_from_str(name.strip_suffix(".jsonl")?, "%Y-%m-%d").ok()
-}
-
-/// Gzip one member named `name` holding `bytes`.
-fn member(name: &str, bytes: &[u8]) -> io::Result<Vec<u8>> {
-    let mut enc = GzBuilder::new()
-        .filename(name)
-        .write(Vec::new(), Compression::best());
-    enc.write_all(bytes)?;
-    enc.finish()
-}
-
-fn read_manifest(path: &Path) -> Result<Value, String> {
+pub(super) fn read_manifest(path: &Path) -> Result<Value, String> {
     match read_text(path, STATE_MAX) {
         Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{}: {e}", path.display())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(json!({"files": []})),
@@ -276,213 +75,8 @@ fn read_manifest(path: &Path) -> Result<Value, String> {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     crate::files::replace(path, bytes).map_err(|e| e.to_string())
-}
-
-/// Is every record of `name` (lines `lines`) a `src` or `skip` row? Returns
-/// the number of database rows, or why the file must stay.
-fn confirmed(conn: &Connection, name: &str, lines: &[i64]) -> Result<Result<i64, String>, String> {
-    let e = |e: rusqlite::Error| e.to_string();
-    let mut st = conn
-        .prepare(
-            "SELECT (SELECT COUNT(*) FROM src WHERE file = ?1 AND line = ?2)
-                  + (SELECT COUNT(*) FROM skip WHERE file = ?1 AND line = ?2)",
-        )
-        .map_err(e)?;
-    for &n in lines {
-        let c: i64 = st.query_row(params![name, n], |r| r.get(0)).map_err(e)?;
-        if c == 0 {
-            return Ok(Err(format!("line {n} is not in records.db")));
-        }
-    }
-    let rows: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM src WHERE file = ?1",
-            params![name],
-            |r| r.get(0),
-        )
-        .map_err(e)?;
-    Ok(Ok(rows))
-}
-
-fn ledger(root: &Path, o: &Options, rep: &mut Report) -> Result<(), String> {
-    let dir = crate::store::ledger_dir(root);
-    if !dir.is_dir() {
-        return Ok(());
-    }
-    let mut files: Vec<(String, NaiveDate)> = list(&dir, ".jsonl")?
-        .iter()
-        .filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()))
-        .filter_map(|p| {
-            let n = p.file_name()?.to_string_lossy().into_owned();
-            dated(&n).map(|d| (n, d))
-        })
-        .collect();
-    files.sort();
-    let newest = files.last().map(|(_, d)| *d);
-    let db = crate::store::ledger_db(root);
-    let conn = if db.is_file() {
-        Some(Connection::open(&db).map_err(|e| format!("{}: {e}", db.display()))?)
-    } else {
-        None
-    };
-    let has_src = match &conn {
-        Some(c) => c
-            .query_row(
-                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'src'",
-                [],
-                |r| r.get::<_, String>(0),
-            )
-            .optional()
-            .map_err(|e| format!("{}: {e}", db.display()))?
-            .is_some(),
-        None => false,
-    };
-    let arch = dir.join("archive");
-    let manifest_path = arch.join("MANIFEST.json");
-    let mut lock = None;
-    let mut manifest = Value::Null;
-    for (name, date) in files {
-        // The newest file can still be active across a month boundary.
-        if Some(date) == newest || date >= o.today.with_day(1).unwrap() {
-            rep.kept.push(format!("records/{name}: still open"));
-            continue;
-        }
-        let Some(conn) = conn.as_ref().filter(|_| has_src) else {
-            rep.kept
-                .push(format!("records/{name}: run aeon ledger build first"));
-            continue;
-        };
-        let path = dir.join(&name);
-        // Keep the guard through unlink. On Windows deny write sharing even
-        // to writers that don't participate in advisory locking.
-        let mut open = fs::OpenOptions::new();
-        open.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            open.share_mode(1 | 4); // FILE_SHARE_READ | FILE_SHARE_DELETE
-        }
-        let mut source = match open.open(&path) {
-            Ok(f) if f.try_lock_shared().is_ok() => f,
-            _ => {
-                rep.kept.push(format!("records/{name}: busy or unreadable"));
-                continue;
-            }
-        };
-        let err = |e: io::Error| format!("{}: {e}", path.display());
-        if source.metadata().map_err(err)?.len() > JSONL_MAX {
-            rep.kept.push(format!("records/{name}: too large to pack"));
-            continue;
-        }
-        let mut bytes = Vec::new();
-        source.read_to_end(&mut bytes).map_err(err)?;
-        if !bytes.is_empty() && !bytes.ends_with(b"\n") {
-            rep.kept.push(format!("records/{name}: unfinished line"));
-            continue;
-        }
-        let Ok(text) = std::str::from_utf8(&bytes) else {
-            rep.kept.push(format!("records/{name}: not UTF-8"));
-            continue;
-        };
-        let lines = record_lines(text);
-        let rows = match confirmed(conn, &name, &lines)? {
-            Ok(r) => r,
-            Err(why) => {
-                rep.kept.push(format!("records/{name}: {why}"));
-                continue;
-            }
-        };
-        let sha = sha256(&bytes);
-        let gz = member(&name, &bytes).map_err(|e| e.to_string())?;
-        rep.bytes_before += bytes.len() as u64;
-        rep.bytes_after += gz.len() as u64;
-        if o.dry_run {
-            rep.ledger_files.push(name);
-            continue;
-        }
-        let target = arch.join(format!("{}.jsonl.gz", date.format("%Y-%m")));
-        if lock.is_none() {
-            fs::create_dir_all(&arch).map_err(|e| format!("{}: {e}", arch.display()))?;
-            let guard = fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(false)
-                .open(arch.join(".lock"))
-                .map_err(|e| e.to_string())?;
-            guard
-                .try_lock()
-                .map_err(|e| format!("ledger archive lock: {e}"))?;
-            lock = Some(guard);
-            manifest = read_manifest(&manifest_path)?;
-        }
-        let mut before = Vec::new();
-        if target.try_exists().map_err(|e| e.to_string())? {
-            match members(&target) {
-                Ok(v) => before = v,
-                Err(e) => {
-                    rep.kept
-                        .push(format!("records/{name}: archive check failed: {e}"));
-                    continue;
-                }
-            }
-        }
-        match before.iter().find(|(n, _)| *n == name) {
-            Some((_, b)) if *b == bytes => {} // removal was interrupted
-            Some(_) => {
-                rep.kept.push(format!(
-                    "records/{name}: a different copy is already archived"
-                ));
-                continue;
-            }
-            None => {
-                // Verify every member, including line endings and blank lines,
-                // before atomically replacing the previous month.
-                let tmp = target.with_extension("tmp");
-                let mut staged = fs::File::create(&tmp).map_err(|e| e.to_string())?;
-                if !before.is_empty() {
-                    let mut old = fs::File::open(&target).map_err(|e| e.to_string())?;
-                    io::copy(&mut old, &mut staged).map_err(|e| e.to_string())?;
-                }
-                staged
-                    .write_all(&gz)
-                    .and_then(|_| staged.sync_all())
-                    .map_err(|e| e.to_string())?;
-                drop(staged);
-                before.push((name.clone(), bytes.clone()));
-                if members(&tmp)? != before {
-                    return Err(format!("{}: archive check failed", tmp.display()));
-                }
-                crate::files::while_held(|| fs::rename(&tmp, &target))
-                    .map_err(|e| format!("{}: {e}", target.display()))?;
-            }
-        }
-        let entry = json!({
-            "file": name, "archive": target.file_name().unwrap().to_string_lossy(),
-            "records": lines.len(), "bytes": bytes.len(), "sha256": sha,
-            "archived_at": o.archived_at, "db_rows": rows,
-        });
-        let list = manifest["files"]
-            .as_array_mut()
-            .ok_or("MANIFEST.json: no files list")?;
-        list.retain(|e| e["file"] != entry["file"]);
-        list.push(entry);
-        write_atomic(
-            &manifest_path,
-            crate::canonical::to_string_pretty(&manifest)
-                .unwrap()
-                .as_bytes(),
-        )?;
-        if fs::read(&path).map_err(|e| e.to_string())? != bytes {
-            rep.kept
-                .push(format!("records/{name}: changed during archive"));
-            continue;
-        }
-        fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        rep.ledger_files.push(name);
-    }
-    Ok(())
 }
 
 // ---------------------------------------------------------------- logs
@@ -672,9 +266,9 @@ pub fn run(root: &Path, o: &Options) -> Result<Report, String> {
     // A line that waits for its seal gets it here: no writer looks for new
     // ones in an archive.
     match o.dry_run {
-        true => ledger(root, o, &mut rep)?,
+        true => pack::run(root, o, &mut rep)?,
         false => match crate::chain::seal(root) {
-            Ok(()) => ledger(root, o, &mut rep)?,
+            Ok(()) => pack::run(root, o, &mut rep)?,
             Err(why) => rep
                 .kept
                 .push(format!("records: lines are not sealed: {why}")),
@@ -728,7 +322,11 @@ pub fn extract(root: &Path, log_path: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ledger::db;
+    use crate::bounded::JSONL_MAX;
+    use crate::ledger::{
+        db,
+        source::{all, pack::member},
+    };
 
     const OLD: &str = "2026-11-01.jsonl";
     const BODY: &str = "{\"a\":1}\r\n\n{\"a\":2}\n";
@@ -757,13 +355,12 @@ mod tests {
     #[test]
     fn rerun_preserves_stream_and_current_month() {
         fixture("rerun", |root, opts| {
-            let dir = crate::store::ledger_dir(root);
-            let before = sources(&dir).unwrap();
+            let before = all(root).unwrap();
             assert_eq!(run(root, opts).unwrap().ledger_files, [OLD]);
             let gz = fs::read(root.join(GZ)).unwrap();
             assert!(run(root, opts).unwrap().ledger_files.is_empty());
             assert_eq!(fs::read(root.join(GZ)).unwrap(), gz);
-            assert_eq!(sources(&dir).unwrap(), before);
+            assert_eq!(all(root).unwrap(), before);
             assert_eq!(db::build(root).unwrap().records, 4);
         });
     }
@@ -792,7 +389,7 @@ mod tests {
                     fs::read_to_string(crate::store::ledger_dir(root).join(OLD)).unwrap(),
                     BODY
                 );
-                assert!(sources(&crate::store::ledger_dir(root)).is_err());
+                assert!(all(root).is_err());
             }
         });
     }
@@ -843,40 +440,6 @@ mod tests {
         });
     }
 
-    // Bounded reads and capped decompression.
-    fn gz(members: &[(&str, &[u8])]) -> Vec<u8> {
-        members
-            .iter()
-            .flat_map(|(n, b)| member(n, b).unwrap())
-            .collect()
-    }
-
-    #[test]
-    fn a_line_that_is_not_utf8_is_no_record_and_moves_no_other() {
-        let dir = crate::bounded::scratch("records-bytes");
-        let raw = b"{\"a\":\"\xff\xc3\"}\n{\"a\":\"\xc3\xbc\"}\n";
-        fs::write(dir.join("records.jsonl"), raw).unwrap();
-        let text = records(&dir).unwrap().remove(0).1;
-        assert_eq!(text.len(), raw.len());
-        let lines: Vec<_> = text.lines().map(serde_json::from_str::<Value>).collect();
-        assert!(lines[0].is_err());
-        assert_eq!(lines[1].as_ref().unwrap()["a"], "ü");
-    }
-
-    /// The live log is never packed, so it must stay readable at any size.
-    #[test]
-    fn a_live_log_over_the_limit_of_other_files_is_read() {
-        let dir = crate::bounded::scratch("records-large");
-        let path = dir.join("records.jsonl");
-        fs::write(&path, "{\"a\":1}\n").unwrap();
-        // A hole: it takes no room on the disk.
-        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
-        file.set_len(JSONL_MAX + 1).unwrap();
-        let files = records(&dir).unwrap();
-        assert_eq!(files[0].1.len() as u64, JSONL_MAX + 1);
-        assert!(files[0].1.starts_with("{\"a\":1}\n"));
-    }
-
     /// Packed, it could never be read again.
     #[test]
     fn a_file_past_the_limit_of_a_member_is_not_packed() {
@@ -897,55 +460,8 @@ mod tests {
             archived_at: "now".into(),
         };
         let mut done = Report::default();
-        ledger(&root, &options, &mut done).unwrap();
+        pack::run(&root, &options, &mut done).unwrap();
         assert_eq!(done.kept[0], "records/2026-01-01.jsonl: too large to pack");
-    }
-
-    #[test]
-    fn only_a_missing_folder_is_empty() {
-        let dir = crate::bounded::scratch("records-missing");
-        assert_eq!(records(&dir.join("records")).unwrap(), []);
-        fs::create_dir(dir.join("archive")).unwrap();
-        fs::write(dir.join("a.jsonl"), "{}\n").unwrap();
-        fs::write(dir.join("archive/2026-11.jsonl.gz"), "broken").unwrap();
-        assert!(records(&dir).is_err());
-        assert_eq!(readable(&dir), [("a.jsonl".into(), "{}\n".into())]);
-    }
-
-    #[test]
-    fn a_member_expanding_past_its_limit_is_refused() {
-        let dir = crate::bounded::scratch("member-large");
-        let path = dir.join("2026-11.jsonl.gz");
-        let big = vec![b'x'; 4096];
-        fs::write(&path, gz(&[("2026-11-01.jsonl", &big)])).unwrap();
-        assert!(fs::metadata(&path).unwrap().len() < 100);
-        assert_eq!(members_within(&path, 4096, 4096).unwrap()[0].1, big);
-        let err = members_within(&path, 4095, 1 << 20).unwrap_err();
-        assert!(
-            err.contains("member 2026-11-01.jsonl expands past 4095"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn members_together_past_the_archive_limit_are_refused() {
-        let dir = crate::bounded::scratch("members-large");
-        let path = dir.join("2026-11.jsonl.gz");
-        let day = vec![b'y'; 100];
-        fs::write(
-            &path,
-            gz(&[("2026-11-01.jsonl", &day), ("2026-11-02.jsonl", &day)]),
-        )
-        .unwrap();
-        assert_eq!(members_within(&path, 100, 200).unwrap().len(), 2);
-        let err = members_within(&path, 100, 199).unwrap_err();
-        assert!(err.contains("past 199 bytes at 2026-11-02.jsonl"), "{err}");
-        // The archive half of sources applies the same limits.
-        fs::create_dir_all(dir.join("archive")).unwrap();
-        fs::rename(&path, dir.join("archive/2026-11.jsonl.gz")).unwrap();
-        assert!(gather(&dir, 100, 199, Err).is_err());
-        let all = gather(&dir, 100, 200, Err).unwrap();
-        assert_eq!(all[1], ("2026-11-02.jsonl".into(), "y".repeat(100)));
     }
 
     #[test]

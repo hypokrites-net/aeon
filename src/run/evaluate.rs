@@ -44,6 +44,12 @@ pub(super) struct Run {
     pub stop: Option<(String, String)>,
     paused: bool,
     paused_ms: u64,
+    /// Since when it is paused now.
+    paused_at: Option<u64>,
+    /// Since when it sleeps ([`super::hibernate`]), and how long it slept
+    /// before: its clocks stood still, and `start` moved by as much.
+    asleep_at: Option<u64>,
+    slept_ms: u64,
     /// What it answered to a signal, by the ID of the request.
     pub answers: BTreeMap<String, String>,
 }
@@ -53,10 +59,14 @@ impl Run {
         let text = |key: &str| a[key].as_str().unwrap_or_default().to_owned();
         let time = a["ts"].as_str().and_then(millis);
         let kind = a["type"].as_str().unwrap_or_default();
-        if matches!(kind, "start" | "waiting") {
+        // The Aeon that wakes a sleeping run may wait for a pause to end: the
+        // run is the same, and sleeps on.
+        let waker = kind == "waiting" && self.asleep_at.is_some() && a["run_id"] == self.id;
+        if matches!(kind, "start" | "waiting") && !waker {
             let sort = |key: &str, else_: &'static str| a[key].as_str().unwrap_or(else_).to_owned();
             *self = Self {
                 paused: kind == "waiting",
+                paused_at: time.filter(|_| kind == "waiting"),
                 id: text("run_id"),
                 agent: text("agent"),
                 task: text("task"),
@@ -116,16 +126,48 @@ impl Run {
                     self.answers.insert(id.into(), text("outcome"));
                 }
                 self.paused |= a["outcome"] == "paused";
+                if a["outcome"] == "paused" {
+                    self.paused_at = self.paused_at.or(time);
+                }
                 if let Some(ms) = a["paused_ms"].as_u64() {
                     self.paused = false;
+                    self.paused_at = None;
                     self.paused_ms = self.paused_ms.saturating_add(ms);
                     // As its watchdog does: the pause counts against no clock.
                     self.progress = Some(self.last().saturating_add(ms));
                 }
             }
             "verdict" => self.reviewed |= a["verdict"].is_string(),
-            "end" => {
+            // Who stops it now asks the Aeon that waits to wake it.
+            "waiting" if waker => self.control = a["control"].as_u64().unwrap_or(self.control),
+            "hibernated" => {
                 self.paused = false;
+                if let Some((at, end)) = self.paused_at.take().zip(time) {
+                    self.paused_ms = self.paused_ms.saturating_add(end.saturating_sub(at));
+                }
+                self.asleep_at = Some(time.unwrap_or_else(|| self.last()));
+                // Its processes were ended for the sleep, the run was not.
+                self.stop = None;
+            }
+            "woken" => {
+                if let Some(since) = self.asleep_at.take() {
+                    let slept = time.unwrap_or(since).saturating_sub(since);
+                    self.slept_ms = self.slept_ms.saturating_add(slept);
+                    // No clock of it counted the sleep.
+                    self.start = self.start.saturating_add(slept);
+                    self.progress = time.or(self.progress);
+                    // Nor is it silent for the time it ran before.
+                    self.last_output = self.last_output.max(time.unwrap_or_default());
+                }
+                self.control = a["control"].as_u64().unwrap_or_default();
+            }
+            "end" => {
+                self.asleep_at = None;
+                self.paused = false;
+                // A pause that its end cut short lasted until then.
+                if let Some((at, end)) = self.paused_at.take().zip(time) {
+                    self.paused_ms = self.paused_ms.saturating_add(end.saturating_sub(at));
+                }
                 self.ended_at = time;
                 self.watchdog_end(a);
                 self.duration = Some(a["duration_ms"].as_u64().unwrap_or_default());
@@ -165,8 +207,21 @@ impl Run {
     }
 
     fn elapsed(&self, now: u64) -> u64 {
+        // While it sleeps its clock stands where it fell asleep.
+        let now = self.asleep_at.unwrap_or(now);
         self.duration
             .unwrap_or_else(|| now.saturating_sub(self.start))
+    }
+
+    /// It sleeps: its processes were ended to go on later.
+    pub fn asleep(&self) -> bool {
+        self.asleep_at.is_some() && self.duration.is_none()
+    }
+
+    /// How long it was paused or frozen so far, the pause of now included.
+    fn paused_for(&self, now: u64) -> u64 {
+        let open = self.paused_at.map_or(0, |at| now.saturating_sub(at));
+        self.paused_ms.saturating_add(open).min(self.elapsed(now))
     }
 
     /// Its last sign of work.
@@ -177,6 +232,9 @@ impl Run {
 
     pub fn state(&self, now: u64) -> &'static str {
         let Some(duration) = self.duration else {
+            if self.asleep_at.is_some() {
+                return "hibernated";
+            }
             if self.paused {
                 return "paused";
             }
@@ -267,6 +325,16 @@ impl Run {
             "cpu_ms":self.cpu,"peak_memory":self.peak,"exit_code":self.exit,
             "last_progress":log::stamp(self.last()),
             "flags":flags.keys().collect::<Vec<_>>(),"flag_details":details.collect::<Vec<_>>()});
+        // Beside `elapsed_ms`, the whole time: what of it was run, and what
+        // was pause or freeze.
+        let paused = self.paused_for(now);
+        row["paused_ms"] = paused.into();
+        row["running_ms"] = elapsed.saturating_sub(paused).into();
+        // Only a run that slept says so: the sleep is in none of the others.
+        let asleep = self.asleep_at.map(|at| now.saturating_sub(at));
+        if self.slept_ms > 0 || asleep.is_some() {
+            row["slept_ms"] = self.slept_ms.saturating_add(asleep.unwrap_or(0)).into();
+        }
         if let Some((by, outcome)) = &self.stop
             && !by.is_empty()
         {

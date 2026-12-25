@@ -117,6 +117,11 @@ fn forward(mut output: impl BufRead, tx: &SyncSender<io::Result<Event>>) -> io::
     Ok(())
 }
 
+/// Whether this process has administrator rights: what the trace needs.
+pub fn elevated() -> bool {
+    native::check_admin().is_ok()
+}
+
 /// The collector's system-wide feed. Each start is read (argv, cwd,
 /// title) by a worker as soon as it arrives, never in the ETW callback.
 pub fn system_events() -> io::Result<crate::observe::Feed> {
@@ -124,9 +129,11 @@ pub fn system_events() -> io::Result<crate::observe::Feed> {
     let (raw, events) = mpsc::sync_channel(4096);
     let (tx, rx) = mpsc::sync_channel(4096);
     let lost = Arc::new(AtomicBool::new(false));
-    let session = native::system(native::Sink {
+    let counters = Arc::<crate::observe::admin::Counters>::default();
+    let (session, [network, disk]) = native::system(native::Sink {
         tx: raw,
         lost: lost.clone(),
+        bytes: counters.clone(),
     })?;
     let flag = lost.clone();
     thread::Builder::new()
@@ -147,7 +154,64 @@ pub fn system_events() -> io::Result<crate::observe::Feed> {
         events: rx,
         lost,
         guard: Some(Box::new(session)),
+        reads: Some(crate::observe::admin::Reads {
+            counters,
+            network,
+            disk,
+        }),
     })
+}
+
+/// What the helper of admin mode reads, and the session that is stopped
+/// when the second part is dropped: starts and ends as numbers, and the
+/// bytes. No command line is read here, and nothing of where a process
+/// connects to.
+pub fn helper_events() -> io::Result<(crate::observe::helper::Reading, Box<dyn Send>)> {
+    use crate::observe::helper::{Reading, Seen};
+    use std::sync::{Arc, atomic::AtomicBool};
+    let (raw, events) = mpsc::sync_channel(4096);
+    let (tx, rx) = mpsc::sync_channel(4096);
+    let lost = Arc::new(AtomicBool::new(false));
+    let counters = Arc::<crate::observe::admin::Counters>::default();
+    let (session, [network, disk]) = native::helper(native::Sink {
+        tx: raw,
+        lost: lost.clone(),
+        bytes: counters.clone(),
+    })?;
+    let flag = lost.clone();
+    thread::Builder::new()
+        .name("etw-helper".into())
+        .spawn(move || {
+            for found in events {
+                let seen = match found {
+                    decode::System::Start { pid, parent } => Seen::Start { pid, parent },
+                    decode::System::Exit(pid) => Seen::Exit(pid),
+                    decode::System::Connect { .. } => continue,
+                };
+                match tx.try_send(seen) {
+                    Ok(()) => {}
+                    Err(mpsc::TrySendError::Full(_)) => {
+                        flag.store(true, std::sync::atomic::Ordering::Release)
+                    }
+                    Err(mpsc::TrySendError::Disconnected(_)) => break,
+                }
+            }
+        })?;
+    let reading = Reading {
+        events: rx,
+        lost,
+        counters,
+        network,
+        disk,
+    };
+    Ok((reading, Box::new(session)))
+}
+
+/// A start that the helper of admin mode told of, as an observer event:
+/// what the process is, this process reads itself, with its own rights.
+pub fn started(pid: u32, parent: u32) -> crate::Event {
+    let start = decode::System::Start { pid, parent };
+    observe(start, crate::run::windows::observed)
 }
 
 /// A decoded system event as an observer event; `read` looks the pid up.

@@ -206,6 +206,7 @@ fn private_material_never_reaches_the_work_folder_and_undo_restores_modules() ->
                 acceptance: None,
                 tui: false,
                 browser: false,
+asleep: false,
             })
         },
         |logs, task, code| {

@@ -97,28 +97,78 @@ impl Command {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Hold {
     pub until: Option<u64>,
+    /// When it was asked for; 0 in a file of before it was kept.
+    #[serde(default)]
+    pub since: u64,
 }
+
+/// A moment in milliseconds as a date and a time.
+fn moment(ms: u64) -> Option<String> {
+    let t = chrono::DateTime::from_timestamp_millis(ms.try_into().ok()?)?;
+    Some(t.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+}
+
 impl Hold {
     fn active(self, now: u64) -> bool {
         self.until.is_none_or(|end| now < end)
     }
     fn notice(self) -> String {
         self.until
-            .and_then(|end| chrono::DateTime::from_timestamp_millis(end.try_into().ok()?))
-            .map(|t| format!("paused until {}", t.format("%Y-%m-%d %H:%M:%S UTC")))
+            .and_then(moment)
+            .map(|t| format!("paused until {t}"))
             .unwrap_or_else(|| "paused until aeon resume".into())
     }
+
+    /// The same pause: one asked for at another moment with the same end is
+    /// none, and a program of before `since` was kept writes the file without it.
+    fn same(self, other: Self) -> bool {
+        self.until == other.until
+    }
+
+    /// What a run that waits for its start says: why, since when, and how to
+    /// lift it. `run` is its ID where the pause is not one of every run.
+    fn waits(self, run: Option<&str>) -> String {
+        let (what, resume) = match run {
+            None => ("all runs", "aeon resume".to_owned()),
+            Some(id) => ("this run", format!("aeon resume {id}")),
+        };
+        let since = Some(self.since).filter(|t| *t > 0).and_then(moment);
+        let since = since.map(|t| format!(" since {t}")).unwrap_or_default();
+        let (until, lift) = match self.until.and_then(moment) {
+            Some(t) => (format!("until {t}"), "To lift it sooner"),
+            None => ("until it is resumed".into(), "To lift it"),
+        };
+        format!(
+            "Aeon: held by a pause of {what}{since}, {until}; waiting before starting command. \
+             {lift}: {resume}"
+        )
+    }
+
+    /// The time left, or that it has no end.
+    pub(crate) fn left(self, now: u64) -> String {
+        match self.until {
+            None => "until you resume".into(),
+            Some(t) => {
+                let secs = t.saturating_sub(now).div_ceil(1000);
+                format!("{}m{:02}s", secs / 60, secs % 60)
+            }
+        }
+    }
+
+    /// A run's state while it is held.
     pub(crate) fn label(self, now: u64) -> String {
         match self.until {
             None => "PAUSED".into(),
-            Some(t) => {
-                let secs = t.saturating_sub(now).div_ceil(1000);
-                format!("PAUSED {}m{:02}s", secs / 60, secs % 60)
-            }
+            Some(_) => format!("PAUSED {}", self.left(now)),
         }
+    }
+
+    /// The first line's word for it: never without what ends it.
+    pub(crate) fn headline(self, now: u64) -> String {
+        format!("PAUSED {}", self.left(now))
     }
 }
 
@@ -133,6 +183,60 @@ pub(crate) struct Run {
     pub sender: Option<u32>,
     pub paused: bool,
     pub error: Option<String>,
+    /// It was asked to hibernate, and until when it is to sleep.
+    #[serde(default)]
+    pub sleep: Option<Hold>,
+    /// Why it did not: it stays awake, and nothing of it was stopped.
+    #[serde(default)]
+    pub awake: Option<String>,
+}
+
+/// What came of a request to hibernate so far.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Slept {
+    /// Its `aeon run` has not answered yet.
+    Asked,
+    /// It stays awake, and why.
+    Refused(String),
+    /// Its `aeon run` has ended: it sleeps, or it ended by itself.
+    Gone,
+}
+
+/// Ask the `aeon run` with this process number to put its run to sleep. Its
+/// number and start, or None when it takes no requests.
+pub(crate) fn ask_sleep(
+    state: &Path,
+    run: &str,
+    wrapper: u32,
+    hold: Hold,
+) -> io::Result<Option<Id>> {
+    update(state, |b| {
+        let mut runs = b.runs.iter_mut();
+        let r = runs.find(|r| r.wrapper.0 == wrapper && r.id == run)?;
+        r.sleep = Some(hold);
+        r.awake = None;
+        Some(r.wrapper)
+    })
+}
+
+/// Take the request back, when nobody waits for its answer any more.
+pub(crate) fn unask_sleep(state: &Path, wrapper: Id) -> io::Result<()> {
+    edit(state, |b| {
+        if let Some(r) = b.runs.iter_mut().find(|r| r.wrapper == wrapper) {
+            r.sleep = None;
+        }
+    })
+}
+
+pub(crate) fn sleep_answer(state: &Path, wrapper: Id) -> io::Result<Slept> {
+    let board = read(state)?;
+    Ok(match board.runs.iter().find(|r| r.wrapper == wrapper) {
+        None => Slept::Gone,
+        Some(r) => match &r.awake {
+            Some(why) => Slept::Refused(why.clone()),
+            None => Slept::Asked,
+        },
+    })
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -189,6 +293,7 @@ impl Board {
     fn ask(&mut self, cmd: &Command, now: u64, sender: u32) -> Vec<Run> {
         let hold = (!cmd.resume).then(|| Hold {
             until: cmd.ms.map(|ms| now.saturating_add(ms)),
+            since: now,
         });
         if cmd.selector == Selector::All {
             self.all = hold;
@@ -214,7 +319,11 @@ impl Board {
         if let Some(e) = &r.error {
             return Some(format!("could not: {e}"));
         }
-        if r.hold != target.hold {
+        let same = match (r.hold, target.hold) {
+            (Some(now), Some(asked)) => now.same(asked),
+            (now, asked) => now.is_none() && asked.is_none(),
+        };
+        if !same {
             return Some("could not: superseded or expired".into());
         }
         if r.paused != r.hold.is_some() {
@@ -226,6 +335,19 @@ impl Board {
     pub fn header(&self) -> Option<Hold> {
         self.all
             .or_else(|| self.runs.iter().filter(|r| r.paused).find_map(|r| r.hold))
+    }
+
+    /// A pause of everything that has no end and holds no run. It never held
+    /// one, either: with the last run it held it would have gone. Nothing
+    /// ends it but a resume, so whoever comes back is asked about it.
+    pub fn forgotten(&self) -> Option<Hold> {
+        let idle = self.runs.is_empty() && self.builds.is_empty();
+        self.all.filter(|h| h.until.is_none() && idle)
+    }
+
+    /// The builds outside the runs that a pause holds.
+    pub fn builds(&self) -> usize {
+        self.builds.len()
     }
 }
 
@@ -379,7 +501,8 @@ impl<'a> Ticket<'a> {
                 return Ok(true);
             };
             if !waiting {
-                let message = format!("Aeon: {}, waiting before starting command", hold.notice());
+                let all = read(self.state)?.all.is_some_and(|all| all.same(hold));
+                let message = hold.waits((!all).then_some(run.id.as_str()));
                 eprintln!("{message}");
                 actions.line(
                     "waiting",
@@ -403,11 +526,30 @@ impl<'a> Ticket<'a> {
         }
     }
 
+    #[cfg(test)]
     pub fn request(&self, paused: bool, now: u64) -> io::Result<Option<control::Request>> {
+        Ok(self.asked(paused, now)?.0)
+    }
+
+    /// What is asked of this run now: a pause or its end, and a sleep with
+    /// the time it is to last.
+    pub fn asked(
+        &self,
+        paused: bool,
+        now: u64,
+    ) -> io::Result<(Option<control::Request>, Option<Hold>)> {
         let Some(r) = self.mine(now)? else {
-            return Ok(None);
+            return Ok((None, None));
         };
-        Ok(r.request(paused))
+        Ok((r.request(paused), r.sleep))
+    }
+
+    /// The run stays awake: say why to who asked it to sleep.
+    pub fn stay_awake(&self, why: &str) -> io::Result<()> {
+        self.change(|r| {
+            r.sleep = None;
+            r.awake = Some(why.to_owned());
+        })
     }
 
     pub fn acknowledge(
@@ -419,7 +561,10 @@ impl<'a> Ticket<'a> {
         self.change(|r| {
             r.paused = paused;
             if req.via != control::Via::Marker {
-                r.hold = paused.then_some(Hold { until: None });
+                r.hold = paused.then(|| Hold {
+                    until: None,
+                    since: condition::clock(),
+                });
                 r.error = None;
             } else if r.sender == req.sender_pid && r.hold.is_some() != paused {
                 r.error = row["outcome"].as_str().map(str::to_owned);
@@ -495,12 +640,31 @@ struct Answer {
     status: String,
 }
 
+/// A run that a command asked, and what came of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Asked {
+    pub id: String,
+    pub agent: String,
+    pub task: String,
+    pub status: String,
+}
+
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct Report {
+    /// The runs, and what else there is to say: a build that went on, or
+    /// that the sessions outside could not be read.
     runs: Vec<Answer>,
     sessions: Vec<Outside>,
     pub offers: Vec<Offer>,
     notice: Option<String>,
+    /// What was asked for, and the pause of everything that is on after it.
+    #[serde(skip)]
+    pub asked: Option<Command>,
+    #[serde(skip)]
+    pub all: Option<Hold>,
+    /// The runs alone: those that were registered when it was asked for.
+    #[serde(skip)]
+    pub targets: Vec<Asked>,
 }
 
 impl Report {
@@ -509,6 +673,48 @@ impl Report {
             run_id: run_id.to_owned(),
             status,
         });
+    }
+
+    /// What a run answered.
+    fn answered(&mut self, run: &Run, status: String) {
+        self.add(&run.id, status.clone());
+        self.targets.push(Asked {
+            id: run.id.clone(),
+            agent: run.agent.clone(),
+            task: run.task.clone(),
+            status,
+        });
+    }
+
+    /// All that came of it, by name: the runs, and what is none.
+    pub fn answers(&self) -> impl Iterator<Item = (&str, &str)> {
+        let runs = self.runs.iter();
+        runs.map(|a| (a.run_id.as_str(), a.status.as_str()))
+    }
+
+    /// As if this had come of a command, for a test of what is said then:
+    /// what these runs answered, and what else was noted.
+    #[cfg(test)]
+    pub fn of(asked: Command, all: Option<Hold>, runs: &[(&str, &str)]) -> Self {
+        let mut report = Self {
+            asked: Some(asked),
+            all,
+            ..Self::default()
+        };
+        for (id, status) in runs {
+            let run = Run {
+                id: (*id).into(),
+                ..Run::default()
+            };
+            report.answered(&run, (*status).into());
+        }
+        report
+    }
+
+    #[cfg(test)]
+    pub fn noted(mut self, name: &str, status: &str) -> Self {
+        self.add(name, status.into());
+        self
     }
 
     pub fn text(&self) -> String {
@@ -578,7 +784,8 @@ impl Report {
     }
 }
 
-fn builder(name: &str) -> bool {
+/// Whether a program of this name is a build tool or a compiler.
+pub(super) fn builder(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     matches!(
         name.strip_suffix(".exe").unwrap_or(&name),
@@ -703,7 +910,10 @@ pub fn timer() -> io::Result<()> {
 
 impl Command {
     pub(crate) fn run(&self, state: &Path) -> io::Result<Report> {
-        let mut report = Report::default();
+        let mut report = Report {
+            asked: Some(self.clone()),
+            ..Report::default()
+        };
         let targets = update(state, |b| {
             let now = condition::clock();
             let targets = b.ask(self, now, std::process::id());
@@ -711,6 +921,7 @@ impl Command {
                 wake(b, now, self.resume, &mut report);
                 report.notice = Some(b.all.map_or_else(|| "Pause cleared".into(), Hold::notice));
             }
+            report.all = b.all;
             targets
         })?;
         if targets.is_empty()
@@ -737,7 +948,7 @@ impl Command {
                         .then(|| "could not: wrapper did not answer within 5s".into())
                 });
                 if let Some(answer) = answer {
-                    report.add(&target.id, answer);
+                    report.answered(target, answer);
                     false
                 } else {
                     true
@@ -798,6 +1009,32 @@ impl Report {
             }
         }
         Ok(i32::from(failed))
+    }
+}
+
+#[cfg(test)]
+impl Board {
+    /// A build outside the runs that the pause of everything holds.
+    pub fn hold_build(&mut self, name: &str) {
+        self.builds.push(Build {
+            name: name.into(),
+            members: vec![(7, 7)],
+            hold: self.all.unwrap_or_default(),
+        });
+    }
+}
+
+#[cfg(test)]
+impl Offer {
+    /// Two builds below a session, for a test of what is asked about them.
+    pub fn samples() -> Vec<Self> {
+        let one = |(name, pid): (&str, u32)| Self {
+            name: name.into(),
+            pid,
+            start: 1,
+            session: (1, 1),
+        };
+        [("cargo.exe", 2), ("make", 6)].map(one).into()
     }
 }
 
@@ -1002,6 +1239,139 @@ mod tests {
                 .unwrap();
             assert_eq!(outer.len(), size);
         }
+    }
+
+    /// 2027-01-15 08:00:00 UTC.
+    const THEN: u64 = 1_800_000_000_000;
+
+    #[test]
+    fn a_run_that_waits_says_why_since_when_and_how_to_lift_it() {
+        let since = "since 2027-01-15 08:00:00 UTC";
+        let rest = "; waiting before starting command. To lift it";
+        for (selector, ms, said) in [
+            (
+                Selector::All,
+                None,
+                format!(
+                    "held by a pause of all runs {since}, until it is resumed{rest}: aeon resume"
+                ),
+            ),
+            (
+                Selector::All,
+                Some(50 * 60_000),
+                format!(
+                    "held by a pause of all runs {since}, until 2027-01-15 08:50:00 UTC{rest} \
+                     sooner: aeon resume"
+                ),
+            ),
+            (
+                Selector::Run("r2".into()),
+                None,
+                format!(
+                    "held by a pause of this run {since}, until it is resumed{rest}: aeon resume r2"
+                ),
+            ),
+        ] {
+            let state = test_dir("pause-waits");
+            let pause = Command {
+                selector,
+                ms,
+                resume: false,
+            };
+            edit(&state, |b| {
+                b.register(run(2, "Codex", "T1"));
+                b.ask(&pause, THEN, 10);
+            })
+            .unwrap();
+            let mut ticket = Ticket {
+                state: &state,
+                wrapper: (2, 123),
+                next: None,
+            };
+            let path = state.join("actions.jsonl");
+            let mut log = log::ActionLog::create(&path, "r2").unwrap();
+            // It is stopped while it waits: no command was started.
+            let started = ticket.before_start(7, &mut (), &mut log, || THEN + 5, || true, || ());
+            assert!(!started.unwrap());
+            let told = fs::read_to_string(&path).unwrap();
+            assert!(told.contains(&said), "{told}\n{said}");
+            drop(ticket);
+        }
+        // A file of before the time was kept says the rest.
+        let old: Hold = serde_json::from_str(r#"{"until":null}"#).unwrap();
+        assert_eq!(
+            old.waits(None),
+            "Aeon: held by a pause of all runs, until it is resumed; waiting before starting \
+             command. To lift it: aeon resume"
+        );
+    }
+
+    /// An `aeon run` of before the time was kept writes the file without it:
+    /// its answer counts all the same.
+    #[test]
+    fn a_wrapper_that_drops_the_time_of_a_pause_has_paused_all_the_same() {
+        let mut b = Board::default();
+        b.register(run(1, "Codex", "T1"));
+        let asked = b.ask(&command(Selector::All), THEN, 42).remove(0);
+        assert_eq!(asked.hold.unwrap().since, THEN);
+        let mut text = serde_json::to_value(&b).unwrap();
+        text["all"].as_object_mut().unwrap().remove("since");
+        let hold = &mut text["runs"][0]["hold"];
+        hold.as_object_mut().unwrap().remove("since");
+        text["runs"][0]["paused"] = true.into();
+        let rewritten: Board = serde_json::from_value(text).unwrap();
+        assert_eq!(rewritten.runs[0].hold.unwrap().since, 0);
+        assert_eq!(rewritten.answer(&asked).as_deref(), Some("paused"));
+        // Another end is another pause.
+        let later = Command {
+            ms: Some(60_000),
+            ..command(Selector::All)
+        };
+        let mut other = rewritten.clone();
+        other.ask(&later, THEN, 43);
+        assert_eq!(
+            other.answer(&asked).as_deref(),
+            Some("could not: superseded or expired")
+        );
+    }
+
+    #[test]
+    fn only_a_pause_without_an_end_that_never_held_a_run_is_forgotten() {
+        let untimed = Command {
+            ms: None,
+            ..command(Selector::All)
+        };
+        let mut b = Board::default();
+        b.clean(THEN, "boot", 10, |_| true);
+        assert_eq!(b.forgotten(), None);
+        // Nothing runs under Aeon: it holds nothing, and nothing ends it.
+        b.ask(&untimed, THEN, 42);
+        let hold = Hold {
+            until: None,
+            since: THEN,
+        };
+        assert_eq!(b.forgotten(), Some(hold));
+        b.clean(THEN + 86_400_000, "boot", 10, |_| true);
+        assert_eq!(b.forgotten(), Some(hold), "a day later it is still on");
+        assert_eq!(
+            b.header().unwrap().headline(THEN),
+            "PAUSED until you resume"
+        );
+        // One with an end goes by itself.
+        let mut timed = Board::default();
+        timed.ask(&command(Selector::All), THEN, 42);
+        assert_eq!(timed.forgotten(), None);
+        let left = timed.header().unwrap().headline(THEN + 60_000);
+        assert_eq!(left, "PAUSED 49m00s");
+        // Nor is one that holds a build outside the runs.
+        let mut builds = b.clone();
+        builds.hold_build("cargo");
+        assert_eq!((builds.forgotten(), builds.builds()), (None, 1));
+        // With a run to hold it is not forgotten, and it ends with that run.
+        b.register(run(1, "Codex", "T1"));
+        assert_eq!((b.forgotten(), b.runs[0].hold), (None, Some(hold)));
+        b.keep(|_| false);
+        assert_eq!((b.forgotten(), b.all), (None, None));
     }
 
     #[test]

@@ -12,6 +12,7 @@ See also [supervision](../SUPERVISE.md) and the [quick start](../../README.md#fi
 - [Run watchdog](#run-watchdog)
 - [Pause and resume](#pause-and-resume)
 - [Freeze, halt and priority](#freeze-halt-and-priority)
+- [Hibernate and wake](#hibernate-and-wake)
 - [Runs without an owner](#runs-without-an-owner)
 
 ## `aeon run`
@@ -150,7 +151,9 @@ After 10 minutes without progress it records a quiet note. At 30 minutes
 or the hard cap it requests tree shutdown, allowing 30 s before forcing
 survivors to stop. The log directory's append-only `ledger.jsonl` records
 start, state notes and end. Stalls have exit -1 and wall_s through the
-last progress sample. The action log retains actual duration.
+last progress sample. The action log retains actual duration. The end also
+has `active_s`: the seconds the run ran, without those in which it was paused
+or frozen, and never more than `wall_s`.
 
 `aeon runs --json --root DIR` returns snapshots with UTC `last_progress`.
 `aeon watch --json --root DIR` emits one initial row per run, then one
@@ -183,11 +186,17 @@ Give a positive number of seconds (`s`), minutes (`m`) or hours (`h`), up to
 a year. Each wrapper resumes its tree at the deadline even if you close the
 view or the pause command exits. A pause with a duration holds new commands
 for all of it, also after the last run ended. Leave out the duration to wait
-for `aeon resume`; such a pause also ends with the last run it held. On the
-main key bar, **F9** asks for the duration. Enter on
-an empty answer holds indefinitely. On a provider or with no selection,
-confirm with **y** first. Press F9 again to resume. The header and paused
-rows show **PAUSED** and the time left.
+for `aeon resume`; such a pause also ends with the last run it held. One that
+held no run holds new ones until you resume, or until the computer restarts.
+In the live view the key is [F9](#f9-in-the-live-view).
+
+A run that a pause holds before its command starts says which pause it is,
+since when, and how to lift it, on stderr and in its `actions.jsonl`:
+
+    Aeon: held by a pause of all runs since 2026-12-24 10:05:12 UTC, until it is resumed; waiting before starting command. To lift it: aeon resume
+
+For a pause of that run alone it says `a pause of this run`, and names the
+run in the command that lifts it.
 
 A run pauses with its builds and their children, including processes that
 leave the process group. Its watchdog and timeout stop. Aeon writes a
@@ -199,10 +208,62 @@ as `interrupted` and excluded from the agent's failures.
 
 An all-run pause lists sessions started elsewhere with their CPU use and
 leaves them running. It offers recognised builds below them separately by
-name. Only **y** or **yes** at the command prompt, or **y** in the view,
-pauses a build. Aeon checks its identity again and skips trees containing
+name. Only **y** or **yes** at the command prompt, or Yes in the view's
+window, pauses a build. Aeon checks its identity again and skips trees containing
 unrecognised processes. A timed outside build uses a temporary Aeon timer.
 An unqualified `aeon resume` also releases confirmed builds.
+
+### F9 in the live view
+
+On the row of a run that Aeon started, F9 asks how long to pause that run, or
+lets it go on when it is paused. On every other row, and on none, F9 is about
+all runs.
+
+Aeon can hold only what was started with `aeon run`. Before it pauses anything
+it says how many of the agents that is, and asks:
+
+    Aeon can hold 2 of 10 agents: the ones it started.
+    Pause them, and hold new runs?
+    > No
+      Yes
+
+Where it started none of them it says so, and asks `Hold new runs only?`. No
+is the first choice: Enter alone pauses nothing. Up and Down move the mark,
+**y** and **n** answer at once, Esc leaves. After Yes a line takes the time,
+such as `50m`, `2h` or `90s`; left empty, the pause lasts until you resume.
+
+What came of it is one sentence, which a narrow screen shortens to its line:
+
+    Paused 2 of 10 agents; the other 8 were not started by Aeon. New runs are held. Enter lists them.
+    Nothing paused: these 8 agents were not started by Aeon. New runs are held. Enter lists them.
+
+Enter opens the agents in a window, one a line, unless something else is open
+that Enter is for. Any other key does what it does elsewhere, and the sentence
+leaves; a click only takes the sentence away. Each line says what holds the
+agent, or what can be done about it where it runs:
+
+    Codex   T1400    paused
+    Claude  T1505    not started by Aeon; stop it where it runs
+    Claude  T1505a   inside another session; it stops with that one
+    Grok    "notes"  inside the Grok app; only the app can stop it
+
+An agent in a program of its own that Aeon did not start says `F3, then F6
+freezes it` where the [Actions](#freeze-halt-and-priority) are on.
+
+While a pause is on, of all runs or of one, the first line of both views says
+**PAUSED** and the time left, or `PAUSED until you resume`, also when the pause
+holds no run; paused rows say it, too. F9 then reads Resume, except on the row
+of a run of Aeon that is not paused itself, where it is about that run. It
+says since when the pause is on and what it holds, and asks before it lifts
+it; again No is the first choice.
+
+A pause without an end that holds no run and no build does nothing that shows
+in the table, and nothing ends it. When the live view starts and finds one, it
+asks once whether to keep holding new runs, as soon as nothing else is open.
+No, the first choice, lifts the pause; Yes and Esc keep it.
+
+In the classic view a question takes the place of the table, and the last row
+says what its keys do.
 
 ## Freeze, halt and priority
 
@@ -269,6 +330,95 @@ run. Just before each act Aeon reads the processes again and touches only the
 one it showed, by number and start, and what descends from it: never itself,
 nor a tree it runs in, nor another `aeon run` below a session. What a slow task
 had before stands in the state dir, `slow/`, until it ends or has it back.
+
+## Hibernate and wake
+
+Freeze and pause stop a task and keep its memory. Hibernate gives the memory
+back: the task's processes end, and Aeon keeps what it takes to go on. It is
+off until it has been tested, like Freeze: `--list`, `--tools` and `--dry-run`
+only read and always answer.
+
+    aeon hibernate RUN-ID|TASK|--agent NAME|--all [DURATION] [--dry-run] [--json]
+    aeon hibernate RUN-ID|TASK --trim [--json]
+    aeon hibernate --list [--json]
+    aeon hibernate --tools [--json]
+    aeon wake RUN-ID|TASK|--agent NAME|--all [--json]
+
+In `aeon top`, Hibernate is on the Actions line beside Freeze, and asks first.
+
+**Which tasks can sleep.** A run of `aeon run` whose tool can go on with an
+earlier session, when Aeon knows which session that is: the last one the tool
+named in its output, else the one on its command line. `aeon hibernate
+--tools` prints the table:
+
+| Tool | Runs as | Goes on with | Tried on |
+| --- | --- | --- | --- |
+| Claude Code | claude -p | --resume SESSION | not tried |
+| Codex | codex exec | resume SESSION | not tried |
+
+"Not tried" means that the row was written from the tool's documented
+options, and that no sleep and wake was carried out with the program yet.
+A command line is only understood when Aeon knows every option in it.
+
+**What is not stopped.** A task whose tool is not in the table, whose command
+has an option Aeon does not know, that keeps no session, that has not named
+its session, whose session the tool has not kept on this computer, or that
+has a secret on its command line or in the check of its task (Aeon keeps none
+in a file) is not hibernated, and nothing of it is stopped. Aeon says why and
+offers Freeze. A task that Aeon did not start cannot sleep either: nothing
+would wake it. A task that is being stopped is stopped, not put to sleep.
+
+**What happens.** Before anything stops, Aeon prints what the task holds, as
+the system measures it: the agent, its builds (build tools and compilers with
+all they started), and its `aeon run`. `--dry-run` ends there. Then the `aeon
+run` of the task ends the whole tree as `aeon stop` does, keeps the session,
+the folder, the command, the limits and the time already used in
+`hibernate.json` of the state dir, and ends with exit code 75. Aeon then
+prints what did come free:
+
+    T12 by Claude: holds 1.2 GB: the agent 800 MB, its builds 400 MB, its aeon run 6.0 MB in 4 processes. It can go on later with Claude Code session 0f3a...
+    T12 by Claude: asleep. 1.2 GB came free: no process of it is left. `aeon wake r12` lets it go on
+
+With a DURATION (`2h`, `45m`) one small Aeon waits and wakes the task then.
+If what the task goes on from cannot be written once its processes have ended
+(a full disk), the task cannot sleep: its run ends as stopped, not as failed,
+and says that the task needs a new start.
+
+**Wake** starts the same command again on that session, in the same folder,
+with a short word to go on. The files in the folder are as they were. A build
+that was stopped half-way is named in that word, so that the agent starts it
+again by itself; Aeon starts none. A wake that does not come about leaves the
+task asleep and says why.
+
+**The record.** A run that slept is one run: one log, one start, one end.
+`actions.jsonl` has a row `hibernated` where the processes ended and `woken`
+where they go on, and the same `stdout.log` and `stderr.log` go on. `aeon
+runs` shows the state `hibernated`. It is no failure and no loss, and counts
+by run do not change. The clocks stand still while it sleeps: the time used,
+the timeout and the watchdog count only the time awake. The files it changed
+are counted from before its first start. The model calls in the log, and
+their tokens, are counted over both parts; the figures that the tool reports
+by itself at its end are those of its last part, as far as the tool counts
+only from where it went on. `aeon stop RUN-ID` closes a sleeping run as
+stopped; other signals to it are refused. A run whose log got its end while it
+slept, as one given up for lost, is not woken and is listed no more.
+
+**After a restart of the computer** the sleeping tasks are still listed by
+`aeon hibernate --list` and woken by `aeon wake`. Only a sleep with a
+DURATION loses its waiting Aeon: the list then says that the task is due.
+
+**A session that is gone.** If the tool no longer has the session, or says so
+when it is started again, Aeon says so, closes the run as stopped (not as
+failed), and the task needs a new start.
+
+**`--trim`** is for a task that is frozen or paused, and stays so. It asks
+the system to move the task's memory out of RAM: Windows empties the working
+sets of its processes, Linux reclaims the memory of the group Aeon made for
+the run (`memory.reclaim`; without such a group it is refused). A task that
+runs is refused, as it would take its memory back at once. This only
+moves the memory to disk, to the page file or swap. Nothing is given back for
+good, and it comes back into RAM when the task goes on. Aeon prints the
+figures before and after.
 
 ## Runs without an owner
 

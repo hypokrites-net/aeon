@@ -16,10 +16,13 @@ use std::{
     },
 };
 
+pub mod admin;
+pub mod helper;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(any(target_os = "linux", test))]
 pub mod netlink;
+pub mod place;
 
 /// Seconds between scans when events are off.
 pub const SCAN_SECS: u64 = 2;
@@ -43,6 +46,8 @@ pub struct Feed {
     pub lost: Arc<AtomicBool>,
     /// Stops the OS session when dropped.
     pub guard: Option<Box<dyn Send>>,
+    /// The bytes it counts by process beside its events, where it does.
+    pub reads: Option<admin::Reads>,
 }
 
 /// Open this platform's event source; an error means scan mode.
@@ -85,6 +90,28 @@ impl Collector {
 
     pub fn start() -> Self {
         Self::new(open(), NEEDS)
+    }
+
+    /// End the feed, which stops its OS session: scanning from here on.
+    pub fn close(&mut self, why: String) {
+        self.feed = None;
+        self.off = why;
+    }
+
+    /// Events again. A sweep finds what started while there were none.
+    pub fn resume(&mut self, feed: Feed) {
+        self.feed = Some(feed);
+        self.sweep = true;
+    }
+
+    /// Whether events come in.
+    pub fn listening(&self) -> bool {
+        self.feed.is_some()
+    }
+
+    /// What the feed counts beside its events.
+    pub fn reads(&self) -> Option<&admin::Reads> {
+        self.feed.as_ref()?.reads.as_ref()
     }
 
     /// The line shown where "Process sample unavailable" goes.

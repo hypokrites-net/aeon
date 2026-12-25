@@ -143,6 +143,9 @@ pub(crate) const SETTINGS: &[Setting] = &[
     setting("screen.actions", Kind::Word(&["off", "on"]), Some("AEON_UNTESTED_ACTIONS"), "off",
         "on: freeze, halt, slow and priority can be used, on the screen and as\n\
          commands. They have not been tested enough yet, so they are off."),
+    setting("screen.background", Kind::Word(&["never", "stay"]), None, "stay",
+        "stay: `aeon top` goes on in the background when its window closes, and\n\
+         the next `aeon top` shows it again. never: it ends with its window."),
 
     setting("identity.name", Kind::Person, None, "",
         "Whose key signs what is decided here, when this account has several persons'.\n\

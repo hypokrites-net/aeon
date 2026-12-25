@@ -26,12 +26,7 @@ fn native_ledger_fields_and_shares_survive_repricing() {
 {"event":"orch","run_id":"u","tokens":{"total":12},"serves":["B"]}
 "#).unwrap();
     let mut conn = Connection::open_in_memory().unwrap();
-    assert_eq!(
-        db::import(&mut conn, &aeon::store::ledger_dir(&root))
-            .unwrap()
-            .skips,
-        0
-    );
+    assert_eq!(db::import(&mut conn, &root).unwrap().skips, 0);
     let exists = |c: &Connection, sql: &str| c.prepare(sql).unwrap().exists([]).unwrap();
     assert!(exists(
         &conn,

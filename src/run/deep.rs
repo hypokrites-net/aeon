@@ -326,7 +326,7 @@ mod etw;
 #[cfg(windows)]
 use etw::Native;
 #[cfg(windows)]
-pub use etw::{helper, system_events};
+pub use etw::{elevated, helper, helper_events, started, system_events};
 #[cfg(any(target_os = "linux", test))]
 mod linux;
 #[cfg(target_os = "linux")]

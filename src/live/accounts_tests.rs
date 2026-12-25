@@ -284,12 +284,22 @@ fn balance_and_pace_stay_where_they_are_and_the_column_has_room_or_none() {
 #[test]
 fn the_bar_and_the_help_name_the_keys() {
     let (mut s, _) = some();
-    s.size = (80, 40);
-    let bar = shown(&s).pop().unwrap();
-    let bar = bar.replace(['[', ']'], " ");
-    let words: Vec<_> = bar.split_whitespace().collect();
-    let all = "F1 Help F2 Search F3 Actions F4 View F5 Reload F9 Pause F10 Quit";
-    assert_eq!(words.join(" "), all);
+    for (width, all) in [
+        (
+            120,
+            "F1 Help F2 Search F3 Actions F4 View F5 Reload F9 Pause F12 Admin +/- 2000ms Enter Details F10 Quit",
+        ),
+        (
+            80,
+            "F1 Help F2 Find F3 Act F4 View F9 Pause +/- 2000ms Enter Info F10 Quit",
+        ),
+    ] {
+        s.size = (width, 40);
+        let bar = shown(&s).pop().unwrap();
+        let bar = bar.replace(['[', ']'], " ");
+        let words: Vec<_> = bar.split_whitespace().collect();
+        assert_eq!(words.join(" "), all);
+    }
     key(&mut s, b'?');
     s.view.help = Some(20);
     let help = shown(&s).join("\n");

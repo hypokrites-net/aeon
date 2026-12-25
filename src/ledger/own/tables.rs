@@ -2,15 +2,15 @@
 //! The folded runs in records.db: how far the log was read, and the rows
 //! each run gives.
 
-use super::log;
 use super::run::{LOST, Run, fold, key};
+use crate::chain::Log;
+use crate::ledger::source;
 use crate::report::hourly::parse_time;
 use rusqlite::types::Value as Sql;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -37,8 +37,8 @@ pub(super) struct Cursor {
 /// The complete lines after `from`, at most about [`CHUNK`] bytes of them, and
 /// the cursor behind them. A log that is not the one `from` was taken from
 /// (cut, replaced) is read from its start. A half-written last line waits.
-pub(super) fn read_new(path: &Path, from: &Cursor, chunk: u64) -> io::Result<(Vec<Value>, Cursor)> {
-    let mut file = match File::open(path) {
+pub(super) fn read_new(root: &Path, from: &Cursor, chunk: u64) -> io::Result<(Vec<Value>, Cursor)> {
+    let mut file = match source::log(root, Log::Events) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), from.clone())),
         opened => opened?,
     };
@@ -360,13 +360,13 @@ pub(crate) fn load(conn: &Connection, id: &str) -> rusqlite::Result<Option<Run>>
 /// how many events were read, or None at the end of the log.
 pub(super) fn step(
     tx: &Transaction,
-    path: &Path,
+    root: &Path,
     chunk: u64,
 ) -> Result<Option<(BTreeSet<String>, usize)>, String> {
     let e = |e: rusqlite::Error| e.to_string();
     let from = cursor(tx).map_err(e)?;
-    let (events, to) =
-        read_new(path, &from, chunk).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (events, to) = read_new(root, &from, chunk)
+        .map_err(|e| format!("{}: {e}", source::log_name(root, Log::Events)))?;
     if from == to {
         return Ok(None);
     }
@@ -411,13 +411,14 @@ fn save(tx: &Transaction, id: &str, run: &Run) -> Result<(), String> {
     project(tx, id, run, &known).map_err(e)
 }
 
-/// For a build: the runs the replaced database `old` had folded (their events
-/// may be gone from the log), then the whole log, over the imported rows.
-pub(crate) fn rebuild(conn: &mut Connection, root: &Path, old: &Path) -> Result<(), String> {
+/// For a build: the runs the records.db that is replaced had folded (their
+/// events may be gone from the log), then the whole log, over the imported
+/// rows.
+pub(crate) fn rebuild(conn: &mut Connection, root: &Path) -> Result<(), String> {
     let e = |e: rusqlite::Error| e.to_string();
     let mut runs = BTreeMap::new();
-    if old.is_file() {
-        let prev = Connection::open(old).map_err(e)?;
+    if source::has_db(root) {
+        let prev = source::db_to_change(root).map_err(e)?;
         migrate(&prev)?;
         runs = stored(&prev).map_err(e)?;
     }
@@ -426,7 +427,7 @@ pub(crate) fn rebuild(conn: &mut Connection, root: &Path, old: &Path) -> Result<
     for (id, run) in &runs {
         save(&tx, id, run)?;
     }
-    while step(&tx, &log(root), CHUNK)?.is_some() {}
+    while step(&tx, root, CHUNK)?.is_some() {}
     tx.commit().map_err(e)
 }
 
@@ -438,7 +439,7 @@ pub(crate) fn index_again(root: &Path, db: &Connection) -> Result<Option<Connect
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(e)?;
-    let size = std::fs::metadata(log(root)).map_or(0, |m| m.len());
+    let size = source::events_len(root).unwrap_or(0);
     if version != VERSION || cursor(db).map_err(e)?.offset != size {
         return Ok(None);
     }
@@ -456,13 +457,12 @@ pub(crate) fn index_again(root: &Path, db: &Connection) -> Result<Option<Connect
         }
     }
     let mut again = Connection::open_in_memory().map_err(e)?;
-    let dir = crate::store::ledger_dir(root);
-    crate::ledger::db::import_only(&mut again, &dir, |file, line| {
+    crate::ledger::db::import_only(&mut again, root, |file, line| {
         known.get(file).is_some_and(|lines| lines.contains(&line))
     })?;
     migrate(&again)?;
     let tx = again.transaction().map_err(e)?;
-    while step(&tx, &log(root), CHUNK)?.is_some() {}
+    while step(&tx, root, CHUNK)?.is_some() {}
     // Runs whose events are gone from the log, as a build takes them over.
     for (id, run) in stored(db).map_err(e)? {
         if load(&tx, &id).map_err(e)?.is_none() {

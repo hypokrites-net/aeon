@@ -845,7 +845,7 @@ fn queues_mark_queued_started_and_running() {
 fn profile_is_the_cli_document() {
     let root = agents_root("profile");
     let inp = crate::profile::Inputs {
-        ledger: crate::store::ledger_dir(&root),
+        root: root.to_path_buf(),
         benchmarks: crate::store::benchmarks(&root),
     };
     assert_eq!(
@@ -1643,7 +1643,7 @@ fn damaged_state_files_are_named() {
         ("records.db", archived.unwrap_err()),
         (
             "records.db",
-            crate::ledger::audit::pending(&crate::store::ledger_db(&root)).unwrap_err(),
+            crate::ledger::audit::pending(&root).unwrap_err(),
         ),
         ("result.json", failures.unwrap_err().to_string()),
         ("result.json", imported(&bench).unwrap_err().to_string()),

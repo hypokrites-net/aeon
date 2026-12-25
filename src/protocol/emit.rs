@@ -147,6 +147,20 @@ impl Emitter {
         })
     }
 
+    /// A run whose processes were ended to go on later (hibernated) stays
+    /// working with `liminal.hibernated` in its status metadata; the Aeon
+    /// that wakes it sends it false. It is the same run: no second start.
+    pub fn hibernated(&mut self, asleep: bool, usage: &Usage) -> Value {
+        self.state = Some(TaskState::Working);
+        let task = self.task.clone();
+        let mut metadata = usage.to_map();
+        let key = crate::ledger::own::HIBERNATED;
+        metadata.insert(key.into(), asleep.into());
+        self.send(a2a::STATUS_TYPE, &task.id, |_, time| {
+            a2a::status_event(&task, TaskState::Working, time, metadata)
+        })
+    }
+
     /// A TaskArtifactUpdateEvent: one chunk of `name`.
     pub fn artifact(
         &mut self,
@@ -208,11 +222,11 @@ pub fn smf_block(output: &str) -> Option<Value> {
     Some(json!({"format": "SMF/1", "text": text, "fields": fields}))
 }
 
-/// Whether a run in the event log `log` already announced a change of this
-/// task. Only a line that can say so is parsed: the log only grows.
-pub fn is_rerun(log: &Path, task: &str) -> bool {
+/// Whether a run in the event log of `root` already announced a change of
+/// this task. Only a line that can say so is parsed: the log only grows.
+pub fn is_rerun(root: &Path, task: &str) -> bool {
     use std::io::BufRead;
-    let Ok(file) = std::fs::File::open(log) else {
+    let Ok(file) = crate::ledger::source::log(root, crate::chain::Log::Events) else {
         return false;
     };
     let mut lines = std::io::BufReader::new(file)

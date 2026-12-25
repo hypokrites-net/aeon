@@ -1,113 +1,15 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The keys of the view: one table says what each does, and the key bar, the
 //! help and the view itself all read it.
-use super::errand::Errand;
 use super::{
     Snapshot,
     jobs::{self, Pick},
 };
 use crate::ledger::own::Outcome;
 use crate::run::acts::{Deed, Level, Target};
-use crate::run::pause::{self, Selector};
 use std::collections::BTreeSet;
 
-pub(super) enum Prompt {
-    All(bool),
-    Duration(Selector, String),
-    Build(Vec<pause::Offer>),
-}
-
-impl Prompt {
-    pub fn text(&self) -> String {
-        match self {
-            Self::All(true) => "Resume all Aeon runs? [y/N]".into(),
-            Self::All(false) => "Pause all Aeon runs? [y/N]".into(),
-            Self::Duration(_, s) => {
-                format!("Pause for (50m, 2h, blank until resumed) {s}_  Enter / Esc")
-            }
-            Self::Build(offers) => {
-                let o = &offers[0];
-                format!("Pause build {} #{} separately? [y/N]", o.name, o.pid)
-            }
-        }
-    }
-}
-
-impl Snapshot {
-    fn pause_key(&mut self) {
-        match &self.view.selected {
-            None | Some(Pick::Provider(_)) => {
-                self.view.pause = Some(Prompt::All(self.pauses.all.is_some()))
-            }
-            Some(Pick::Job(_, id)) => {
-                let run = id.parse().ok().and_then(|pid| jobs::managed(self, pid));
-                if let Some(run) = run {
-                    let selector = Selector::Run(run.id.clone());
-                    if run.paused {
-                        self.submit_pause(selector, true, None);
-                    } else {
-                        self.view.pause = Some(Prompt::Duration(selector, String::new()));
-                    }
-                } else {
-                    self.view.said =
-                        Some("not paused, started elsewhere or no separate run".into());
-                }
-            }
-            Some(Pick::App(_)) => self.view.said = Some("not paused, started elsewhere".into()),
-            _ => self.view.said = Some("Select a running job or a provider".into()),
-        }
-    }
-
-    fn submit_pause(&mut self, selector: Selector, resume: bool, ms: Option<u64>) {
-        self.view.wants.push(Errand::Pause(pause::Command {
-            selector,
-            resume,
-            ms,
-        }));
-        self.view.said = Some(if resume { "Resuming..." } else { "Pausing..." }.into());
-    }
-
-    fn answer_pause(&mut self, prompt: Prompt, code: u8) {
-        let yes = matches!(code, b'y' | b'Y');
-        match prompt {
-            Prompt::All(true) if yes => self.submit_pause(Selector::All, true, None),
-            Prompt::All(false) if yes => {
-                self.view.pause = Some(Prompt::Duration(Selector::All, String::new()))
-            }
-            Prompt::All(_) => (),
-            Prompt::Duration(selector, mut s) => {
-                match code {
-                    ESC => return,
-                    ENTER | 10 => {
-                        let ms = pause::duration(&s);
-                        if s.is_empty() || ms.is_some() {
-                            return self.submit_pause(selector, false, ms);
-                        }
-                        self.view.said = Some("Use a positive time such as 50m or 2h".into());
-                    }
-                    8 | 127 => {
-                        s.pop();
-                    }
-                    b'0'..=b'9' | b'h' | b'm' | b's' if s.len() < 16 => s.push(char::from(code)),
-                    _ => (),
-                }
-                self.view.pause = Some(Prompt::Duration(selector, s));
-            }
-            Prompt::Build(mut offers) => {
-                if code == ESC {
-                    return;
-                }
-                let offer = offers.remove(0);
-                if yes {
-                    self.view.wants.push(Errand::Build(offer));
-                }
-                if !offers.is_empty() {
-                    self.view.pause = Some(Prompt::Build(offers));
-                }
-            }
-        }
-    }
-}
+pub(super) use super::hold::Prompt;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(super) enum Sort {
@@ -120,16 +22,32 @@ pub(super) enum Sort {
     Usual,
 }
 
+impl Sort {
+    /// The orders of the agents, as `s` goes through them.
+    pub const ALL: [Self; 4] = [Self::Cpu, Self::Memory, Self::Time, Self::Usual];
+
+    /// The one after this, or the one before it.
+    pub fn step(self, next: bool) -> Self {
+        let all = Self::ALL;
+        let at = all.iter().position(|s| *s == self).unwrap_or(0);
+        all[(at + if next { 1 } else { all.len() - 1 }) % all.len()]
+    }
+}
+
 #[derive(Default)]
 pub(super) struct View {
     /// The panels, on a terminal that can show them.
     pub board: Option<super::board::Board>,
     pub selected: Option<Pick>,
     pub pause: Option<Prompt>,
+    /// The first look said whether a pause is on that nothing ends.
+    pub pause_seen: bool,
     pub form: Option<super::feedback::Form>,
     /// The windows of the settings, while they are open.
     pub settings: Option<super::windows::Settings>,
     pub sort: Sort,
+    /// The order of the agents is turned round.
+    pub reversed: bool,
     pub filter: String,
     pub editing: bool,
     /// Providers whose rows are folded into their own.
@@ -147,6 +65,8 @@ pub(super) struct View {
     pub follow: bool,
     pub detail: Option<Vec<String>>,
     pub detail_state: Option<String>,
+    /// The processes of the open details, as a table.
+    pub procs: super::procs::Shown,
     /// The first line of the help shown, while it is open.
     pub help: Option<usize>,
     /// The first line of the ledger's page shown, while it is open.
@@ -165,6 +85,10 @@ pub(super) struct View {
     pub accounts: super::accounts::Accounts,
     /// What such a reading found that no store holds, for the next look.
     pub found: Vec<crate::sessions::Quota>,
+    /// What F12 asked of the next look: the admin readings on, or off.
+    pub admin: Option<bool>,
+    /// F12 without the rights: have the system ask for them.
+    pub ask: bool,
     /// How often the figures are read, and how long that takes when longer.
     pub delay: super::delay::Delay,
     pub late: Option<std::time::Duration>,
@@ -182,6 +106,8 @@ pub(super) struct View {
     pub tail: Option<(crate::Agent, Vec<String>)>,
     /// The agents whose action logs are being read.
     pub reading: Vec<crate::Agent>,
+    /// `b` was pressed: the window is let go and the view goes on without.
+    pub leave: bool,
 }
 
 /// What a key does.
@@ -190,6 +116,8 @@ pub(super) enum Act {
     Help,
     Actions,
     Freeze,
+    /// End the processes of a run and let it go on later; no key of its own.
+    Hibernate,
     Halt,
     Strike,
     Priority,
@@ -208,11 +136,15 @@ pub(super) enum Act {
     Search,
     FoldAll,
     Sort,
+    /// Turn the order round.
+    Reverse,
     Details,
     Fold,
     Stop,
     Back,
     Quit,
+    /// Let the window go and stay in the background.
+    Leave,
     Up,
     Down,
     PageUp,
@@ -230,6 +162,8 @@ pub(super) enum Act {
     Reload,
     /// The ledger's page.
     Ledger,
+    /// Admin mode: the readings that need the rights of the system.
+    Admin,
 }
 
 pub(super) struct Key {
@@ -263,9 +197,10 @@ pub(super) const ESC: u8 = 27;
 pub(super) const CTRL_C: u8 = 3;
 pub(super) const F10: u8 = F0 + 10;
 
-/// In the order of the two bars.
+/// Every key of both views, as the help lists them. What only the panels
+/// have is in [`PANES`].
 #[rustfmt::skip]
-pub(super) const KEYS: [Key; 37] = [
+pub(super) const KEYS: [Key; 40] = [
     key(Act::Help, &[F0 + 1, b'?', b'h'], "F1", "F1 ? h", "this list; again to close it"),
     key(Act::Search, &[F0 + 2, b'/'], "F2", "F2 /", "only providers with the typed text; Enter keeps, Esc clears"),
     key(Act::Actions, &[F0 + 3], "F3", "F3", "Actions for the row: Left/Right, Enter; F3 or Esc closes"),
@@ -275,21 +210,24 @@ pub(super) const KEYS: [Key; 37] = [
     key(Act::Back, &[ESC], "Esc", "Esc", "back from a second line, the details or this list"),
     key(Act::Priority, &[F0 + 9], "F9", "F9", "pause or resume a run, or all. Actions: priority. View: settings"),
     key(Act::Quit, &[F10, b'q', b'Q', CTRL_C], "F10", "F10 q Ctrl-C", "quit; with Actions open F10 is Slow"),
+    key(Act::Admin, &[F0 + 12], "F12", "F12", "admin mode, on or off: the system asks for a helper that reads"),
     key(Act::Freeze, &[F0 + 6], "F6", "F6", "Actions: freeze the run, or let it go on. View: sort by CPU"),
     key(Act::Halt, &[F0 + 7], "F7", "F7", "Actions: halt the run; asks first. View: collapse"),
     key(Act::Strike, &[F0 + 8], "F8", "F8", "Actions: strike, restore or review it. View: expand tree"),
     // Its code is the one of Quit: the Actions line takes it first.
     key(Act::Slow, &[], "F10", "F10", "Actions: 25% of the processor for the run, or full speed"),
-    key(Act::Sort, b"s", "s", "s", "sort by CPU, or by memory"),
+    key(Act::Sort, b"s", "s", "s", "sort by CPU, by memory, by time, or as usual"),
+    key(Act::Reverse, b"r", "r", "r", "reverse that order"),
     key(Act::FoldAll, b"p", "p", "p", "collapse every provider, or expand all"),
     key(Act::Feedback, b"f", "f", "f", "strike, restore or review a run; Up/Down choose a run"),
     key(Act::Runs(Outcome::Landed), b"n", "n", "n", "the runs that landed today; there 1, 7 and 0 choose the days"),
     key(Act::Runs(Outcome::Failed), b"i", "i", "i", "the runs that failed today: judged so, or ended by an error"),
     key(Act::Runs(Outcome::Lost), b"t", "t", "t", "the runs that were lost today (a day begins at 00:00 UTC)"),
     key(Act::Runs(Outcome::LeftOut), b"l", "l", "l", "the runs left out; there f restores, strikes or reviews one"),
-    key(Act::Ledger, b"d", "d", "d", "the ledger: who writes to it and who signed; again to go back"),
+    key(Act::Ledger, b"d", "d", "d", "the ledger: who writes to it, and who signed"),
     key(Act::Fold, b" ", "Space", "Space", "collapse or expand the provider, or the selected line's runs"),
     key(Act::Stop, b"x", "x", "x", "stop the selected orphan, leftover or stalled run; asks first"),
+    key(Act::Leave, b"b", "b", "b", "leave Aeon in the background; `aeon top` brings it back"),
     key(Act::Up, &[UP, b'k'], "Up", "Up k", "the row above"),
     key(Act::Down, &[DOWN, b'j'], "Down", "Down j", "the row below"),
     key(Act::Left, &[LEFT], "Left", "Left", "collapse the provider; elsewhere, go to the row it belongs to"),
@@ -317,32 +255,6 @@ pub(super) fn act(code: u8) -> Option<Act> {
     found.map(|k| k.act)
 }
 
-/// What the bar calls a key now; None where it would do nothing.
-pub(super) fn label(s: &Snapshot, act: Act) -> Option<String> {
-    let v = &s.view;
-    let label = match act {
-        Act::Help => "Help".into(),
-        Act::Quit => "Quit".into(),
-        _ if v.confirm.is_some() => return None,
-        Act::Back if v.help.is_some() || v.detail.is_some() || v.page.is_some() => "Back".into(),
-        Act::Back if v.window.is_some() || v.settings.is_some() => "Back".into(),
-        _ if v.page.is_some() || v.window.is_some() || v.settings.is_some() => return None,
-        Act::Back if v.editing => "Clear".into(),
-        Act::Details if v.editing && v.help.is_none() => "Keep".into(),
-        Act::Actions if v.help.is_none() && !v.editing => {
-            v.selected.as_ref()?;
-            "Actions".into()
-        }
-        _ if v.help.is_some() || v.detail.is_some() || v.editing => return None,
-        Act::Priority if v.pause.is_none() => "Pause".into(),
-        Act::Search => "Search".into(),
-        Act::View => "View".into(),
-        Act::Reload if v.accounts.on() => "Reload".into(),
-        _ => return None,
-    };
-    Some(label)
-}
-
 pub(super) fn all_folded(s: &Snapshot, rows: &[jobs::Row]) -> bool {
     rows.iter()
         .filter(|r| r.level == 0 && r.children)
@@ -365,75 +277,68 @@ pub(super) fn scrolled(act: Option<Act>, at: usize, lines: usize, height: usize)
     to.min(last)
 }
 
-/// The keys as the help shows them.
-pub(super) fn help() -> Vec<String> {
-    let mut lines = vec!["Aeon keys".to_owned()];
-    lines.extend(KEYS.iter().map(|k| format!("{:<13}{}", k.names, k.help)));
-    lines
-}
-
-pub(super) fn wrapped_help(size: (u16, u16)) -> Vec<String> {
-    let mut lines = Vec::new();
-    for line in help() {
-        super::panes::wrap(&mut lines, &line, super::panes::width(size));
-    }
-    lines
-}
-
-/// The keys the panels have, or that do something else there.
+/// What the mouse does, in both views.
 #[rustfmt::skip]
-const BOARD: [(&str, &str); 17] = [
-    ("Tab", "from the agents to the events, the ledger, and back"),
-    ("c o a e d", "select a panel: computer, providers, agents, events, ledger"),
-    ("1 2 3 4 5", "show or hide a panel"),
-    ("Enter", "inspect the selected task, chat, event, provider or writer: opens over the providers"),
-    ("click", "a row, to inspect it"),
-    ("drag", "a border between two panels, to resize them; the sizes are remembered"),
-    ("0", "the panels back to their own sizes"),
-    ("wheel", "scroll what is under the mouse; the scroll bar can be dragged, too"),
-    ("click", "a panel's name to select it, < and > to sort it, the theme to change it"),
-    ("Esc", "close the inspector"),
-    ("J K", "scroll the inspector, also PgDn and PgUp"),
-    ("Up Down", "the row above or below; k and j do the same"),
-    ("Left Right", "sort the selected panel by something else; s goes on, too"),
-    ("r", "reverse the order"),
-    ("Space", "collapse or expand the provider, or the selected line's runs"),
-    ("m", "choose the colours: the arrows show each at once, Enter keeps it"),
-    ("+ = -", "read the figures 100 ms less or more often; the keypad's do, too"),
+const MOUSE: [(&str, &str); 3] = [
+    ("click", "an entry of the bars does what its key does; so does a count"),
+    ("click", "a row: feedback on it, or its details in the panels"),
+    ("wheel", "the row above or below; in the panels, where the mouse is"),
 ];
 
-/// The help of the panels: their own keys, then the others.
-pub(super) fn board_help(size: (u16, u16)) -> Vec<String> {
-    let own = [
-        Act::Ledger,
-        Act::Details,
-        Act::Back,
-        Act::Up,
-        Act::Down,
-        Act::Left,
-        Act::Right,
-        Act::Sort,
-        Act::Fold,
-        Act::LineDown,
-        Act::LineUp,
-        Act::Longer,
-        Act::Shorter,
-        Act::PageUp,
-        Act::PageDown,
-    ];
-    let others = KEYS.iter().filter(|k| !own.contains(&k.act));
-    let others = others.map(|k| (k.names, k.help));
-    let room = usize::from(size.0).saturating_sub(4 + 14);
+/// The heading of what only the panels have.
+pub(super) const PANES_TITLE: &str = "Panes (--look)";
+
+/// What only the panels have: selecting, showing, hiding and resizing their
+/// panes, and the colours.
+#[rustfmt::skip]
+const PANES: [(&str, &str); 8] = [
+    ("Tab", "from the agents to the events, the ledger, and back"),
+    ("c o a e d", "select a pane: computer, providers, agents, events, ledger"),
+    ("1 2 3 4 5", "show or hide a pane"),
+    ("0", "the panes back to their own sizes"),
+    ("drag", "a border between two panes, to resize them; the sizes are remembered"),
+    ("click", "a pane's name to select it, < and > to sort it, the theme to change it"),
+    ("Left Right s", "in a pane but the agents': sort it by something else; r reverses it"),
+    ("m", "choose the colours: the arrows show each at once, Enter keeps it"),
+];
+
+/// The cells of a key's names in the help.
+const NAMES: usize = 13;
+
+/// The help in lines of at most `width` cells. All keys come from one table
+/// and read the same in both views; what only the panels have follows under
+/// a heading of its own.
+pub(super) fn help(width: usize, panels: bool) -> Vec<String> {
+    let all = KEYS.iter().map(|k| (k.names, k.help)).chain(MOUSE);
+    let panes = [("", ""), (PANES_TITLE, "")].into_iter().chain(PANES);
+    let panes = panes.filter(|_| panels);
+    let room = width.saturating_sub(NAMES);
     let mut lines = Vec::new();
-    for (names, help) in BOARD.into_iter().chain(others) {
+    for (names, text) in all.chain(panes) {
+        if text.is_empty() {
+            lines.push(names.to_owned());
+            continue;
+        }
         let mut parts = Vec::new();
-        super::panes::wrap(&mut parts, help, room);
+        super::panes::wrap(&mut parts, text, room);
         for (i, part) in parts.iter().enumerate() {
             let names = if i == 0 { names } else { "" };
-            lines.push(format!("{names:<14}{part}"));
+            lines.push(format!("{names:<NAMES$}{part}"));
         }
     }
     lines
+}
+
+/// The help of the plain table, under its title.
+pub(super) fn wrapped_help(size: (u16, u16)) -> Vec<String> {
+    let mut lines = vec!["Aeon keys".to_owned()];
+    lines.extend(help(super::panes::width(size), false));
+    lines
+}
+
+/// The help of the panels, in their window.
+pub(super) fn board_help(size: (u16, u16)) -> Vec<String> {
+    help(usize::from(size.0).saturating_sub(4), true)
 }
 
 /// Bytes from the terminal to key codes. A sequence may arrive in pieces.
@@ -660,12 +565,8 @@ impl Snapshot {
     /// Whether the key ends the view.
     pub(super) fn handle(&mut self, code: u8, logs: &std::path::Path) -> bool {
         self.view.said = None;
-        if let Some(prompt) = self.view.pause.take() {
-            if code == CTRL_C || code == F10 {
-                return true;
-            }
-            self.answer_pause(prompt, code);
-            return false;
+        if let Some(ends) = self.hold_key(code, logs) {
+            return ends;
         }
         if self.view.form.is_some() || self.view.settings.is_some() {
             if code == CTRL_C || code == F10 {
@@ -708,6 +609,10 @@ impl Snapshot {
         }
         match act {
             Some(Act::Quit) => return true,
+            Some(Act::Leave) => {
+                self.view.leave = true;
+                return false;
+            }
             Some(Act::Help) => {
                 self.close_menu();
                 self.view.help = match self.view.help {
@@ -783,10 +688,11 @@ impl Snapshot {
                 self.reconcile();
             }
             Act::Sort => {
-                v.sort = match v.sort {
-                    Sort::Cpu => Sort::Memory,
-                    Sort::Memory | Sort::Time | Sort::Usual => Sort::Cpu,
-                };
+                v.sort = v.sort.step(true);
+                v.follow = true;
+            }
+            Act::Reverse => {
+                v.reversed ^= true;
                 v.follow = true;
             }
             Act::Details | Act::Back => {
@@ -812,9 +718,16 @@ impl Snapshot {
             Act::Fold | Act::FoldAll | Act::Left | Act::Right if v.detail.is_none() => {
                 self.fold(act)
             }
+            // In the details Space opens the row of the idle processes, or
+            // closes it again.
+            Act::Fold => {
+                v.procs.toggle();
+                self.refresh_detail();
+            }
             Act::Longer => v.delay = v.delay.longer(),
             Act::Shorter => v.delay = v.delay.shorter(),
             Act::Reload => v.said = v.accounts.reload(),
+            Act::Admin => self.admin_key(),
             Act::Rarer | Act::Sooner => {
                 if let Some(pick) = v.selected.clone() {
                     self.view.said =
@@ -1007,9 +920,17 @@ mod tests {
         s.resize((79, 24));
         let frame = render(&s).0;
         assert!(
-            frame.starts_with("Codex #7\r\nState active\r\nCPU 25.0%\r\nBalance unknown  "),
+            frame.starts_with("Codex #7\r\nState active\r\nBalance unknown  "),
             "{frame}"
         );
+        // Its CPU stands in the table of its processes, under the heading.
+        let table: Vec<_> = frame
+            .lines()
+            .skip_while(|l| !l.contains("PROCESS"))
+            .collect();
+        let cpu = table[0].find("CPU").unwrap() + 3;
+        assert!(table[1][..cpu].ends_with(" 25.0%"), "{frame}");
+        assert!(table[2][..cpu].ends_with(" 25.0%"), "{frame}");
         assert!(!frame.contains("Page "));
         s.resize((79, 23));
         assert!(render(&s).0.contains("Page 2/7"));
@@ -1099,10 +1020,9 @@ mod tests {
         ] {
             assert_eq!(act(codes(bytes)[0]), Some(does), "{bytes:?}");
         }
-        // F11 and F12 are known and do nothing.
-        for bytes in [b"\x1b[23~", b"\x1b[24~"] {
-            assert_eq!(act(codes(bytes)[0]), None, "{bytes:?}");
-        }
+        // F11 is known and does nothing; F12 is admin mode.
+        assert_eq!(act(codes(b"\x1b[23~")[0]), None);
+        assert_eq!(act(codes(b"\x1b[24~")[0]), Some(Act::Admin));
         // With Shift or Ctrl, and what no key sends: nothing, and no letters.
         for bytes in [
             b"\x1b[1;2P".as_slice(),
@@ -1318,17 +1238,29 @@ mod tests {
             assert!(bar.replace(['[', ']'], "").chars().count() < usize::from(width));
             bar
         };
-        let full = "F1[ Help ] F2[ Search ] F3[ Actions ] F4[ View ] F9[ Pause ] F10[ Quit ] ";
+        let full = "F1[ Help ] F2[ Search ] F3[ Actions ] F4[ View ] F9[ Pause ] F12[ Admin ] +/-[ 2000ms ] Enter[ Details ] F10[ Quit ] ";
         for (width, expected) in [
             (150, full),
-            (80, full),
+            (100, full),
+            // Shorter words before a missing key.
+            (
+                91,
+                "F1[ Help ] F2[ Find ] F3[ Act ] F4[ View ] F9[ Pause ] F12[ Admin ] +/-[ 2000ms ] Enter[ Info ] F10[ Quit ] ",
+            ),
+            (
+                80,
+                "F1[ Help ] F2[ Find ] F3[ Act ] F4[ View ] F9[ Pause ] +/-[ 2000ms ] Enter[ Info ] F10[ Quit ] ",
+            ),
+            (
+                60,
+                "F1[ Help ] F2[ Find ] F3[ Act ] F9[ Pause ] Enter[ Info ] F10[ Quit ] ",
+            ),
             (
                 50,
-                "F1[Help ]F2[Search ]F3[Actions ]F4[View ]F9[Pause ]F10[Quit ]",
+                "F1[ Help ] F3[ Act ] F9[ Pause ] Enter[ Info ] F10[ Quit ] ",
             ),
-            // Shorter words before a missing key.
-            (40, "F1[Help ]F2[Find ]F3[Act ]F9[Pause ]F10[Quit ]"),
-            (30, "F1[Help ]F3[Act ]F9[Pause ]F10[Quit ]"),
+            (40, "F1[ Help ] F3[ Act ] F9[ Pause ] F10[ Quit ] "),
+            (30, "F1[ Help ] F9[ Pause ] F10[ Quit ] "),
             (17, "F1[Help ]F10[Quit ]"),
         ] {
             assert_eq!(bar(&mut s, width), expected, "{width}");
@@ -1336,7 +1268,7 @@ mod tests {
         // What a key does depends on where the view is.
         send(&mut s, b"\r");
         let back = "F1[ Help ] Esc[ Back ] F10[ Quit ] ";
-        let detail = "F1[ Help ] F3[ Actions ] Esc[ Back ] F10[ Quit ] ";
+        let detail = "F1[ Help ] F3[ Actions ] +/-[ 2000ms ] Esc[ Back ] F10[ Quit ] ";
         assert_eq!(bar(&mut s, 150), detail);
         send(&mut s, b"?");
         assert_eq!(bar(&mut s, 150), back);
@@ -1431,7 +1363,8 @@ mod tests {
         for _ in 0..99 {
             send(&mut s, b"j");
         }
-        assert!(render(&s).0.contains("a minute more often"));
+        let end = render(&s).0;
+        assert!(end.contains("the mouse is"), "{end}");
         assert!(!s.handle(b' ', Path::new("")) && s.view.folded.is_empty());
     }
 }

@@ -16,7 +16,7 @@ use crate::names::agent_name;
 use crate::{
     ledger::own::{At, Fact, Facts, Outcome, Split, between},
     run::explain,
-    store::kept::{Kept, database},
+    store::kept::Kept,
     strike::{NO_AGENT, Strikes},
     words, zone,
 };
@@ -144,7 +144,7 @@ impl Ends {
         strikes: &Option<Arc<Strikes>>,
     ) -> Arc<Outcomes> {
         let facts = state.and_then(|dir| {
-            let files = database(&crate::store::ledger_db(dir));
+            let files = crate::ledger::source::db_stamp(dir);
             let read = || tables(dir).map(Arc::new);
             self.facts.get(files, String::new(), read).clone()
         });
@@ -451,7 +451,7 @@ impl Snapshot {
                 (window.span, window.open) = (span.unwrap_or_default(), false);
                 self.step(|_, _| 0);
             }
-            Some(Act::Quit | Act::Help | Act::Longer | Act::Shorter) => return false,
+            Some(Act::Quit | Act::Leave | Act::Help | Act::Longer | Act::Shorter) => return false,
             Some(Act::Back) if window.open => window.open = false,
             Some(Act::Back) => self.view.window = None,
             Some(Act::Details) => {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Antigravity dispatches expose run totals and independent plan readings.
 //! Gemini CLI chat files belong to a different client.
-use super::{Report, Session, SessionAdapter, Span, Summary, Usage, entries, label};
+use super::{Report, Session, SessionAdapter, Span, Summary, Usage, label};
 use crate::ledger::Replay;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -45,11 +45,9 @@ fn summary(row: &Value) -> Option<Summary> {
 impl SessionAdapter for GeminiAg {
     fn scan(&self, home: &Path, since: Option<DateTime<Utc>>) -> io::Result<Report> {
         let mut replay = Replay::default();
-        for path in entries(&crate::store::ledger_dir(home), false)? {
-            if path.extension().is_some_and(|e| e == "jsonl")
-                && path.file_name().is_some_and(|n| n != "cli-updates.jsonl")
-            {
-                replay.append(BufReader::new(File::open(path)?))?;
+        for file in crate::ledger::source::live(home)? {
+            if !file.linked && file.name != "records/cli-updates.jsonl" {
+                replay.append(BufReader::new(file.open()?))?;
             }
         }
         let mut ledger = replay.finish();
@@ -213,6 +211,20 @@ fn footer(path: &Path, id: &str, report: &mut Report) -> io::Result<Summary> {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    /// What lies in another place is not this ledger.
+    #[cfg(unix)]
+    #[test]
+    fn records_behind_a_link_are_not_scanned() {
+        let home = crate::scratch::test_dir("gemini-linked");
+        let dir = crate::store::ledger_dir(&home);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(home.join("other.jsonl"), "no record\n").unwrap();
+        std::os::unix::fs::symlink(home.join("other.jsonl"), dir.join("a.jsonl")).unwrap();
+        assert_eq!(GeminiAg.scan(&home, None).unwrap().malformed, 0);
+        std::fs::write(dir.join("b.jsonl"), "no record\n").unwrap();
+        assert_eq!(GeminiAg.scan(&home, None).unwrap().malformed, 1);
+    }
 
     #[test]
     fn is_gemini_accepts_its_agents() {

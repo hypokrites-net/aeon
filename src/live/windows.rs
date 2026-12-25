@@ -20,6 +20,8 @@ pub(super) enum Over {
     Help,
     Settings,
     Colours,
+    /// What F9 asks or lists.
+    Pause,
 }
 
 /// What the settings are now, read beside the view.
@@ -264,6 +266,9 @@ impl Snapshot {
     /// The window that is open over all else.
     pub(super) fn over(&self) -> Option<(Over, Window)> {
         let v = &self.view;
+        if let Some(window) = self.hold_window() {
+            return Some((Over::Pause, window));
+        }
         if let Some(form) = &v.form {
             return Some((Over::Record, form.window(self)));
         }
@@ -324,6 +329,7 @@ impl Snapshot {
     /// What the owner of a window makes of what was meant.
     pub(super) fn over_meant(&mut self, over: Over, meant: Meant, logs: &Path) {
         match over {
+            Over::Pause => self.hold_meant(meant),
             Over::Record => self.form_meant(meant, logs),
             Over::Help => match meant {
                 Meant::At(to) => self.view.help = Some(to),
@@ -431,10 +437,6 @@ impl Snapshot {
         let Some((over, window)) = self.over() else {
             return false;
         };
-        // The menu beneath the keys is theirs, too.
-        if over == Over::Help && matches!(hit, Some(Hit::Menu(_) | Hit::Less | Hit::More)) {
-            return false;
-        }
         self.view.said = None;
         self.over_meant(over, window.click(hit), logs);
         true

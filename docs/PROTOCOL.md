@@ -237,6 +237,16 @@ A mark is the first six hexadecimal digits of SHA-256 over `aeon-mark/1`, the sa
 
 A `probe` whose figure and reset are those of the last one of its agent and window is not written. The next that is has `held`: `used_pct`, `resets_at`, `source` and `until`, the time the figure before was read last.
 
+### Chats
+
+The start of a conversation of `aeon chat` is an event of the kind `chat` in `records/records.jsonl`:
+
+```json
+{"effort":"high","event":"chat","host_id":"desk#1","label":"Aeon @ 1a2b3c4d","model":"model-a","provider":"Claude","session":"0b6a3c1e-5d2f-4a7b-9c8d-1e2f3a4b5c6d","ts":"2026-12-24T08:00:00Z","what":"start"}
+```
+
+`session` is the ID of the session at the provider's own tool and `label` what it is called there: `Aeon @ ` and the first eight characters of the ledger's ID. `model` and `effort` are those it began with, absent where the tool took its own. `what` is `start`, or `moved` when the tool went on with the conversation under another ID; `from` is then the ID before. No record holds a word of what was asked or answered.
+
 ### Outside notes
 
 `aeon ledger anchor` keeps the head in files outside of the state dir, one JSON object per line, canonical and in ASCII:

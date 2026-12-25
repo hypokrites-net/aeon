@@ -917,7 +917,7 @@ fn a_log_with_a_damaged_line_takes_no_decision_away() {
     s.run("r", "small", Some("orch"));
     let path = s.root.join(Log::Events.name());
     let mut log = Signed {
-        path: path.clone(),
+        root: s.root.clone(),
         keys: s.keys.clone(),
     };
     let event = json!({"specversion": "1.0", "type": "x", "id": "x", "source": "/x"});
@@ -1007,7 +1007,7 @@ fn a_record_is_written_also_without_the_machines_signature() {
     use crate::protocol::bus::{Signed, Sink};
     let s = State::begun("unsigned");
     let mut log = Signed {
-        path: s.root.join(Log::Events.name()),
+        root: s.root.clone(),
         keys: s.keys.clone(),
     };
     let end = |run: &str, state: &str| {

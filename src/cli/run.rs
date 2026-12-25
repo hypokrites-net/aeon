@@ -19,6 +19,14 @@ pub fn parse(words: Words) -> Result<Mode, CliError> {
             json: words.on("--json"),
         });
     }
+    // What `aeon wake` starts: the run that sleeps is all it is told.
+    if words.on("--wake") {
+        words.only("--wake", &["--when-due"])?;
+        return Ok(Mode::Wake {
+            id: words.one()?,
+            due: words.on("--when-due"),
+        });
+    }
     words.bare()?;
     let patterns = words.all("--error-pattern");
     let patterns = patterns.map(|p| words::text("--error-pattern", p));

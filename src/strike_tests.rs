@@ -380,7 +380,7 @@ fn every_figure_skips_a_struck_run_and_says_so() {
         found.unwrap().data(&root, Some(day)).unwrap()
     };
     let input = crate::profile::Inputs {
-        ledger: crate::store::ledger_dir(&root),
+        root: root.to_path_buf(),
         benchmarks: crate::store::benchmarks(&root),
     };
     // (name, the figure, where the document says what was left out)
@@ -534,7 +534,7 @@ fn an_agent_with_only_struck_runs_is_not_measured() {
     let root = state("strike-only", &ledger());
     call(&root, "only --reason x").unwrap();
     let input = crate::profile::Inputs {
-        ledger: crate::store::ledger_dir(&root),
+        root: root.to_path_buf(),
         benchmarks: crate::store::benchmarks(&root),
     };
     let d = crate::profile::build(&input, None).unwrap();
@@ -588,7 +588,7 @@ fn the_heat_cell_of_an_unmeasured_agent_says_so() {
     let root = state("strike-heat", &rows);
     call(&root, "only --reason x").unwrap();
     let input = crate::profile::Inputs {
-        ledger: crate::store::ledger_dir(&root),
+        root: root.to_path_buf(),
         benchmarks: crate::store::benchmarks(&root),
     };
     let brief = &crate::profile::build(&input, None).unwrap()["brief"];
@@ -933,6 +933,12 @@ fn batch_preview_matches_apply_and_undo() {
     assert_eq!(ask(&filters.join(" "))["sample"], json!(["lost"]));
     let preview = ask("--agent Codex");
     assert_eq!(before, records(&root));
+    // The same out of the tables, and they stay as they are.
+    crate::ledger::db::build(&root).unwrap();
+    let tables = || fs::read(crate::store::ledger_db(&root)).unwrap();
+    let was = tables();
+    assert_eq!(ask("--agent Codex")["figures"], preview["figures"]);
+    assert!(tables() == was);
     let saved = ask("--agent Codex --yes");
     assert_eq!(preview["sample"], saved["struck"]);
     assert_eq!(preview["figures"], saved["figures"]);

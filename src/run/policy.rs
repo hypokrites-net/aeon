@@ -2,13 +2,14 @@
 //! Schema-1 run policies. Paths are lexical and interpreted on the logged OS.
 //! model_call.cost_usd and spend.cost_usd are charges. spend_usd and
 //! end.cost_usd are running totals, never added to the same charges twice.
+use crate::ledger::source;
 use crate::names::agent_name;
+use crate::store::kept::Stamp;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
-use std::time::SystemTime;
 
 pub(super) type Flag = &'static str;
 /// When a flag was raised, and what shows it; None where the run as a whole
@@ -214,41 +215,25 @@ fn nonnegative(value: &Value) -> Option<f64> {
     value.as_f64().filter(|n| *n >= 0.)
 }
 
-/// A file with its length and time of change.
-type Stamp = (std::path::PathBuf, u64, Option<SystemTime>);
-
 // Reuse one replay across logs and watch ticks until a manifest changes.
 #[derive(Default)]
 pub(super) struct Quotas {
-    files: Vec<Stamp>,
-    stored: Option<Stamp>,
+    files: Vec<source::Live>,
+    stored: Stamp,
     ledger: crate::ledger::Ledger,
 }
 
 impl Quotas {
     /// Replay the recorded ledger in the state dir `state`.
     pub(super) fn refresh(&mut self, state: &Path) -> io::Result<()> {
-        let dir = crate::store::ledger_dir(state);
-        let mut files = Vec::new();
-        if dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            for entry in fs::read_dir(dir)?.take(100_000) {
-                let entry = entry?;
-                let path = entry.path();
-                if path.extension().is_some_and(|s| s == "jsonl") && entry.file_type()?.is_file() {
-                    // Windows directory entries can lag while a writer holds the file open.
-                    let meta = path.symlink_metadata()?;
-                    files.push((path, meta.len(), meta.modified().ok()));
-                }
-            }
-        }
-        files.sort();
+        let mut files = source::live(state)?;
+        files.retain(|file| !file.linked);
         // `aeon run` puts its plan readings into records.db.
-        let db = crate::store::ledger_db(state);
-        let stored = db.metadata().ok().map(|m| (db, m.len(), m.modified().ok()));
+        let stored = source::db_stamp(state);
         if files != self.files || stored != self.stored {
             let mut replay = crate::ledger::Replay::default();
-            for (path, len, _) in &files {
-                replay.append(BufReader::new(File::open(path)?.take(*len)))?;
+            for file in &files {
+                replay.append(BufReader::new(file.open()?.take(file.len)))?;
             }
             self.ledger = replay.finish();
             crate::ledger::newest::merge_ledger(&mut self.ledger, state);
@@ -420,6 +405,7 @@ mod tests {
     use crate::run::evaluate::tests::{check, printed};
     use crate::run::log;
     use crate::run::watchdog::{Limits, State};
+    use std::fs;
 
     fn policy_log(action: Value, duration: u64, after: u64, expected: Option<(&str, Value)>) {
         let root = crate::scratch::test_dir("policy");
@@ -839,5 +825,22 @@ mod tests {
             json!({"command":"dir with spaces/tool.exe a","argv":["dir with spaces/tool.exe","a"]});
         assert!(forbidden(&event, &rules));
         assert!(!forbidden(&json!({"command":"toolbox tool"}), &rules));
+    }
+
+    /// What lies in another place is not this ledger.
+    #[cfg(unix)]
+    #[test]
+    fn records_behind_a_link_are_not_counted() {
+        let root = crate::scratch::test_dir("policy-linked");
+        let dir = crate::store::ledger_dir(&root);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(root.join("other.jsonl"), "no record\n").unwrap();
+        std::os::unix::fs::symlink(root.join("other.jsonl"), dir.join("a.jsonl")).unwrap();
+        let mut quotas = Quotas::default();
+        quotas.refresh(&root).unwrap();
+        assert_eq!((quotas.files.len(), quotas.ledger.malformed), (0, 0));
+        fs::write(dir.join("b.jsonl"), "no record\n").unwrap();
+        quotas.refresh(&root).unwrap();
+        assert_eq!((quotas.files.len(), quotas.ledger.malformed), (1, 1));
     }
 }

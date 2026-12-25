@@ -4,7 +4,8 @@
 
 use super::check::Witness;
 use super::follow::Note;
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use crate::ledger::source;
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -24,15 +25,10 @@ pub(crate) fn remember(conn: &Connection, root: &Path) -> rusqlite::Result<()> {
     Ok(())
 }
 
-fn open(root: &Path) -> Option<Connection> {
-    let db = crate::store::ledger_db(root);
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    Connection::open_with_flags(db, flags).ok()
-}
-
 /// The last record records.db knows of.
 pub(super) fn witness(root: &Path) -> Option<Witness> {
-    let row = open(root)?
+    let row = source::db(root)
+        .ok()?
         .query_row("SELECT number, hash FROM chain_head", [], |r| {
             Ok((r.get::<_, i64>(0)?, r.get(1)?))
         })
@@ -80,7 +76,7 @@ fn rows(conn: &Connection, table: &str, columns: &str) -> rusqlite::Result<Rows>
 /// has read, and compare. None when they say the same, when there is no
 /// records.db, or when it has not read all events yet.
 pub(super) fn compare(root: &Path) -> Option<String> {
-    let old = open(root)?;
+    let old = source::db(root).ok()?;
     let advice = "aeon ledger build makes it anew from the records";
     let again = match crate::ledger::own::index_again(root, &old) {
         Ok(again) => again?,

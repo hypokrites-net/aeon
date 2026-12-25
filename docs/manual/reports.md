@@ -49,7 +49,9 @@ It covers Monday to `--day`, or to today.
 
 ### agent
 
-How did one agent do, run by run? It needs `--agent NAME` and covers Monday
+How did one agent do, run by run? Each run has `wall_s`, its real time, and
+where the record of its end tells it `active_s`, the time without pauses
+and freezes (else `null`). It needs `--agent NAME` and covers Monday
 to `--day`, or to today, and that last day by itself. It
 adds what the agent is good and bad at from all records.
 

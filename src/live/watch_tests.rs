@@ -53,10 +53,63 @@ struct Stage {
     looks: Receiver<Question>,
     beats: Receiver<Vec<Lifetime>>,
     errands: Receiver<Errand>,
+    /// How often the system was to be asked for the rights of admin mode.
+    asks: Arc<std::sync::atomic::AtomicUsize>,
     /// What the draws have made of a screen that is larger than any of them.
     paper: Term,
     size: Arc<Mutex<(u16, u16)>>,
+    glass: Arc<Mutex<Glass>>,
     view: JoinHandle<(io::Result<()>, Snapshot)>,
+}
+
+/// The window as a test makes it.
+#[derive(Default)]
+struct Glass {
+    /// The view ends with its window: nothing can be let go.
+    alone: bool,
+    away: bool,
+    /// A new window, once, with its delay.
+    new: Option<u32>,
+    /// How often the view asked for its window.
+    asked: usize,
+}
+
+#[test]
+fn without_a_window_nothing_is_drawn_and_a_new_one_is_shown_all_of_it() {
+    assert_eq!(pace(Duration::from_secs(2), true), Duration::from_secs(10));
+    assert_eq!(pace(Duration::from_secs(10), true), Duration::from_secs(10));
+    assert_eq!(
+        pace(Duration::from_millis(200), false),
+        Duration::from_millis(200)
+    );
+    let mut stage = Stage::shown(None, 200);
+    // Where the view ends with its window, `b` says so and lets nothing go.
+    stage.glass.lock().unwrap().alone = true;
+    stage.keys("b");
+    stage.until("ends with this window");
+    assert!(!stage.glass.lock().unwrap().away);
+    stage.glass.lock().unwrap().alone = false;
+    for (size, delay, shown) in [((110, 38), 500, "500ms"), ((110, 38), 0, "500ms")] {
+        // `b` lets the window go. What was under way may still be drawn.
+        stage.keys("b");
+        let end = Instant::now() + LIMIT;
+        while !stage.glass.lock().unwrap().away {
+            assert!(Instant::now() < end, "the window is still held");
+            let _ = stage.drawn.try_recv();
+        }
+        stage.rounds(2, true);
+        // From here on nothing is, whatever changes.
+        *stage.size.lock().unwrap() = size;
+        stage.rounds(3, false);
+        // A window takes it: all of the frame, in its size and with its delay.
+        stage.glass.lock().unwrap().new = Some(delay);
+        stage.paper = Term::new((300, 100), same);
+        stage.draw();
+        let screen = stage.screen();
+        assert!(screen.contains(CODEX) && screen.contains(shown), "{screen}");
+        assert!(screen.contains("F10"), "{screen}");
+    }
+    stage.end();
 }
 
 impl Stage {
@@ -68,6 +121,10 @@ impl Stage {
         let (errand, errands) = channel();
         let size = Arc::new(Mutex::new(s.size));
         let now = size.clone();
+        let asks = Arc::<std::sync::atomic::AtomicUsize>::default();
+        let asked = asks.clone();
+        let glass = Arc::new(Mutex::new(Glass::default()));
+        let (seen, parted) = (glass.clone(), glass.clone());
         let view = std::thread::spawn(move || {
             let desk = Desk {
                 events,
@@ -77,8 +134,30 @@ impl Stage {
                 size: &|| *now.lock().unwrap(),
                 signal: &|| None,
                 suspend: &|| Ok(()),
+                // As sudo's question: the terminal was away meanwhile.
+                ask: &|| {
+                    asked.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    Ok(true)
+                },
                 logs: Path::new("tests/fixtures/top"),
                 state: state.as_deref(),
+                window: &|| {
+                    let mut glass = seen.lock().unwrap();
+                    glass.asked += 1;
+                    match glass.new.take() {
+                        Some(delay) => {
+                            glass.away = false;
+                            Seen::New(delay)
+                        }
+                        None if glass.away => Seen::Away,
+                        None => Seen::Here,
+                    }
+                },
+                part: &|| {
+                    let mut glass = parted.lock().unwrap();
+                    glass.away = !glass.alone;
+                    glass.away
+                },
             };
             let text = Vec::new();
             let mut paper = Paper { text, drawn: draw };
@@ -91,9 +170,25 @@ impl Stage {
             looks,
             beats,
             errands,
+            asks,
             paper: Term::new((300, 100), same),
             size,
+            glass,
             view,
+        }
+    }
+
+    /// Lets the view go round until it has asked for its window `times`
+    /// more; nothing may be drawn meanwhile unless `drawing`.
+    fn rounds(&self, times: usize, drawing: bool) {
+        let asked = || self.glass.lock().unwrap().asked;
+        let (from, end) = (asked(), Instant::now() + LIMIT);
+        while asked() < from + times {
+            assert!(Instant::now() < end, "the view stands still");
+            match self.drawn.try_recv() {
+                Ok(text) if !drawing => panic!("drawn without a window: {text:?}"),
+                _ => std::thread::yield_now(),
+            }
         }
     }
 
@@ -187,6 +282,7 @@ fn some() -> Snapshot {
         wrapper: 300,
         dir: PathBuf::from("logs").join("r1"),
         members: vec![Member::outside(301, 1, "codex.exe", None)],
+        ..Living::default()
     }];
     s
 }
@@ -406,6 +502,24 @@ fn a_new_look_changes_nothing_the_user_did() {
     let mut s = ready(&[keys::code(keys::Act::Halt).unwrap(), b'\r']);
     s.swap(grown(), false, logs);
     assert_eq!(s.question().unwrap(), "Halt T1400 by Codex? y/n");
+    // What F12 asked for, until a look has heard of it.
+    let f12 = keys::code(keys::Act::Admin).unwrap();
+    let with_rights = || {
+        let mut next = grown();
+        next.admin = super::super::admin::tests::reading();
+        next
+    };
+    let mut s = ready(b"");
+    s.swap(with_rights(), false, logs);
+    assert!(s.admin());
+    s.handle(f12, logs);
+    assert_eq!((s.view.admin, s.admin()), (Some(false), false));
+    s.swap(with_rights(), false, logs);
+    assert!(!s.admin(), "a look from before the key");
+    // Asked, the look answers for itself.
+    s.view.admin = None;
+    s.swap(with_rights(), false, logs);
+    assert!(s.admin());
     // A search being typed, and folds.
     let mut s = ready(b"/cod");
     s.swap(grown(), false, logs);
@@ -841,6 +955,55 @@ fn before_the_first_look_the_screen_says_so_and_keys_work() {
     assert!(result.is_err());
 }
 
+/// Whoever comes back to a pause that holds nothing and never ends is asked
+/// about it by the first look, and by no later one.
+#[test]
+fn the_first_look_asks_about_a_pause_that_nothing_ends() {
+    use crate::run::pause::{Hold, Selector};
+    let paused = || {
+        let mut s = some();
+        s.pauses.all = Some(Hold {
+            until: None,
+            since: s.now.timestamp_millis() as u64 - 7_200_000,
+        });
+        s
+    };
+    let mut first = Snapshot::unread((100, 30));
+    first.view.waiting = true;
+    first.view.delay = Delay::parse("9s").unwrap();
+    let mut stage = Stage::of(first, None);
+    stage.until("Reading...");
+    stage.news(Event::Look(Ok(Box::new(paused()))));
+    stage.until("Keep holding new runs?");
+    let screen = stage.screen();
+    assert!(
+        screen.contains("A pause without an end is on since 10:00 UTC and holds no run."),
+        "{screen}"
+    );
+    assert!(screen.contains("> No"), "{screen}");
+    // Escape leaves it on, the first line says so, and no look asks again.
+    stage.keys("\x1b");
+    stage.until("PAUSED until you resume");
+    stage.news(Event::Look(Ok(Box::new(paused()))));
+    stage.keys("+");
+    stage.until("- 9100ms +");
+    assert!(!stage.screen().contains("Keep holding new runs?"));
+    assert!(stage.errands.try_recv().is_err());
+    stage.end();
+    // No is the first choice: Enter lifts it.
+    let mut first = Snapshot::unread((100, 30));
+    first.view.waiting = true;
+    let mut stage = Stage::of(first, None);
+    stage.news(Event::Look(Ok(Box::new(paused()))));
+    stage.until("Keep holding new runs?");
+    stage.keys("\r");
+    let Errand::Pause(command) = stage.errand() else {
+        panic!("no resume");
+    };
+    assert!(command.resume && command.selector == Selector::All);
+    stage.end();
+}
+
 #[test]
 fn a_reader_that_breaks_ends_the_view_and_its_end_is_waited_for() {
     let (send, events) = std::sync::mpsc::sync_channel(4);
@@ -924,6 +1087,77 @@ fn only_panels_in_full_colour_touch_the_terminals_own_colours() {
         assert!(!text.contains("\x1b]"), "{text:?}");
         stage.end();
     }
+}
+
+#[test]
+fn f12_asks_the_next_look_once_and_does_not_wait_for_the_delay() {
+    let with_rights = || {
+        let mut s = some();
+        s.admin = super::super::admin::tests::reading();
+        s.view.delay = Delay::parse("10000ms").unwrap();
+        s.reconcile();
+        s
+    };
+    let mut stage = Stage::of(with_rights(), None);
+    stage.until("ADMIN");
+    assert_eq!(stage.looks.recv_timeout(LIMIT).unwrap().admin, None);
+    stage.news(Event::Look(Ok(Box::new(with_rights()))));
+    // Ten seconds until the next look; F12 has it asked for now.
+    stage.keys("\x1b[24~");
+    stage.until("Admin readings stopped");
+    assert_eq!(stage.look().admin, Some(false));
+    let mut off = with_rights();
+    off.admin.on = false;
+    stage.news(Event::Look(Ok(Box::new(off))));
+    stage.when(|s| !s.contains("ADMIN"));
+    // Asked once: nothing is left to ask, and no look hurries.
+    assert!(stage.looks.try_recv().is_err());
+    assert_eq!(stage.end().view.admin, None);
+}
+
+#[test]
+fn f12_without_the_rights_has_the_system_asked_once_and_the_next_look_takes_the_answer() {
+    use std::sync::atomic::Ordering;
+    let normal = || {
+        let mut s = some();
+        s.admin.asks = true;
+        s.view.delay = Delay::parse("10000ms").unwrap();
+        s.reconcile();
+        s
+    };
+    let mut stage = Stage::of(normal(), None);
+    stage.until(CODEX);
+    assert_eq!(stage.looks.recv_timeout(LIMIT).unwrap().admin, None);
+    stage.news(Event::Look(Ok(Box::new(normal()))));
+    assert_eq!(stage.asks.load(Ordering::Acquire), 0);
+    // Ten seconds until the next look; F12 has the system asked now, and
+    // the look that takes its answer asked for at once.
+    stage.keys("\x1b[24~");
+    assert_eq!(stage.look().admin, Some(true));
+    assert_eq!(stage.asks.load(Ordering::Acquire), 1);
+    // The terminal was sudo's meanwhile: every row is drawn again. Until
+    // the look answers, the screen waits and does not say ADMIN.
+    stage.until("Admin: waiting for the answer to the system's question");
+    assert!(stage.screen().contains(CODEX), "{}", stage.screen());
+    assert!(!stage.screen().contains("ADMIN"), "{}", stage.screen());
+    // F12 again while it is open asks no second time.
+    stage.keys("\x1b[24~");
+    stage.until("still open");
+    assert_eq!(stage.asks.load(Ordering::Acquire), 1);
+    // The answer was yes: a helper reads.
+    let mut on = normal();
+    on.admin = super::super::admin::tests::reading();
+    on.admin.held = false;
+    stage.news(Event::Look(Ok(Box::new(on))));
+    stage.until("ADMIN");
+    // F12 ends the helper, with the next look and without a question.
+    stage.keys("\x1b[24~");
+    assert_eq!(stage.look().admin, Some(false));
+    stage.until("Admin mode off: the helper ends");
+    assert_eq!(stage.asks.load(Ordering::Acquire), 1);
+    let s = stage.end();
+    assert!(!s.view.ask);
+    assert_eq!(s.view.admin, None);
 }
 
 #[test]

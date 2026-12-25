@@ -186,7 +186,7 @@ pub(crate) fn read_ledger_with_strikes(
     root: &Path,
     strikes: &crate::strike::Strikes,
 ) -> io::Result<(Ledger, usize)> {
-    let files = crate::ledger::archive::records(&crate::store::ledger_dir(root))?;
+    let files = crate::ledger::source::records(root)?;
     let mut ledger = replay(&files)?;
     crate::ledger::newest::merge_ledger(&mut ledger, root);
     crate::ledger::own::merge_ledger(&mut ledger, root);
@@ -202,7 +202,7 @@ pub(crate) fn read_ledger_lossy(root: &Path) -> Ledger {
 
 /// [`read_ledger_lossy`] with plan readings that neither store may hold.
 pub(crate) fn read_ledger_with(root: &Path, more: &[crate::sessions::Quota]) -> Ledger {
-    let files = crate::ledger::archive::readable(&crate::store::ledger_dir(root));
+    let files = crate::ledger::source::readable(root);
     let mut ledger = replay(&files).unwrap_or_default();
     for q in more {
         let pool = crate::ledger::Pool {

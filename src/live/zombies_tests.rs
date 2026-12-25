@@ -77,18 +77,33 @@ fn one_line_under_the_provider_unfolds_to_rows() {
         press(&mut s, b"j");
     }
     press(&mut s, b" ");
+    // The memory each holds and its processes stand under RSS and PROCS, as
+    // the provider's do, and the reason on the line below.
+    let all = under(&s, "Codex (OpenAI)");
+    let words = |row: &String| row.split_whitespace().collect::<Vec<_>>().join(" ");
     let rows = [
-        "> 2 leftover  1 lost",
-        "T-a  Codex-Sol  leftover  2h00m  600MiB  because: cargo.exe, rustc.exe",
-        "T-b  Codex  leftover  10m00s  300MiB  because: bash.exe",
-        "T-c  Codex-Terra  lost  25h00m  because",
+        "> 2 leftover 1 lost",
+        "T-a Codex-Sol leftover 2h00m - 600MiB - - 2",
+        "because: cargo.exe, rustc.exe",
+        "T-b Codex leftover 10m00s - 300MiB - - 1",
+        "because: bash.exe",
+        "T-c Codex-Terra lost 25h00m because",
     ];
-    assert_eq!(under(&s, "Codex (OpenAI)"), rows);
+    assert_eq!(all.iter().map(words).collect::<Vec<_>>(), rows);
+    let frame = shown(&s);
+    let head = frame.iter().find(|l| l.contains("RSS")).unwrap();
+    for (held, count) in [("600MiB", "2"), ("300MiB", "1")] {
+        let row = frame.iter().find(|l| l.contains(held)).unwrap();
+        let ends = |text: &str, of: &String| of.find(text).unwrap() + text.len();
+        assert_eq!(ends(held, row), ends("RSS", head), "{frame:#?}");
+        assert_eq!(row.trim_end().len(), ends("PROCS", head), "{frame:#?}");
+        assert!(row.trim_end().ends_with(count), "{row}");
+    }
     assert_eq!(under(&s, "OpenRouter").len(), 1, "only the chosen one");
     press(&mut s, &[0x80]);
     assert_eq!(under(&s, "Codex (OpenAI)").len(), 1);
     press(&mut s, &[0x81]);
-    assert_eq!(under(&s, "Codex (OpenAI)").len(), 4);
+    assert_eq!(under(&s, "Codex (OpenAI)").len(), 6);
     // The provider folded: its one line still says so.
     press(&mut s, b"k ");
     let line = under(&s, "Codex (OpenAI)");
@@ -105,20 +120,48 @@ fn the_details_name_the_run_and_its_processes() {
     s.view.selected = Some(Pick::Zombie("Codex (OpenAI)".into(), "a".into()));
     press(&mut s, b"\r");
     let frame = render(&s).0;
-    for part in [
-        "T-a  Codex-Sol  leftover",
-        "Run a",
-        "Why because",
-        "pid 5  cargo.exe  rss 300MiB",
-        "pid 6  rustc.exe",
-    ] {
+    for part in ["T-a  Codex-Sol  leftover", "Run a", "Why because"] {
         assert!(frame.contains(part), "{part}: {frame}");
     }
+    // Its processes are a table: the memory and the number of each end under
+    // the name of their column, and all of them together stand first.
+    let rows = |frame: &str| -> Vec<String> {
+        let lines = frame.split("\r\n");
+        let lines = lines.skip_while(|l| !l.starts_with("PROCESS "));
+        lines
+            .take_while(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let line = |[process, rss, pid, run]: [&str; 4]| {
+        let line = format!("{process:<14}  {rss:>9}  {pid:>7}  {run}");
+        line.trim_end().to_owned()
+    };
+    let all = [
+        line(["PROCESS", "RSS", "PID", ""]),
+        line(["2 processes", "600MiB", "", ""]),
+        line(["cargo.exe", "300MiB", "5", ""]),
+        line(["rustc.exe", "300MiB", "6", ""]),
+    ];
+    assert_eq!(rows(&frame), all, "{frame}");
+    assert!(
+        !frame.contains("pid ") && !frame.contains("rss "),
+        "{frame}"
+    );
     press(&mut s, b"\r");
     s.view.selected = Some(Pick::Zombies("Codex (OpenAI)".into()));
     press(&mut s, b"\r");
     let frame = render(&s).0;
     assert!(frame.contains("Run a") && frame.contains("Run c") && !frame.contains("Run d"));
+    // Of several runs, each process says which one it is of.
+    let all = [
+        line(["PROCESS", "RSS", "PID", "RUN"]),
+        line(["3 processes", "900MiB", "", ""]),
+        line(["cargo.exe", "300MiB", "5", "T-a"]),
+        line(["rustc.exe", "300MiB", "6", "T-a"]),
+        line(["bash.exe", "300MiB", "7", "T-b"]),
+    ];
+    assert_eq!(rows(&frame), all, "{frame}");
 }
 
 #[test]

@@ -321,9 +321,9 @@ struct Seen {
 
 /// Agent, task and exact usd per run from the `end` records. A record whose
 /// `usd_source` is `unknown` carries no exact cost, whatever its `usd`.
-fn scan(dir: &Path) -> Result<BTreeMap<String, Seen>, super::archive::Unread> {
+fn scan(root: &Path) -> Result<BTreeMap<String, Seen>, super::source::Unread> {
     let mut out: BTreeMap<String, Seen> = BTreeMap::new();
-    for (_, text) in super::archive::records(dir)? {
+    for (_, text) in super::source::records(root)? {
         for line in text.lines() {
             let Ok(v) = serde_json::from_str::<Value>(line) else {
                 continue;
@@ -420,7 +420,7 @@ pub fn apply(conn: &mut Connection, root: &Path) -> Result<Costs, String> {
 /// Add up the tasks of `touched` again after a strike or its undo. Nothing
 /// to do before the first build.
 pub(crate) fn reprice(root: &Path, touched: &BTreeSet<String>) -> Result<(), String> {
-    if !crate::store::ledger_db(root).is_file() {
+    if !super::source::has_db(root) {
         return Ok(());
     }
     let wait = std::time::Duration::from_secs(10);
@@ -428,7 +428,7 @@ pub(crate) fn reprice(root: &Path, touched: &BTreeSet<String>) -> Result<(), Str
         .map_err(|e| e.to_string())?
         .ok_or("another Aeon is writing it")?;
     let strikes = Strikes::load(root)?;
-    let mut conn = Connection::open(crate::store::ledger_db(root)).map_err(|e| e.to_string())?;
+    let mut conn = super::source::db_to_change(root).map_err(|e| e.to_string())?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     super::own::migrate(&tx)?;
     refresh(&tx, root, touched, &strikes)?;
@@ -621,7 +621,7 @@ pub(crate) fn apply_in(tx: &Transaction, root: &Path, strikes: &Strikes) -> Resu
     let e = |e: rusqlite::Error| e.to_string();
     let plans = plans_of(root);
     let market = market(root);
-    let seen = scan(&crate::store::ledger_dir(root))?;
+    let seen = scan(root)?;
     let own = super::own::stored(tx).map_err(e)?;
     ensure_schema(tx).map_err(e)?;
     tx.execute("DELETE FROM task_cost", []).map_err(e)?;
@@ -825,7 +825,7 @@ pub(crate) fn apply_in(tx: &Transaction, root: &Path, strikes: &Strikes) -> Resu
 /// `ledger build` with costs: rebuild ROOT/records.db, then price it.
 pub fn build(root: &Path) -> Result<(super::db::Summary, Costs), String> {
     let summary = super::db::build(root)?;
-    let mut conn = Connection::open(crate::store::ledger_db(root)).map_err(|e| e.to_string())?;
+    let mut conn = super::source::db_to_change(root).map_err(|e| e.to_string())?;
     let costs = apply(&mut conn, root)?;
     Ok((summary, costs))
 }

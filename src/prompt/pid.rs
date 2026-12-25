@@ -463,11 +463,7 @@ fn append_event(root: &Path, ev: &Value) -> io::Result<()> {
 /// Weighted lines alive per landing run from ROOT/records.db (read only);
 /// empty without one or before `ledger survival` ran.
 pub fn ledger_alive(root: &Path) -> BTreeMap<String, f64> {
-    let db = crate::store::ledger_db(root);
-    if !db.is_file() {
-        return BTreeMap::new();
-    }
-    rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+    crate::ledger::source::db(root)
         .ok()
         .and_then(|c| crate::ledger::report::alive_by_run(&c).ok())
         .unwrap_or_default()

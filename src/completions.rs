@@ -9,6 +9,7 @@ pub const USAGE: &str = "\
 Aeon\n\naeon [top]
 aeon top --refresh 100ms..10s
 aeon top --look|--classic
+aeon top --quit
 aeon help [COMMAND [ACTION]]
 aeon --version
 aeon setup|--setup [--check [--json]]
@@ -16,6 +17,8 @@ aeon install [--to DIR] [--replace]
 aeon --installed [--json]
 aeon deep status|start|stop
 aeon completions zsh
+aeon chat PROVIDER [--model MODEL] [--effort EFFORT] [--new]
+aeon chat --list
 aeon bench run --mode benchmark --agent NAME [--model NAME] [--provider NAME] [--suite core|calibration|calibration-rust] [--book DIR] [--template ID] [--trials 1..10] [--context SPEC] [--trial-index N] [--timeout S] [--root DIR] [--resume DIR] [--effort low|medium|high] [--price IN,OUT] [--answer-limit TOKENS] [--pace RPM] [--model-settings FILE] [--max-usd D] [--log off|error|warn|info|debug|trace] [-- COMMAND [ARGS...]]
 aeon bench rate --mode benchmark --agent NAME [--model NAME] [--effort low|medium|high] [--role coder|reviewer|tester|ui-docs] [--minutes N] [--parallel N] [--max-usd D] [--seed S] [--json]
 aeon rating [--agent NAME] [--role R] [--history] [--host ID|--by-host] [--json]
@@ -32,6 +35,7 @@ aeon run --agent NAME --task ID::PROJECT --run-id ID --log DIR [--title TEXT] [-
 aeon run --a2a FILE|- [--agent NAME] [--run-id ID] [--log DIR] [--title TEXT] [--prompt FILE] [--accept COMMAND] [--role code|review] [--size small|medium|large] [--orchestrator NAME [--for PERSON]] [--timeout SECS] [--error-pattern TEXT]... [-- COMMAND [ARGS...]]
 aeon run --summary DIR [--error-pattern TEXT]...
 aeon run --explain RUN-ID [--root DIR] [--json]
+aeon run --wake RUN-ID [--when-due]
 aeon log --scrub RUN-ID|--all [--yes] [--root DIR] [--json]
 aeon validate RUN-ID... [--reason TEXT] [--by NAME] [--root DIR] [--json]
 aeon dispute RUN-ID --reason TEXT [--evidence TEXT] [--by NAME] [--root DIR] [--json]
@@ -88,6 +92,11 @@ aeon runs|watch --json [--root DIR] [--policy FILE]
 aeon stop RUN-ID [--root DIR]
 aeon signal RUN-ID TERM|INT|HUP|QUIT|KILL|USR1|USR2|STOP|TSTP|CONT [--root DIR]
 aeon freeze RUN-ID|TASK [--root DIR]
+aeon hibernate RUN-ID|TASK|--agent NAME|--all [DURATION] [--dry-run] [--json]
+aeon hibernate RUN-ID|TASK --trim [--json]
+aeon hibernate --list [--json]
+aeon hibernate --tools [--json]
+aeon wake RUN-ID|TASK|--agent NAME|--all [--json]
 aeon pause [DURATION] [--agent NAME | --task ID | RUN-ID] [--json]
 aeon resume [--agent NAME | --task ID | RUN-ID] [--json]
 aeon resume RUN-ID|TASK --root DIR

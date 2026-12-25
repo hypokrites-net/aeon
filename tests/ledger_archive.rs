@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Ledger files and task logs packed, verified, rebuilt
 //! and restored, in temporary directories only.
-use aeon::ledger::{archive, cost, db};
+use aeon::ledger::{archive, cost, db, source};
 use chrono::NaiveDate;
 use rusqlite::Connection;
 use std::{fs, path::Path};
@@ -132,7 +132,7 @@ fn archive_then_rebuild_gives_identical_rows() {
     assert_eq!(a["archived_at"], "2026-12-17T12:00:00Z");
     assert!(a["db_rows"].as_i64().unwrap() > 0);
     // Both files are members of the month's archive, byte for byte.
-    let mem = archive::members(&l.join("archive/2026-11.jsonl.gz")).unwrap();
+    let mem = source::members(&l.join("archive/2026-11.jsonl.gz")).unwrap();
     assert_eq!(mem.len(), 2);
     assert_eq!(mem[0], ("2026-11-02.jsonl".to_string(), orig));
     // From scratch: the database is the same without the live files.

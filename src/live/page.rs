@@ -26,7 +26,7 @@ impl Snapshot {
             return false;
         };
         self.view.page = match act {
-            Some(Act::Quit | Act::Help) => return false,
+            Some(Act::Quit | Act::Leave | Act::Help) => return false,
             Some(Act::Ledger | Act::Back | Act::Details) => None,
             _ => {
                 let height = usize::from(self.rows()).max(1);

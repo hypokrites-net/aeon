@@ -535,3 +535,41 @@ fn the_manual_shows_rows_as_they_are_written() {
     let real = crate::run::summarize(&dir, &[]).unwrap().to_json();
     assert_eq!(keys(summary), keys(&serde_json::from_str(&real).unwrap()));
 }
+
+#[test]
+fn a_paused_runs_running_time_stands_still_while_its_whole_time_goes_on() {
+    const MIN: u64 = 60_000;
+    let t0 = millis("2026-12-21T12:00:00.000Z").unwrap();
+    let row = |kind: &str, after: u64, more: Value| {
+        let mut row = json!({"run_id":"r","type":kind,"agent":"Codex","task":"T1",
+            "ts":log::stamp(t0 + after)});
+        let more = more.as_object().unwrap().clone();
+        row.as_object_mut().unwrap().extend(more);
+        row
+    };
+    let mut run = Run::default();
+    let p = Policy::default();
+    let times = |run: &Run, after: u64| {
+        let row = run.row(&BTreeMap::new(), t0 + after);
+        let ms = |key: &str| row[key].as_u64().unwrap() / MIN;
+        (ms("running_ms"), ms("paused_ms"), ms("elapsed_ms"))
+    };
+    run.apply(&row("start", 0, json!({})), &p, 1);
+    assert_eq!(times(&run, 10 * MIN), (10, 0, 10));
+    run.apply(&row("signal", 10 * MIN, json!({"outcome":"paused"})), &p, 2);
+    assert_eq!(times(&run, 10 * MIN), (10, 0, 10));
+    assert_eq!(times(&run, 25 * MIN), (10, 15, 25));
+    assert_eq!(times(&run, 40 * MIN), (10, 30, 40));
+    // It goes on: the pause is over, and what it took is known.
+    let resumed = json!({"outcome":"resumed","paused_ms":30 * MIN});
+    run.apply(&row("signal", 40 * MIN, resumed), &p, 3);
+    assert_eq!(times(&run, 45 * MIN), (15, 30, 45));
+    // Its end cuts a second pause short.
+    run.apply(&row("signal", 50 * MIN, json!({"outcome":"paused"})), &p, 4);
+    let end = json!({"exit_code":0,"duration_ms":55 * MIN});
+    run.apply(&row("end", 55 * MIN, end), &p, 5);
+    assert_eq!(times(&run, 90 * MIN), (20, 35, 55));
+    // A wait before its start is no running time.
+    run.apply(&row("waiting", 0, json!({})), &p, 1);
+    assert_eq!(times(&run, 7 * MIN), (0, 7, 7));
+}

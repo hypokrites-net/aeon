@@ -20,7 +20,7 @@
 //! are kept: they say what it works on now.
 use super::{
     claude_usage,
-    turn::{Kinds, Turn, claude_tool},
+    turn::{Clock, Kinds, Turn, claude_tool},
 };
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
@@ -66,6 +66,9 @@ pub struct Live {
     pub tokens: Option<(u64, u64)>,
     /// What its turn did; None when its log did not say.
     pub turn: Option<Turn>,
+    /// Its time in turns since its process began; None when its log was
+    /// not read from its first line.
+    pub turns: Option<Clock>,
     pub agents: Vec<Subagent>,
     /// Its own log.
     pub log: Option<PathBuf>,
@@ -84,6 +87,8 @@ pub struct Subagent {
     pub wrote: Time,
     /// Fresh input and output so far.
     pub tokens: Option<(u64, u64)>,
+    /// Its time in turns; None when its log was not read from its start.
+    pub turns: Option<Clock>,
     /// The task its session gave it after the one it started with.
     pub task: Option<String>,
     /// The tasks in the last message of its session that named any, when
@@ -216,6 +221,11 @@ struct Log {
     /// What the turn did so far, and the prompt that began it.
     turn: Option<Turn>,
     prompt: Option<String>,
+    /// The time in turns, counted from `since` on, and the time of the
+    /// newest user or assistant record as it was written.
+    clock: Clock,
+    since: Option<Time>,
+    newest: Value,
     tokens: (u64, u64),
     /// The newest message's id and its usage, already in `tokens`: one
     /// message is written as several records with the same id.
@@ -226,11 +236,16 @@ struct Log {
 }
 
 impl Log {
-    fn poll(&mut self, path: &Path, sidechain: bool) -> io::Result<()> {
+    fn poll(&mut self, path: &Path, sidechain: bool, since: Option<Time>) -> io::Result<()> {
         let len = fs::metadata(path)?.len();
         if len < self.offset {
             *self = Self::default(); // replaced by a shorter file
         }
+        // Another process took the log up: its turns count from that one.
+        if since != self.since && self.offset > 0 {
+            *self = Self::default();
+        }
+        self.since = since;
         if len == self.offset {
             return Ok(());
         }
@@ -263,13 +278,22 @@ impl Log {
             return Ok(());
         };
         let skip = usize::from(std::mem::take(&mut self.partial));
+        let mut fresh = false;
         for line in bytes[..end].split(|&b| b == b'\n').skip(skip) {
             if let Ok(record) = serde_json::from_slice::<Record>(line) {
                 self.apply(&record, sidechain);
                 if sidechain && record.origin.kind == "coordinator" {
                     self.told(line);
                 }
+                let own = sidechain || record.is_sidechain != true;
+                if own && (record.kind == "user" || record.kind == "assistant") {
+                    (self.newest, fresh) = (record.timestamp, true);
+                }
             }
+        }
+        // Where an open turn stands while its process does not run.
+        if fresh {
+            self.clock.seen(time(&self.newest));
         }
         self.offset += end as u64 + 1;
         Ok(())
@@ -324,6 +348,7 @@ impl Log {
                 }
                 self.prompt = prompt.or(self.prompt.take());
                 self.ended = r.tool_ends_turn == true;
+                self.timed(r, !result);
             }
             Some("assistant") => {
                 let Some(m) = &r.message else { return };
@@ -338,6 +363,7 @@ impl Log {
                     m.stop_reason.as_str(),
                     Some("end_turn" | "stop_sequence" | "max_tokens" | "refusal")
                 );
+                self.timed(r, false);
                 // "<synthetic>" marks a record the client wrote itself.
                 let Some(model) = text(&m.model).filter(|m| !m.starts_with('<')) else {
                     return;
@@ -366,6 +392,35 @@ impl Log {
 
     fn tokens(&self) -> Option<(u64, u64)> {
         (self.whole && self.model.is_some()).then_some(self.tokens)
+    }
+
+    /// A turn begins with the first record after a rest and ends with the
+    /// one that ends it: only their times are read. `prompt` is a user
+    /// record that is no tool's answer.
+    fn timed(&mut self, r: &Record, prompt: bool) {
+        // A prompt in an open turn: that one was broken off, or its process
+        // ended in it. It ended with its newest record; what lay between
+        // that and this prompt was no work.
+        if prompt && !self.clock.rests() {
+            self.clock.end(time(&self.newest), self.since);
+        }
+        match (self.clock.rests(), self.ended) {
+            // One answer is written as several records: its end once more.
+            (true, true) if !prompt => {}
+            (true, _) => {
+                self.clock.begin(time(&r.timestamp));
+                if self.ended {
+                    self.clock.end(time(&r.timestamp), self.since);
+                }
+            }
+            (false, true) => self.clock.end(time(&r.timestamp), self.since),
+            (false, false) => {}
+        }
+    }
+
+    /// A log read from its tail leaves its earlier turns untold.
+    fn turns(&self) -> Option<Clock> {
+        (self.whole && self.clock.told()).then_some(self.clock)
     }
 }
 
@@ -428,9 +483,10 @@ impl Reader {
             };
             if let Some(log) = self.transcript(&file) {
                 let read = self.logs.entry(log.clone()).or_default();
-                let _ = read.poll(&log, false);
+                let _ = read.poll(&log, false, row.began);
                 (row.model, row.effort) = (read.model.clone(), read.effort.clone());
                 row.tokens = read.tokens();
+                row.turns = read.turns();
                 row.turn = read.turn;
                 row.agents = self.subagents(&log.with_extension(""), row.began, now, &mut used);
                 used.insert(log.clone());
@@ -562,7 +618,7 @@ impl Reader {
             }
             self.asleep.remove(&log);
             let read = self.logs.entry(log.clone()).or_default();
-            let _ = read.poll(&log, true);
+            let _ = read.poll(&log, true, None);
             used.insert(log.clone());
             if read.ended {
                 continue;
@@ -576,6 +632,7 @@ impl Reader {
                 began: read.first,
                 wrote,
                 tokens: read.tokens(),
+                turns: read.turns(),
                 task: read.task.clone(),
                 others: read.others.clone(),
                 log: Some(log),

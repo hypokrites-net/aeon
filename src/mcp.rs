@@ -4,7 +4,7 @@
 //! serde_json. stop_run, the agents_ writers, dispatch and event write:
 //! stop_run requests a stop through the same wrapper protocol as the CLI,
 //! dispatch starts `aeon run --a2a` and event publishes a CDEvents stage.
-use crate::ledger::{cost, report, survival};
+use crate::ledger::{cost, report, source::db_copy, survival};
 use crate::run::supervise;
 use crate::wrong_line;
 use rusqlite::Connection;
@@ -560,7 +560,7 @@ fn tool_call(root: &Path, params: &Value) -> Reply {
     let data = match name {
         "flag_runs" | "strike_runs" | "unstrike_runs" => tools::feedback(root, name, args),
         "report_list" => Ok(reports::list(root)),
-        "ledger_report" => snapshot(root).and_then(|conn| {
+        "ledger_report" => db_copy(root).and_then(|conn| {
             report::compute(
                 &conn,
                 cost::market(root).as_ref(),
@@ -568,7 +568,7 @@ fn tool_call(root: &Path, params: &Value) -> Reply {
             )
         }),
         "ledger_cost" => {
-            snapshot(root).and_then(|mut conn| cost::apply(&mut conn, root).map(|c| c.to_json()))
+            db_copy(root).and_then(|mut conn| cost::apply(&mut conn, root).map(|c| c.to_json()))
         }
         "card" => Ok(crate::protocol::card()),
         "protocols" => Ok(crate::protocol::protocols()),
@@ -601,7 +601,7 @@ fn tool_call(root: &Path, params: &Value) -> Reply {
                 .map(|()| json!({"run_id":id,"stopped":true}))
                 .map_err(|e| e.to_string())
         }
-        _ => snapshot(root).and_then(|conn| {
+        _ => db_copy(root).and_then(|conn| {
             survival_json(
                 &conn,
                 args.get("commit").and_then(Value::as_str).unwrap_or(""),
@@ -624,41 +624,6 @@ fn tool_call(root: &Path, params: &Value) -> Reply {
             "isError": true
         }),
     })
-}
-
-/// Copy ROOT/records.db into an in-memory database, so computing never
-/// writes the file (report and cost both add schema and rows as they go).
-pub(crate) fn snapshot(root: &Path) -> Result<Connection, String> {
-    let db = crate::store::ledger_db(root);
-    if !db.is_file() {
-        return Err(format!(
-            "{}: missing; run aeon ledger build first",
-            db.display()
-        ));
-    }
-    let e = |e: rusqlite::Error| format!("{}: {e}", db.display());
-    let conn = Connection::open_in_memory().map_err(e)?;
-    conn.execute("ATTACH DATABASE ?1 AS src", [db.to_string_lossy()])
-        .map_err(e)?;
-    let tables: Vec<(String, String)> = conn
-        .prepare(
-            "SELECT name, sql FROM src.sqlite_master
-             WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL",
-        )
-        .and_then(|mut s| {
-            s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<Result<_, _>>()
-        })
-        .map_err(e)?;
-    for (name, sql) in tables {
-        let quoted = name.replace('"', "\"\"");
-        conn.execute_batch(&format!(
-            "{sql}; INSERT INTO main.\"{quoted}\" SELECT * FROM src.\"{quoted}\";"
-        ))
-        .map_err(e)?;
-    }
-    conn.execute_batch("DETACH DATABASE src").map_err(e)?;
-    Ok(conn)
 }
 
 fn survival_json(conn: &Connection, prefix: &str) -> Result<Value, String> {

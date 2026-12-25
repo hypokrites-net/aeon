@@ -132,6 +132,14 @@ impl Limits {
     pub fn lookup(role: &str, size: &str) -> Option<Self> {
         TABLE.into_iter().find(|l| l.role == role && l.size == size)
     }
+    /// The limits of a run that goes on after a sleep, having run for `ran`
+    /// ms before: the hard cap has that much less left, a minute at least.
+    pub(super) fn after(self, ran: u64) -> Self {
+        Self {
+            cap: self.cap.saturating_sub(ran).max(MIN),
+            ..self
+        }
+    }
     pub(super) fn state(self, elapsed: u64, last: u64) -> State {
         let idle = elapsed.saturating_sub(last);
         if elapsed >= self.cap {
@@ -273,6 +281,15 @@ impl Watchdog {
         }
         row
     }
+}
+
+/// Beside `wall_s`, the real time of a run, its end tells `active_s`: the
+/// part of it without pause or freeze, of `elapsed` and `paused` ms. Never
+/// more than `wall_s`, which for a stalled run ends at its last progress.
+pub(super) fn active(end: &mut serde_json::Value, elapsed: u64, paused: u64) {
+    let active = elapsed.saturating_sub(paused) / 1000;
+    let wall = end["wall_s"].as_u64().unwrap_or(active);
+    end["active_s"] = active.min(wall).into();
 }
 
 pub(super) trait ProcessTree {
@@ -570,6 +587,15 @@ mod tests {
         let mut end = dog.end(0, 2 * MIN);
         assert_eq!(end["exit"], -1);
         assert_eq!(end["reason"], "looping: retry 7 x121");
+        // What it ran is never more than the time its end tells.
+        let wall = end["wall_s"].as_u64().unwrap();
+        active(&mut end, 40 * MIN, 0);
+        assert_eq!(end["active_s"], wall);
+        let mut plain = json!({"event":"end","exit":0,"wall_s":3600});
+        active(&mut plain, 60 * MIN, 25 * MIN);
+        assert_eq!(plain["active_s"], 35 * 60);
+        active(&mut plain, 60 * MIN, 90 * MIN);
+        assert_eq!(plain["active_s"], 0);
 
         let dir = crate::scratch::test_dir("loop");
         end["run_id"] = "r".into();

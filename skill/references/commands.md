@@ -48,6 +48,7 @@ Replace uppercase placeholders. Keep the same log root across supervisors
 | Pause local Aeon runs for 50 minutes, or one agent, task or run until resumed | `aeon pause 50m`, `aeon pause --agent NAME`, `aeon pause --task ID`, `aeon pause RID --json` |
 | Release the global hold and resume all runs, or resume one | `aeon resume`, `aeon resume RID` |
 | Experimental freeze and resume by log folder (off for now, as are halt, priority and slow) | `aeon freeze RID --root ROOT`, `aeon resume RID --root ROOT` |
+| Experimental: end the processes of a run whose tool can go on with its session, to give its memory back, and let it go on later (off for now, like freeze) | `aeon hibernate RID [2h]`, `aeon wake RID`; `aeon hibernate --list` shows what sleeps, `aeon hibernate RID --dry-run` what would come free |
 | Halt a run or a task Aeon did not start | `aeon halt RID` (asks nothing; what still runs after 30 s is ended) |
 | Set processor and memory priority of a running task | `aeon priority RID low` (high, normal, low or idle; the computer's priority, not an order of tasks) |
 | Slow a running task to a share of the processor, and give it full speed again | `aeon slow RID [--cpu PERCENT]`, `aeon slow --off RID` |
@@ -75,6 +76,8 @@ Replace uppercase placeholders. Keep the same log root across supervisors
 | Leave an agent you no longer use out of pace, quota and profile, or take it back | `aeon agents set NAME --retired yes` (or `no`) |
 | Remove an agent from the registry | `aeon agents remove NAME --root DIR` |
 | Enrol every agent of a roster file once | `aeon agents import FILE` |
+| Say one message, read from standard input, in the one lasting chat with a provider; its tool gets no tools, and no text is kept | `aeon chat PROVIDER [--model MODEL] [--effort EFFORT] [--new]` (the next call goes on in the same conversation; `--new` begins another) |
+| The providers of the chat with models, efforts, each session's name and ID, and what is not available and why | `aeon chat --list` |
 | True cost per task (runs, failed attempts, orchestration share) | `aeon ledger cost --json --root ROOT` (rebuilds records.db first, keeping survival rows) |
 | Lines per 10 cents (L/10¢) and value per task, agent and model at 0/7/30/90 days | `aeon ledger report --json --root ROOT` (reads records.db as stored; without `--json`, a text table) |
 | Archive closed ledger files and old log days (verified, then removed) | `aeon ledger archive --root ROOT [--older-than 14] [--dry-run]` (run `aeon ledger build` first; prints what moved, what stayed and why, bytes saved) |

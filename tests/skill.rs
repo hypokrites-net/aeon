@@ -294,6 +294,7 @@ fn documented_commands_match_usage() {
                     "prompt" | "queue" | "tune" => include_str!("../src/prompt/mod.rs"),
                     "profile" => include_str!("../src/profile/mod.rs"),
                     "agents" => include_str!("../src/agents/registry.rs"),
+                    "chat" => include_str!("../src/chat/cli.rs"),
                     "mcp" => include_str!("../src/mcp.rs"),
                     "completions" => "\"zsh\"",
                     "log" => include_str!("../src/run/scrub.rs"),
@@ -312,6 +313,7 @@ fn documented_commands_match_usage() {
                     "target" | "sign" | "apply" => include_str!("../src/target.rs"),
                     "report" => include_str!("../src/report.rs"),
                     "tools" => include_str!("../src/tools.rs"),
+                    "hibernate" | "wake" => include_str!("../src/run/hibernate.rs"),
                     "ledger" if matches!(sub, "audit" | "nightly") => {
                         include_str!("../src/ledger/audit.rs")
                     }
@@ -575,7 +577,7 @@ fn inline_json_fields_match_producers() {
         for section in text.split("\n## ") {
             let title = section.lines().next().unwrap_or("");
             let modules: &[&str] = match title {
-                "records.db" => &["ledger/archive"],
+                "records.db" => &["ledger/archive", "ledger/source/pack"],
                 "queue list" => &["prompt/mod", "prompt/tags"],
                 "bench run" => &["bench", "bench/pass", "bench/attempt"],
                 "ledger verify" => &[
@@ -725,6 +727,7 @@ fn inline_json_fields_match_producers() {
         "ledger/db",
         "ledger/cost",
         "ledger/archive",
+        "ledger/source/pack",
         "chain/check",
         "chain/anchor",
         "chain/anchor/judge",
@@ -785,6 +788,7 @@ fn inline_json_fields_match_producers() {
                 span,
                 "DeepSeek"
                     | "REPORT.md"
+                    | "actions.jsonl"
                     | "_base"
                     | "records.db"
                     | "market_avg"

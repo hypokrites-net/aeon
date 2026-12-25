@@ -16,10 +16,11 @@ mod run;
 mod tables;
 
 pub(crate) use day::{At, Fact, Facts, Outcome, Split, between, facts, facts_of};
-pub(crate) use run::{Begun, END, LOST, Run, runs};
+pub(crate) use run::{Begun, END, HIBERNATED, LOST, Run, runs};
 pub use tables::VERSION;
 pub(crate) use tables::{index_again, load, migrate, rebuild, stored};
 
+use super::source;
 use crate::names::agent_name;
 use run::fold;
 use rusqlite::{Connection, TransactionBehavior};
@@ -27,11 +28,12 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use tables::{CHUNK, Cursor, cursor, later, read_new, step};
 
-pub fn log(root: &Path) -> PathBuf {
+#[cfg(test)]
+pub(crate) fn log(root: &Path) -> std::path::PathBuf {
     root.join("events.jsonl")
 }
 
@@ -60,9 +62,9 @@ pub(super) fn lock(root: &Path, wait: Duration) -> io::Result<Option<crate::Held
 
 /// Whether records.db holds everything the log says, priced, told without writing.
 fn current(root: &Path) -> bool {
-    let size = std::fs::metadata(log(root)).map(|m| m.len());
+    let size = source::events_len(root);
     let read = || -> rusqlite::Result<(i64, bool, Cursor)> {
-        let conn = read_only(&crate::store::ledger_db(root))?;
+        let conn = read_only(root)?;
         let version = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         Ok((
             version,
@@ -80,11 +82,8 @@ fn current(root: &Path) -> bool {
     }
 }
 
-fn read_only(db: &Path) -> rusqlite::Result<Connection> {
-    let conn = Connection::open_with_flags(
-        db,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
+fn read_only(root: &Path) -> rusqlite::Result<Connection> {
+    let conn = source::db(root)?;
     conn.busy_timeout(Duration::from_millis(200))?;
     Ok(conn)
 }
@@ -97,8 +96,7 @@ fn unbuilt(conn: &Connection, root: &Path) -> rusqlite::Result<bool> {
     if cursor_known(conn)? {
         return Ok(false);
     }
-    let dir = crate::store::ledger_dir(root);
-    let files = match super::archive::sources(&dir) {
+    let files = match source::all(root) {
         Ok(files) if !files.is_empty() => files,
         _ => return Ok(false),
     };
@@ -154,12 +152,11 @@ fn catch_up_by(root: &Path, wait: Duration, chunk: u64) -> Result<Option<usize>,
     let Some(_held) = lock(root, wait).map_err(|e| format!("records.lock: {e}"))? else {
         return Ok(None);
     };
-    let path = crate::store::ledger_db(root);
-    let mut conn = Connection::open(&path).map_err(e)?;
+    let mut conn = source::db_to_change(root).map_err(e)?;
     if unbuilt(&conn, root).map_err(e)? {
         drop(conn);
         super::db::build_locked(root, Vec::new())?;
-        conn = Connection::open(&path).map_err(e)?;
+        conn = source::db_to_change(root).map_err(e)?;
     }
     let mut total = 0;
     let strikes = crate::strike::Strikes::load(root)?;
@@ -169,7 +166,7 @@ fn catch_up_by(root: &Path, wait: Duration, chunk: u64) -> Result<Option<usize>,
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(e)?;
         migrate(&tx)?;
-        let read = step(&tx, &log(root), chunk)?;
+        let read = step(&tx, root, chunk)?;
         // Also with nothing new: a build ended by its process is not priced.
         let touched = read.as_ref().map(|r| &r.0);
         super::cost::refresh(&tx, root, touched.unwrap_or(&BTreeSet::new()), &strikes)?;
@@ -210,11 +207,11 @@ fn known_of(
     stored: impl Fn(&Connection) -> rusqlite::Result<BTreeMap<String, Run>>,
 ) -> BTreeMap<String, Run> {
     let read = || -> rusqlite::Result<_> {
-        let conn = read_only(&crate::store::ledger_db(root))?;
+        let conn = read_only(root)?;
         Ok((stored(&conn)?, cursor(&conn)?))
     };
     let (mut runs, mut at) = read().unwrap_or_default();
-    while let Ok((events, to)) = read_new(&log(root), &at, CHUNK) {
+    while let Ok((events, to)) = read_new(root, &at, CHUNK) {
         if to == at {
             break;
         }

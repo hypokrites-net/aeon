@@ -3,7 +3,8 @@
 //! the files as they come, whole or only what was added to them, and does the
 //! same with both.
 
-use super::{BREAK, EVENT, HALF, JOIN, MARK, START, hash_of};
+use super::sealed::{self, Keys, Locked, Named};
+use super::{BREAK, EVENT, HALF, JOIN, KEYS, MARK, START, hash_of};
 use crate::clock::{Time, seconds};
 use chrono::{DateTime, TimeDelta};
 use serde::{Deserialize, Serialize};
@@ -189,6 +190,10 @@ pub struct Status {
     pub hostless: u64,
     /// What came of checking the signatures, once anybody signs.
     pub signatures: Option<crate::identity::Audit>,
+    /// The records' keys of an encrypted ledger.
+    pub keys: Keys,
+    /// What shows of the records where this computer has no key for them.
+    pub locked: Option<Locked>,
 }
 
 impl Status {
@@ -327,6 +332,23 @@ impl Status {
     }
 
     pub fn json(&self) -> Value {
+        let mut doc = self.said();
+        // Only an encrypted ledger says anything of keys.
+        if !self.keys.sets.is_empty() || !self.keys.refused.is_empty() {
+            let refused = self.keys.refused.iter();
+            let refused: Vec<_> = refused
+                .map(|(number, why)| json!({"number": number, "why": why}))
+                .collect();
+            doc["keys"] = json!({"number": self.keys.last().map(|set| set.number),
+                "refused": refused});
+        }
+        if let Some(locked) = &self.locked {
+            doc["locked"] = locked.json();
+        }
+        doc
+    }
+
+    fn said(&self) -> Value {
         let head = self.head.as_ref();
         // What is an alarm comes first.
         let open = match self.late.count {
@@ -405,6 +427,9 @@ struct Line<'a> {
     host_id: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
     lmhost: Option<Cow<'a, str>>,
+    /// What a locked record says, its host too.
+    #[serde(default)]
+    lmbox: Option<serde::de::IgnoredAny>,
 }
 
 /// One of the chain's own records.
@@ -434,6 +459,8 @@ struct Record {
     hash: Hash,
     said: Said,
     own: Option<Box<Own>>,
+    /// What it names, when it is a `keys` record.
+    keys: Option<Box<Result<Named, String>>>,
     at: Place,
     /// It names the host it was made on, or is the chain's own.
     hosted: bool,
@@ -558,15 +585,21 @@ fn item(line: &[u8], at: Place) -> Item {
             },
             _ => Said::Unknown,
         };
-        let own = read.event.is_some_and(|e| e == EVENT);
+        let own = read.event.as_ref().is_some_and(|e| e == EVENT);
+        let keys = read.event.is_some_and(|e| e == KEYS);
         Some(Item::Record(Record {
             number,
             prev: parse_hash(&prev)?,
             hash: parse_hash(&stated)?,
             said,
             own: own.then(|| Box::new(serde_json::from_str(text).unwrap_or_default())),
+            keys: keys.then(|| Box::new(sealed::named(text))),
             at,
-            hosted: own || read.host_id.is_some() || read.lmhost.is_some(),
+            hosted: own
+                || keys
+                || read.host_id.is_some()
+                || read.lmhost.is_some()
+                || read.lmbox.is_some(),
             late: false,
         }))
     };
@@ -704,6 +737,9 @@ pub(super) struct Checker {
     pub asked: BTreeMap<u64, Vec<String>>,
     /// A record that is gone, with a higher number than any that is there.
     beyond: Option<Witness>,
+    /// The `keys` records that were read and are not judged yet, in the
+    /// order of the chain.
+    named: Vec<(u64, Result<Named, String>)>,
     pub status: Status,
     /// Read from a note, not from the start.
     pub resumed: bool,
@@ -855,6 +891,7 @@ impl Checker {
             self.tell(n, &record.hash);
             self.fork(n, &record.hash, at);
             self.status.hostless += u64::from(!record.hosted);
+            self.named.extend(record.keys.map(|keys| (n, *keys)));
             // It holds as much as the first: it may have sealed a line that
             // the other system did not see.
             if let Some(own) = record.own {
@@ -948,6 +985,14 @@ impl Checker {
             if w.hash != super::hex(&record.hash) {
                 self.doubts.push((w, at));
             }
+        }
+        if let Some(keys) = record.keys {
+            // One that was changed names nothing.
+            let keys = match record.said {
+                Said::Right => *keys,
+                _ => Err("it is not as it was written".into()),
+            };
+            self.named.push((n, keys));
         }
         if let Some(own) = record.own {
             if record.said != Said::Right {
@@ -1282,6 +1327,22 @@ impl Checker {
         let told = |f: &Fault| f.number.is_some_and(|n| n <= w.number) && f.kind == "missing";
         if w.number > head || !self.status.faults.iter().any(told) {
             self.fault(kind, Some(number), self.head_at, gone);
+        }
+    }
+
+    /// Say of the `keys` records that were read whether they count. `admin`
+    /// gives the fingerprint of the administrator's key before a number. A
+    /// record that can't be judged is not refused: the chain is not read
+    /// then, and whoever asks reads it again.
+    pub fn judge(&mut self, admin: sealed::Admin) {
+        for (number, named) in std::mem::take(&mut self.named) {
+            let chain = self.status.id.as_deref();
+            if let Err(why) = self.status.keys.take(number, named, chain, admin) {
+                let why = format!("the records' key that number {number} names: {why}");
+                if !self.status.unread.contains(&why) {
+                    self.status.unread.push(why);
+                }
+            }
         }
     }
 

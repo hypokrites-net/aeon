@@ -168,9 +168,9 @@ impl Events {
         self.facts.get_or_init(read)
     }
 
-    /// Read the log at `path`; a missing log reports nothing.
-    pub fn read(path: &std::path::Path) -> Self {
-        crate::protocol::bus::read_log(path)
+    /// Read the log of the state dir `root`; a missing log reports nothing.
+    pub fn read(root: &std::path::Path) -> Self {
+        crate::ledger::source::events(root)
             .map(|e| Self::from_events(&e))
             .unwrap_or_default()
     }

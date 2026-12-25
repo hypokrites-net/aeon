@@ -251,7 +251,7 @@ pub(crate) fn record(
 /// said, with only what such a record may say: a line that somebody else wrote
 /// into the file is shown to nobody.
 fn records(root: &Path) -> Result<Vec<Map<String, Value>>, Unread> {
-    let files = crate::ledger::archive::records(&crate::store::ledger_dir(root))?;
+    let files = crate::ledger::source::records(root)?;
     let lines = files.iter().flat_map(|(_, text)| text.lines());
     let kind = format!("\"event\":\"{EVENT}\"");
     let lines = lines.filter(|l| l.contains(&kind));

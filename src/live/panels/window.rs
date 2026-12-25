@@ -6,7 +6,7 @@
 use super::{
     super::keys::{self, Act},
     Hit,
-    canvas::{Canvas, Rect, Style, width},
+    canvas::{Canvas, Rect, Style, rows_note, width},
     draw::Hits,
     theme::Ink,
 };
@@ -246,19 +246,21 @@ impl Window {
         }
         // A click on it is no click beside it.
         hits.push((r, Hit::Window));
-        let below = parts.len().saturating_sub(at + area.h);
-        c.scroll(r, [at, area.h, parts.len()]);
-        let more = match at + below {
-            0 => String::new(),
-            _ if self.takes() => format!("{at} above, {below} below"),
-            _ => format!("{at} above, {below} below: Up Down"),
+        let lines = [at, area.h, parts.len()];
+        c.scroll(r, lines);
+        // Which lines show, behind what the keys do: whole, or not there.
+        let keys: &[&str] = match self.takes() {
+            true => &[],
+            false => &["Up Down scroll"],
         };
-        let both = [self.foot(), &more].into_iter().filter(|t| !t.is_empty());
-        let both = both.collect::<Vec<_>>().join(", ");
-        let text = match width(&both) + 16 > w {
-            true => self.foot(),
-            false => &both,
+        let foot = self.foot();
+        let with = |more: String| match foot.is_empty() {
+            true => more,
+            false => format!("{foot} · {more}"),
         };
+        let tries = rows_note("lines", lines, keys).into_iter().map(with);
+        let text = tries.into_iter().find(|text| width(text) + 16 <= w);
+        let text = text.as_deref().unwrap_or(foot);
         if !text.is_empty() {
             c.on_frame(r, r.y + r.h - 1, text);
         }
@@ -436,17 +438,36 @@ mod tests {
             w.draw(&mut c, &mut Hits::new(), Rect::new(0, 0, width, 12));
             c.rows(&THEMES[0], Depth::None).pop().unwrap()
         };
-        let whole = "Enter ends it, 0 above, 30 below: Up Down";
+        let whole = "Enter ends it · lines 1-10 of 40 · Up Down scroll";
         assert!(foot(&w, 80).contains(whole), "{}", foot(&w, 80));
         let small = foot(&w, 30);
-        assert!(small.contains("Enter ends it ") && !small.contains("above"));
+        assert!(small.contains("Enter ends it ") && !small.contains("of 40"));
+        // Ever shorter, and never a part of a word.
+        let mut forms = std::collections::BTreeSet::new();
         for width in 30..80 {
-            assert!(!foot(&w, width).contains('…'), "{}", foot(&w, width));
+            let foot = foot(&w, width);
+            assert!(!foot.contains('…'), "{foot}");
+            let said = foot.split('\x1b').map(|part| match part.split_once('m') {
+                Some((code, text)) if code.starts_with('[') => text,
+                _ => part,
+            });
+            let said = said.collect::<String>();
+            forms.insert(said.trim_matches(['╰', '╯', '─', ' ']).to_owned());
         }
+        let forms: Vec<_> = forms.iter().map(String::as_str).collect();
+        let all = [
+            "Enter ends it",
+            "Enter ends it · 1-10 of 40",
+            "Enter ends it · lines 1-10 of 40",
+            "Enter ends it · lines 1-10 of 40 · Up Down scroll",
+        ];
+        assert_eq!(forms, all);
+        w.at = 30;
+        assert!(foot(&w, 80).contains("lines 31-40 of 40 · Up Down scroll"));
         w.foot.clear();
-        assert!(foot(&w, 80).contains(" 0 above, 30 below: Up Down"));
+        assert!(foot(&w, 80).contains(" lines 31-40 of 40 · Up Down scroll "));
         w.lines.truncate(10);
-        assert!(!foot(&w, 80).contains("above"));
+        assert!(!foot(&w, 80).contains("lines"));
     }
 
     /// Whatever the screen: what is typed or chosen shows, and a password

@@ -254,8 +254,13 @@ fn top_args() {
     assert!(matches!(look, Ok(Mode::Top(Some(_), Some(true)))));
     let classic = parse(args(&["aeon", "top", "--classic"]));
     assert!(matches!(classic, Ok(Mode::Top(None, Some(false)))));
+    let quit = parse(args(&["aeon", "top", "--quit"]));
+    assert!(matches!(quit, Ok(Mode::TopQuit)));
     for wrong in [
         &["extra"][..],
+        &["--quit", "--look"],
+        &["--quit", "more"],
+        &["--refresh", "2s", "--quit"],
         &["more", "--look"],
         &["--refresh", "--look"],
         &["--look", "--look"],
@@ -400,9 +405,9 @@ fn a_usage_error_shows_the_help_of_its_command_only() {
     let run = help_for("run", "");
     assert_eq!(
         run.lines().filter(|l| l.starts_with("aeon run ")).count(),
-        4
+        5
     );
-    assert_eq!(run.lines().filter(|l| l.starts_with("aeon ")).count(), 4);
+    assert_eq!(run.lines().filter(|l| l.starts_with("aeon ")).count(), 5);
     for shared in ["runs", "watch"] {
         assert!(help_for(shared, "").starts_with("aeon runs|watch"));
     }
@@ -772,6 +777,72 @@ fn a_task_is_frozen_halted_and_ranked_by_name() {
 }
 
 #[test]
+fn hibernate_and_wake_take_their_words_and_are_off_until_tested() {
+    use aeon::run::hibernate::{Ask, Who};
+    let asks = |words: &[&str]| {
+        let words: Vec<_> = ["aeon"].iter().chain(words).copied().collect();
+        match parse(args(&words)) {
+            Ok(Mode::Sleep(command)) => Some(command),
+            Ok(_) => panic!("{words:?}"),
+            Err(_) => None,
+        }
+    };
+    let sleep = asks(&["hibernate", "T1", "2h", "--json"]).unwrap();
+    assert_eq!(sleep.who, Who::Name("T1".into()));
+    assert_eq!(sleep.ask, Ask::Sleep(Some(7_200_000), false));
+    assert!(sleep.json);
+    assert_eq!(asks(&["wake", "--all"]).unwrap().ask, Ask::Wake);
+    assert_eq!(asks(&["hibernate", "r1", "--trim"]).unwrap().ask, Ask::Trim);
+    for bad in [
+        &["hibernate"][..],
+        &["wake"],
+        &["hibernate", "a", "b"],
+        &["wake", "r1", "2h"],
+        &["wake", "r1", "--trim"],
+        &["hibernate", "--all", "--trim"],
+    ] {
+        assert_eq!(asks(bad), None, "{bad:?}");
+    }
+    // Off like the other acts: a trial turns them on. What only reads may
+    // always be asked.
+    let off =
+        |words: &[&str], trial: &str| sleep_off(&asks(words).unwrap(), |_| Some(trial.to_owned()));
+    for acts in [
+        &["hibernate", "r1"][..],
+        &["hibernate", "--all", "2h"],
+        &["hibernate", "r1", "--trim"],
+        &["wake", "r1"],
+    ] {
+        assert!(off(acts, "0"), "{acts:?}");
+        assert!(!off(acts, "1"), "{acts:?}");
+    }
+    for reads in [
+        &["hibernate", "--list"][..],
+        &["hibernate", "--tools"],
+        &["hibernate", "r1", "--dry-run"],
+    ] {
+        assert!(!off(reads, "0"), "{reads:?}");
+    }
+    // What `aeon wake` starts: the run that sleeps is all it is told.
+    let wakes = |words: &[&str]| match parse(args(words)) {
+        Ok(Mode::Wake { id, due }) => Some((id, due)),
+        Ok(_) => panic!("{words:?}"),
+        Err(_) => None,
+    };
+    let run = |due| Some(("r1".to_owned(), due));
+    assert_eq!(wakes(&["aeon", "run", "--wake", "r1"]), run(false));
+    assert_eq!(
+        wakes(&["aeon", "run", "--wake", "r1", "--when-due"]),
+        run(true)
+    );
+    assert_eq!(
+        wakes(&["aeon", "run", "--wake", "r1", "--agent", "A"]),
+        None
+    );
+    assert_eq!(wakes(&["aeon", "run", "--wake"]), None);
+}
+
+#[test]
 fn signal_reaches_the_control_table() {
     // Every signal with a control is accepted, the rest refused.
     for sig in [
@@ -999,7 +1070,7 @@ fn a_wrong_command_line_ends_with_2_and_the_lines_of_the_command() {
         ("agents", 5),
         ("market show", 1),
         ("tune", 3),
-        ("top now", 3),
+        ("top now", 4),
     ] {
         let (said, why, code) = ends(line);
         assert_eq!((said.as_str(), code), ("", 2), "{line}: {why:?}");
@@ -1173,4 +1244,44 @@ fn the_level_of_the_log_is_that_of_the_variable_then_of_the_settings() {
         let is = of_both(variable.map(OsString::from), settings);
         assert_eq!(is, level.map(OsString::from), "{variable:?} {settings:?}");
     }
+}
+
+#[test]
+fn with_the_rights_a_command_that_starts_a_program_refuses_unless_it_says_so() {
+    let said = |name: &str, flagged, held| with_rights(name, flagged, held);
+    for name in STARTS {
+        // Without the rights nothing changes, with the word or without.
+        assert!(matches!(said(name, false, false), Ok(false)), "{name}");
+        assert!(matches!(said(name, true, false), Ok(true)), "{name}");
+        // With them it refuses in one sentence that names the way out.
+        let Err(CliError::Run(why)) = said(name, false, true) else {
+            panic!("aeon {name} went on with the rights");
+        };
+        let why = why.to_string();
+        assert!(!why.contains('\n'), "{why}");
+        assert!(why.contains(&format!("`aeon {name}`")), "{why}");
+        assert!(why.contains("--with-rights on this command"), "{why}");
+        assert!(matches!(said(name, true, true), Ok(true)), "{name}");
+    }
+    // The view and what only reads go on, and take no such word.
+    for name in ["", "top", "report", "freeze", "halt", "priority", "ledger"] {
+        assert!(matches!(said(name, false, true), Ok(false)), "{name}");
+        assert!(
+            matches!(said(name, true, true), Err(CliError::Usage(_))),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_word_for_the_rights_counts_only_among_aeons_own_words() {
+    let flag = |words: &[&str]| flag_of(args(words));
+    let (left, flagged) = flag(&["run", "--with-rights", "--agent", "A", "--", "tool"]);
+    assert!(flagged);
+    assert_eq!(left, args(&["run", "--agent", "A", "--", "tool"]));
+    // After `--` it is a word of the program that is started.
+    let words = ["run", "--agent", "A", "--", "tool", "--with-rights"];
+    assert_eq!(flag(&words), (args(&words), false));
+    assert_eq!(flag(&["top"]), (args(&["top"]), false));
+    assert_eq!(flag(&[]), (Vec::new(), false));
 }

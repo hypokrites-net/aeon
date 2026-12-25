@@ -82,7 +82,6 @@ impl Snapshot {
             for (i, (agent, usage)) in list.into_iter().enumerate() {
                 let new = Writer {
                     last: i + 1 == count,
-                    title: writers[agent].tasks(self.now).join(" "),
                     ..row(writer_name(agent), usage)
                 };
                 all.push((Pick::Writer(id.to_owned(), agent.to_owned()), new));

@@ -29,6 +29,7 @@ fn feed() -> (SyncSender<Event>, Arc<AtomicBool>, Collector) {
         events: rx,
         lost: lost.clone(),
         guard: None,
+        reads: None,
     };
     (tx, lost, Collector::new(Ok(feed), "admin"))
 }

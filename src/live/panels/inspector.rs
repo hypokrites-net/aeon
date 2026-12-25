@@ -3,8 +3,9 @@
 //! stay in sight.
 use super::{
     Hit, Inspected, Panel,
-    canvas::{Canvas, Rect, Style, fit, width},
+    canvas::{Canvas, Rect, Style, fit, rows_note, width},
     layout::Places,
+    table::Kind,
     theme::Ink,
 };
 use crate::live::panes::signed_column;
@@ -78,6 +79,10 @@ enum Line {
     /// What was done, how long ago, and who signed it.
     Step(String, String, Option<(usize, String, Ink)>),
     Text(String),
+    /// The names of the table's columns, which stay while its rows scroll.
+    Columns(String),
+    /// A row of the table: one process, whole in one line.
+    Row(String, Kind),
 }
 
 fn lines(of: &Inspected, room: usize, free: bool) -> Vec<Line> {
@@ -106,6 +111,13 @@ fn lines(of: &Inspected, room: usize, free: bool) -> Vec<Line> {
             let name = if i == 0 { *name } else { "" };
             all.push(Line::Pair(name.into(), line));
         }
+    }
+    if let Some(table) = &of.table {
+        gap(&mut all);
+        let mut lines = table.lines(room).into_iter();
+        all.extend(lines.next().map(Line::Columns));
+        let rows = lines.zip(&table.rows);
+        all.extend(rows.map(|(line, row)| Line::Row(line, row.kind)));
     }
     if !of.last.is_empty() {
         gap(&mut all);
@@ -147,14 +159,29 @@ fn lines(of: &Inspected, room: usize, free: bool) -> Vec<Line> {
     all
 }
 
+/// CPU, memory and the number of processes in one line, each figure in cells
+/// of its own, so that none moves when another one changes.
+fn sums([cpu, memory, count]: &[String; 3], room: usize) -> String {
+    let named = match count.as_str() {
+        "1" => "process",
+        _ => "processes",
+    };
+    let whole = format!("CPU {cpu:>7}  Memory {memory:>8}  {count} {named}");
+    match width(&whole) <= room {
+        true => whole,
+        false => format!("CPU {cpu:>6}  Mem {memory:>8}  {count} {named}"),
+    }
+}
+
 /// The rows it needs with its frame in a place this wide.
 pub fn tall(of: &Inspected, w: usize) -> usize {
-    let head = 3 + usize::from(of.state.is_some());
+    let head = 3 + usize::from(of.state.is_some()) + usize::from(of.sums.is_some());
     head + lines(of, w.saturating_sub(4), true).len()
 }
 
 /// Draws it from line `offset` on and gives that as it fits; `leave` says how
-/// it closes.
+/// it closes. Its name, its state and its sums stay where they are, and the
+/// upper line of the frame says what is out of sight and how to get there.
 pub fn draw(
     c: &mut Canvas,
     r: Rect,
@@ -163,8 +190,12 @@ pub fn draw(
     leave: &str,
 ) -> (usize, Option<(Rect, Hit)>) {
     c.clear(r);
-    c.frame(r, Ink::Focus, "", &of.what, None);
-    c.on_frame(r, r.y, &of.at);
+    // Which one of how many it is belongs to what it is.
+    let what = match of.at.is_empty() {
+        true => of.what.clone(),
+        false => format!("{} {}", of.what, of.at),
+    };
+    let named = c.frame(r, Ink::Focus, "", &what, None);
     let area = r.inner();
     let (x, foot) = (area.x, area.y + area.h);
     let used = c.put((x, area.y), &of.name, Style::default().bold(), area.w);
@@ -182,13 +213,35 @@ pub fn draw(
         );
         y += 1;
     }
+    if let Some(figures) = of.sums.as_ref().filter(|_| y < foot) {
+        c.put((x, y), &sums(figures, area.w), Ink::Text, area.w);
+        y += 1;
+    }
     let all = lines(of, area.w, area.h >= 17);
     let rows = foot.saturating_sub(y);
     let offset = offset.min(all.len().saturating_sub(rows));
-    for line in all.iter().skip(offset).take(rows) {
+    // The names of the columns stay over the rows that are left of them.
+    let head = all.iter().position(|l| matches!(l, Line::Columns(_)));
+    let table = all.iter().filter(|l| matches!(l, Line::Row(..))).count();
+    let under = |head: &usize| (head + 1..=head + table).contains(&offset);
+    let kept = head.filter(|head| rows > 1 && under(head));
+    for (i, line) in all.iter().enumerate().skip(offset).take(rows) {
+        let line = match kept {
+            Some(head) if i == offset => &all[head],
+            _ => line,
+        };
         match line {
             Line::Head(text) => _ = c.put((x, y), text, Style::from(Ink::Title).bold(), area.w),
             Line::Text(text) => _ = c.put((x, y), text, Ink::Text, area.w),
+            Line::Columns(text) => _ = c.put((x, y), text, Ink::Dim, area.w),
+            Line::Row(text, kind) => {
+                let style = match kind {
+                    Kind::Sum => Style::default().bold(),
+                    Kind::Process => Ink::Text.into(),
+                    Kind::Idle => Ink::Dim.into(),
+                };
+                c.put((x, y), text, style, area.w);
+            }
             Line::Pair(name, text) => {
                 c.put((x, y), name, Ink::Dim, NAMES - 1);
                 c.put(
@@ -212,12 +265,10 @@ pub fn draw(
     let track = c.scroll(r, [offset, rows, all.len()]);
     let hidden = all.len().saturating_sub(rows);
     let bar = track.map(|track| (track, Hit::Scroll(None, track, hidden)));
-    let below = all.len().saturating_sub(offset + rows);
-    let hint = match (offset, below) {
-        (0, 0) => leave.to_owned(),
-        (_, 0) => format!("K scrolls up, {leave}"),
-        (_, n) => format!("{n} more lines: J, {leave}"),
-    };
-    c.on_frame(r, r.y + r.h - 1, &hint);
+    // The names that stay stand in the place of a row: that one is not shown.
+    let over = usize::from(kept.is_some());
+    let shown = [offset + over, rows - over.min(rows), all.len()];
+    let note = rows_note("rows", shown, &["J K scroll", leave]);
+    c.note((named, r.right() - 2), r.y, &note);
     (offset, bar)
 }

@@ -771,7 +771,7 @@ fn an_archive_seals_first_and_keeps_every_line() {
     }
     crate::ledger::db::build(&root).unwrap();
     let files = || -> Vec<_> {
-        let all = crate::ledger::archive::sources(&dir).unwrap().into_iter();
+        let all = crate::ledger::source::all(&root).unwrap().into_iter();
         all.filter(|(name, _)| name.starts_with("2026-")).collect()
     };
     let (before, records) = (files(), read(&root, Log::Records));

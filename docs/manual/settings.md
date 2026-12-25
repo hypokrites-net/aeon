@@ -158,7 +158,8 @@ nothing can be changed: only the owner changes the settings.
 | `panels` | those that show: `computer`, `providers`, `agents`, `events`, `ledger` |
 | `minutes` | minutes between two readings of a provider's account, 1 to 90 |
 | `minutes-codex`, `minutes-gemini`, `minutes-grok` | the same for one provider |
-| `actions` | `on` to use freeze, halt, slow and priority, which are not tested enough yet. `AEON_UNTESTED_ACTIONS` goes first |
+| `actions` | `on` to use freeze, hibernate, halt, slow and priority, which are not tested enough yet. `AEON_UNTESTED_ACTIONS` goes first |
+| `background` | `stay` or `never`: whether `aeon top` [goes on in the background](screen.md#in-the-background) when its window closes. With `never` it ends with its window, as before |
 
 What you choose on the screen (`+`, `-`, `m`, `1` to `5`, `<`, `>`) is remembered.
 It changes the line in this file where there is one, else it goes into

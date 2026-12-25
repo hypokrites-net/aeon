@@ -477,7 +477,8 @@ fn cell(date: String, v: Option<Value>) -> Value {
 }
 
 pub struct Inputs {
-    pub ledger: PathBuf,
+    /// The state dir the records are in.
+    pub root: PathBuf,
     pub benchmarks: PathBuf,
 }
 
@@ -490,18 +491,14 @@ pub fn build(inp: &Inputs, agent: Option<&str>) -> io::Result<Value> {
 /// agents leave the profiles, routing and heat table; naming one still reads
 /// its history.
 pub fn build_with(inp: &Inputs, agent: Option<&str>, retired: &[&str]) -> io::Result<Value> {
-    let strikes = inp.ledger.parent().map(Strikes::load).transpose()?;
-    let strikes = strikes.unwrap_or_default();
-    let events = strikes.keep(runs::records(&inp.ledger)?);
+    let strikes = Strikes::load(&inp.root)?;
+    let events = strikes.keep(runs::records(&inp.root)?);
     let mut l3 = layer3(&events, agent);
     if agent.is_none() {
         l3.retain(|(a, _), _| !crate::report::hourly::is_retired(a, retired));
     }
     // Each agent's calibration, probation and gains (tuning-state.json).
-    let tune = inp
-        .ledger
-        .parent()
-        .map_or_else(|| Ok(json!({"rows": []})), crate::prompt::tune::summary)?;
+    let tune = crate::prompt::tune::summary(&inp.root)?;
     let tune_of = |a: &str, m: &str| {
         tune["rows"]
             .as_array()
@@ -551,11 +548,9 @@ pub fn build_with(inp: &Inputs, agent: Option<&str>, retired: &[&str]) -> io::Re
     };
     let by = |e: &Value| shown(&agent_name(e["agent"].as_str().unwrap_or_default()));
     let mut left = Left::when(&events, by);
-    if let Some(root) = inp.ledger.parent() {
-        let (more, out) = calibration_judged(&crate::store::calibration(root), &strikes);
-        outcomes.extend(more);
-        left.merge(&out);
-    }
+    let (more, out) = calibration_judged(&crate::store::calibration(&inp.root), &strikes);
+    outcomes.extend(more);
+    left.merge(&out);
     let problems: Vec<Value> = strikes.problems().into_iter().filter(by).collect();
     let configs = config_profile(&outcomes);
     let config_routing = config_routing(&configs, crate::prompt::pid::DEFAULT_SETPOINT);
@@ -672,7 +667,7 @@ pub fn execute(args: Vec<OsString>) -> io::Result<String> {
         return Err(wrong_line());
     }
     let inp = Inputs {
-        ledger: crate::store::ledger_dir(&root),
+        root: root.clone(),
         benchmarks: crate::store::benchmarks(&root),
     };
     let one = || -> io::Result<String> {

@@ -3,6 +3,7 @@
 //! (`history::storage::state_dir`, or a `--root` naming another state dir).
 //! Data arrives through the CLI/MCP (`aeon record ...`, `aeon event ...`) and
 //! the protocol events.jsonl.
+use crate::ledger::source;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -18,7 +19,7 @@ pub fn ledger_dir(root: impl AsRef<Path>) -> PathBuf {
 
 /// The file `aeon record` appends to.
 pub fn records_file(root: impl AsRef<Path>) -> PathBuf {
-    ledger_dir(root).join("records.jsonl")
+    root.as_ref().join("records/records.jsonl")
 }
 
 /// The SQLite build of the recorded ledger.
@@ -120,9 +121,7 @@ fn root_or(root: io::Result<PathBuf>) -> PathBuf {
 
 /// Whether anything was recorded in this folder.
 pub fn holds_records(root: impl AsRef<Path>) -> bool {
-    let root = root.as_ref();
-    let own = [root.join("events.jsonl"), ledger_dir(root), ledger_db(root)];
-    own.iter().any(|path| path.exists())
+    source::begun(root.as_ref())
 }
 
 /// [`Readings`] with no readings but the stored ones, once.
@@ -155,9 +154,9 @@ impl Readings {
         now: chrono::DateTime<chrono::Utc>,
         local: &[crate::sessions::Quota],
     ) -> Rows {
-        let mut files = kept::records(state);
-        files.extend(kept::database(&ledger_db(state)));
-        files.push(readings::file(state));
+        let files = source::stamp(state)
+            .and(source::db_stamp(state))
+            .and(kept::Stamp::of([readings::file(state)]));
         let with = serde_json::json!(local).to_string();
         let mut changed = false;
         let read = || {

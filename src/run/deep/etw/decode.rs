@@ -3,6 +3,7 @@
 //! Only decode known versions. Never infer a writer from a file name alone.
 use super::super::ProcessScope;
 use super::Event;
+use crate::observe::admin::Figure;
 use std::{
     collections::HashMap,
     net::{Ipv4Addr, Ipv6Addr, SocketAddrV6},
@@ -12,6 +13,8 @@ pub(super) const PROCESS: u128 = 0x22fb2cd6_0e7b_422b_a0c7_2fad1fd0e716;
 pub(super) const FILE: u128 = 0xedd08927_9cc4_4e65_b970_c2560fb5c289;
 pub(super) const TCP: u128 = 0x2f07e2ee_15db_40f1_90ef_9d7ba282188a;
 pub(super) const DNS: u128 = 0x1c95126e_7eea_49a9_a3fe_a378b03ddb4d;
+pub(super) const NETWORK: u128 = 0x7dd42a49_5329_4832_8dfd_43d979153a88;
+pub(super) const DISK: u128 = 0xc7bde69a_e1e0_4177_b6ef_283ad1525271;
 
 #[derive(Default)]
 pub(super) struct Decoder {
@@ -48,6 +51,51 @@ fn remote(data: &[u8], width: usize) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// What an event of the network's or the disks' bytes says.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Moved {
+    /// So many bytes by this process.
+    Bytes(u32, Figure, u64),
+    /// Such an event in a layout nobody checked: no figure is better than
+    /// a wrong one.
+    Unknown(Figure),
+}
+
+/// Bytes a process moved, for admin mode. Kernel-Network names the process
+/// and the size first in every send and receive (TCP and UDP, IPv4 and
+/// IPv6). Kernel-Disk names the size third and the process only in the
+/// header, so `pid` is the header's. Only the known layouts count: another
+/// version or length is said to be unknown. None: no such event.
+pub(super) fn bytes(
+    provider: u128,
+    id: u16,
+    version: u8,
+    pid: u32,
+    width: usize,
+    data: &[u8],
+) -> Option<Moved> {
+    let (figure, len) = match (provider, id) {
+        // TCP names its start and end times when it has sent.
+        (NETWORK, 10) => (Figure::Sent, 36),
+        (NETWORK, 26) => (Figure::Sent, 60),
+        (NETWORK, 42) => (Figure::Sent, 28),
+        (NETWORK, 58) => (Figure::Sent, 52),
+        (NETWORK, 11 | 43) => (Figure::Received, 28),
+        (NETWORK, 27 | 59) => (Figure::Received, 52),
+        (DISK, 10) => (Figure::Read, 32 + 2 * width),
+        (DISK, 11) => (Figure::Written, 32 + 2 * width),
+        _ => return None,
+    };
+    if version != 0 || data.len() != len || !matches!(width, 4 | 8) {
+        return Some(Moved::Unknown(figure));
+    }
+    let (pid, size) = match provider {
+        DISK => (pid, word(data, 8)?),
+        _ => (word(data, 0)?, word(data, 4)?),
+    };
+    Some(Moved::Bytes(pid, figure, size.into()))
 }
 
 /// A system-wide event for the collector: no scope, every process.

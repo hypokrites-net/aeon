@@ -144,6 +144,21 @@ pub(in crate::live) type Seen<'a> = (
 /// instances are recorded, `exited` pids leave, and the view reads
 /// the store back as `aeon top` does.
 pub(in crate::live) fn fed(seen: &[Seen], exited: &[u32]) -> Snapshot {
+    thread_local! {
+        /// What the store gave for the same rows before: opening one takes
+        /// long, and some tests need the same view many times.
+        static READ: RefCell<BTreeMap<String, Kept>> = const { RefCell::new(BTreeMap::new()) };
+    }
+    type Kept = (
+        Vec<crate::instances::AgentRow>,
+        Vec<crate::instances::LiveRow>,
+    );
+    let key = format!("{seen:?} {exited:?}");
+    if let Some((recorded, live)) = READ.with_borrow(|all| all.get(&key).cloned()) {
+        let mut s = empty_snapshot();
+        (s.recorded, s.live) = (recorded, live);
+        return s;
+    }
     let dir = crate::scratch::test_dir("live-fed");
     let mut store = crate::instances::Store::open(&dir).unwrap();
     for &(pid, agent, client, model, effort, task, at) in seen {
@@ -170,6 +185,8 @@ pub(in crate::live) fn fed(seen: &[Seen], exited: &[u32]) -> Snapshot {
     (s.recorded, s.live) = feed::read_store(&store).unwrap();
     drop(store);
     std::fs::remove_dir_all(&dir).unwrap();
+    let kept = (s.recorded.clone(), s.live.clone());
+    READ.with_borrow_mut(|all| all.insert(key, kept));
     s
 }
 
@@ -269,7 +286,8 @@ fn a_job_is_selected_and_opens_its_detail() {
     for part in [
         "T304  ",
         "Kind T304 (its task ID)",
-        "State running  elapsed 1h00m  tokens 90:12",
+        "State running  tokens 90:12",
+        "Real time 1h00m  CPU time -  worked -  rested -",
         "idle 5s",
         "cost $0.13",
     ] {
@@ -499,7 +517,8 @@ fn golden_frame_from_store_data() {
     ];
     assert_eq!(s.size, (100, 24));
     golden.resize(23, "");
-    let bar = "F1[ Help ] F2[ Search ] F4[ View ] F9[ Pause ] F10[ Quit ] ";
+    let bar =
+        "F1[ Help ] F2[ Search ] F4[ View ] F9[ Pause ] F12[ Admin ] +/-[ 2000ms ] F10[ Quit ] ";
     golden.push(bar);
     assert_eq!(shown(&s), golden);
 }
@@ -588,7 +607,7 @@ fn worker_line_reads_the_event_log() {
     );
     s.size = (120, 24);
     s.idle = BTreeMap::from([(1, 75), (2, 75)]);
-    s.reported = feed::collect(&feed::Events::read(&log), &s.live);
+    s.reported = feed::collect(&feed::Events::read(&dir), &s.live);
     let frame = table(&s);
     let under: Vec<_> = frame.lines().filter(|l| l.starts_with(' ')).collect();
     assert_eq!(
@@ -1062,7 +1081,7 @@ fn every_running_process_is_one_job_under_its_model() {
     assert_eq!(
         under(&frame, "Claude (Anthropic)"),
         [
-            "Claude app 3 processes cpu 75.8% rss 540MiB",
+            "Claude app 75.8% 540MiB - - 3",
             r#"- "planning" Claude·model not reported"#,
             "Claude·claude-opus-5-5·medium 100.2% 408MiB - - 2",
             "T1505 2m00s",
@@ -1148,27 +1167,60 @@ fn details_show_the_pids_and_each_process() {
             assert!(detail.contains(part), "{part}: {detail}");
         }
     };
+    // The rows of the table, spacing squeezed: process, what it is, CPU,
+    // memory, threads, age, PID, then the task and the folder.
+    let rows = |detail: &str| -> Vec<String> {
+        let table = detail.lines().skip_while(|l| !l.starts_with("PROCESS"));
+        let table = table.take_while(|l| !l.starts_with("Net "));
+        table.map(squeezed).collect()
+    };
+    let head = "PROCESS WHAT IT IS CPU RSS THREADS AGE PID TASK, FOLDER";
     let claude = "Claude (Anthropic)";
     let app = detail(jobs::Pick::App(claude.into()));
-    has(&app, &["Processes 3", "pid 100  claude  app  u  "]);
-    has(&app, &["pid 101  claude  helper renderer  "]);
-    has(&app, &["pid 102  claude  helper gpu-process  "]);
+    assert_eq!(
+        rows(&app),
+        [
+            head,
+            "3 processes 75.8% 540MiB 72",
+            "claude helper gpu-process 25.5% 90MiB 12 - 102 -",
+            "claude helper renderer 25.2% 150MiB 20 - 101 -",
+            "claude app 25.0% 300MiB 40 - 100 u",
+        ],
+        "{app}"
+    );
     let own = detail(job(claude, "200"));
     has(&own, &["ClaudeCode #200", "Kind T1505 (its task ID)"]);
-    has(&own, &["pid 200  claude  subagent host  wt-claude-T1505"]);
-    has(&own, &["cpu 50.0%  rss 400MiB  thr 18"]);
-    assert!(!own.contains("pid 210") && !own.contains("pid 100"));
+    assert_eq!(
+        rows(&own)[..3],
+        [
+            head,
+            "2 processes 100.2% 408MiB 19",
+            "claude subagent host 50.0% 400MiB 18 2m00s 200 T1505 wt-claude-T1505",
+        ],
+        "{own}"
+    );
+    assert!(!own.contains(" 210 ") && !own.contains(" 100 "), "{own}");
     let inside = detail(job(claude, "200/T1505a"));
     has(&inside, &["Started as agent (its events name process 200)"]);
     has(&inside, &["Session #200"]);
     let astra = "Codex·gpt-6.3-astra·high";
     let model = detail(jobs::Pick::Model("Codex (OpenAI)".into(), astra.into()));
     has(&model, &["Codex·gpt-6.3-astra·high"]);
-    has(&model, &["pid 300  node  wrapper", "pid 301  codex  cli"]);
-    assert!(!model.contains("pid 200"));
+    // Behind the memory stand the threads, the age and the number.
+    let pids = |detail: &str| -> Vec<String> {
+        let rows = rows(detail).into_iter().skip(2);
+        let pid = rows.map(|row| {
+            let mut cells = row.split(' ').skip_while(|cell| !cell.ends_with("MiB"));
+            cells.nth(3).unwrap().to_owned()
+        });
+        pid.collect()
+    };
+    let both = rows(&model);
+    assert!(both[2].starts_with("codex cli ") && both[3].starts_with("node wrapper "));
+    assert_eq!(pids(&model), ["301", "300"], "{model}");
     let all = detail(provider(claude));
     has(&all, &["Balance unknown  Pace unknown"]);
-    has(&all, &["pid 100", "pid 200", "pid 210"]);
+    assert_eq!(pids(&all), ["210", "200", "102", "101", "100"], "{all}");
 }
 
 #[test]
@@ -1292,7 +1344,8 @@ fn sorting_and_small_viewport() {
     assert_eq!(s.view.selected, Some(provider("Codex (OpenAI)")));
     s.size = (40, 2);
     assert!(table(&s).contains("> Codex"));
-    assert!(!send(&mut s, b"s"));
+    // By time, as usual, and by CPU again.
+    assert!(!send(&mut s, b"sss"));
     assert_eq!(first(&s), "Codex (OpenAI)");
     last(&mut s, &|t| t.host_share = Some(0.9));
     assert_eq!(first(&s), "Grok (xAI)");
@@ -1697,4 +1750,20 @@ fn every_provider_shows_and_only_running_models_do() {
     let frame = render(&s).0;
     assert!(!frame.contains("grok-4.6"), "{frame}");
     assert!(frame.contains("  last seen 1h00m ago"), "{frame}");
+}
+
+#[test]
+fn with_the_rights_the_view_reads_no_account_and_says_once_what_it_leaves() {
+    // Replayed or not: no tool is asked for an account's figures.
+    assert!(reads_accounts(false, false));
+    assert!(!reads_accounts(false, true));
+    assert!(!reads_accounts(true, false));
+    assert_eq!(alone(false), None);
+    let said = alone(true).unwrap();
+    assert!(said.contains("starts no tool"), "{said}");
+    assert!(said.contains("answers no other program"), "{said}");
+    // No dispatch request is answered and no tool is asked for its version.
+    assert!(look::serves(true, false) && look::scans(true, false));
+    assert!(!look::serves(true, true) && !look::scans(true, true));
+    assert!(!look::serves(false, false) && !look::scans(false, false));
 }

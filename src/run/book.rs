@@ -276,6 +276,32 @@ pub(super) fn write_start(
     }
 }
 
+/// The first row of an `aeon run` that goes on with a run after its sleep:
+/// what carries it now, by what it is asked, and the command it goes on with.
+/// The run keeps its one start.
+pub(super) fn write_woken(
+    actions: &mut log::ActionLog,
+    req: &RunRequest,
+    containment: &str,
+    control: u64,
+    woken: &super::hibernate::Woken,
+) -> io::Result<()> {
+    let fields = log::join_fields(&[
+        log::field_str("command", &command_line(req)),
+        log::field_strings("argv", &argv_of(req)),
+        log::field_str("containment", containment),
+        log::field_u64("control", control),
+        log::field_str("tool", &woken.tool),
+        log::field_str("session", &woken.session),
+        log::field_u64("slept_ms", woken.slept_ms),
+        log::field_u64("used_ms", woken.used_ms),
+        wrapper_fields(),
+    ]);
+    actions.line("woken", &fields)?;
+    actions.goes_on();
+    Ok(())
+}
+
 /// This `aeon run` itself, so a later look can tell whether it still lives.
 pub(super) fn wrapper_fields() -> String {
     let pid = std::process::id();

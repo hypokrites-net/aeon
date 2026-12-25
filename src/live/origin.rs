@@ -76,6 +76,11 @@ fn origin(sample: &Snapshot, pid: u32, own: &Command) -> Option<Origin> {
     if above.as_ref().is_some_and(|o| o.word == TASK) {
         return above;
     }
+    // A turn of a chat answers once and leaves, and is nobody's task: it was
+    // started without the tools a task is done with.
+    if crate::chat::only_talks(&own.argv) {
+        return above;
+    }
     if let Some(flag) = headless(own) {
         return Some(Origin::new(TASK, format!("headless: {flag}")));
     }
@@ -294,6 +299,41 @@ mod tests {
                 TASK,
                 "{image}"
             );
+        }
+    }
+
+    /// It answers once and leaves, as a dispatched run does, and is none: it
+    /// was started without tools. So is every turn, the first and a later.
+    #[test]
+    fn a_chat_of_aeon_is_no_task() {
+        let claude = crate::chat::Provider::Claude.tool();
+        let first = claude.args(None, Some("model-a"), None, Some("Aeon @ 1a2b3c4d"));
+        let later = claude.args(Some("0b6a3c1e-5d2f"), None, Some("high"), None);
+        for turn in [&first, &later] {
+            let chat: Vec<&str> = turn.iter().map(String::as_str).collect();
+            // A command line that was read without its empty word says the same.
+            let read: Vec<&str> = chat.iter().copied().filter(|w| !w.is_empty()).collect();
+            assert!(chat.contains(&"--print") && read.len() < chat.len());
+            for chat in [&chat[..], &read[..]] {
+                let rows: [Row; 2] = [
+                    (1, 0, 1, "aeon.exe", &["chat", "Claude"]),
+                    (2, 1, 2, "claude.exe", chat),
+                ];
+                assert_eq!(said(&rows, 2), None, "{chat:?}");
+                // Dispatched by Aeon, it is the task of that run.
+                let run: &[&str] = &["run", "--agent", "Claude", "--", "claude"];
+                let rows: [Row; 2] = [(1, 0, 1, "aeon.exe", run), (2, 1, 2, "claude.exe", chat)];
+                assert_eq!(said(&rows, 2), Some((TASK, "aeon run pid 1".into())));
+            }
+        }
+        // With a tool left, or under a name alone, it is a headless run as before.
+        let others: [&[&str]; 3] = [
+            &["--print", "--name", "Aeon @ 1a2b3c4d"],
+            &["--print", "--tools", "", "--strict-mcp-config"],
+            &["--print"],
+        ];
+        for other in others {
+            assert_eq!(said(&[(2, 0, 2, "claude.exe", other)], 2).unwrap().0, TASK);
         }
     }
 

@@ -15,6 +15,7 @@ pub(crate) mod newest;
 pub mod own;
 pub mod quota;
 pub mod report;
+pub mod source;
 pub mod survival;
 
 const MAX_LINE: usize = 1024 * 1024;
@@ -118,6 +119,10 @@ impl Replay {
             crate::identity::IDENTITY | crate::identity::keyring::EVENT | crate::host::EVENT => {}
             // Read by `crate::tools`.
             crate::tools::EVENT => {}
+            // The start of a chat: it says where the session is, not what.
+            crate::chat::EVENT => {
+                string(&row, "session")?;
+            }
             crate::identity::CREATED | crate::identity::DISPUTE => {
                 string(&row, "run_id")?;
             }

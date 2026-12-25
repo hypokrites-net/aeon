@@ -182,3 +182,138 @@ fn system_starts_are_read_at_once() {
     );
     assert_eq!(observe(System::Exit(9), read), crate::Event::Exit(9));
 }
+
+#[test]
+fn bytes_by_process_are_decoded_from_the_known_layouts_only() {
+    use crate::observe::admin::Figure::{Read, Received, Sent, Written};
+    use decode::{DISK, Moved, NETWORK, bytes};
+    // Kernel-Network: PID and size first, then addresses and ports.
+    let net = |pid: u32, size: u32, len: usize| {
+        let mut data = [pid, size].map(u32::to_le_bytes).concat();
+        data.resize(len, 0xAB);
+        data
+    };
+    for (id, len, figure) in [
+        (10, 36, Sent),
+        (11, 28, Received),
+        (26, 60, Sent),
+        (27, 52, Received),
+        (42, 28, Sent),
+        (43, 28, Received),
+        (58, 52, Sent),
+        (59, 52, Received),
+    ] {
+        // The header names whoever was running: never the one that counts.
+        let data = net(4321, 1500, len);
+        assert_eq!(
+            bytes(NETWORK, id, 0, 99, 8, &data),
+            Some(Moved::Bytes(4321, figure, 1500)),
+            "{id}"
+        );
+        // Another version or length is a layout nobody checked: it is said
+        // to be unknown, and never counted.
+        let unknown = Some(Moved::Unknown(figure));
+        assert_eq!(bytes(NETWORK, id, 1, 99, 8, &data), unknown, "{id}");
+        assert_eq!(bytes(NETWORK, id, 0, 99, 8, &data[..len - 1]), unknown);
+        assert_eq!(bytes(NETWORK, id, 0, 99, 8, &net(1, 2, len + 4)), unknown);
+    }
+    // Connects, disconnects and repeats move nothing new.
+    for id in [12, 13, 14, 15, 28, 44] {
+        assert_eq!(bytes(NETWORK, id, 0, 99, 8, &net(1, 2, 28)), None, "{id}");
+    }
+    // Kernel-Disk: disk, flags, size; the process is the header's.
+    let disk = |size: u32, width: usize| {
+        let mut data = [0, 0x60043, size, 0].map(u32::to_le_bytes).concat();
+        data.resize(32 + 2 * width, 0xCD);
+        data
+    };
+    for width in [4, 8] {
+        let data = disk(65536, width);
+        assert_eq!(
+            bytes(DISK, 10, 0, 77, width, &data),
+            Some(Moved::Bytes(77, Read, 65536))
+        );
+        assert_eq!(
+            bytes(DISK, 11, 0, 77, width, &data),
+            Some(Moved::Bytes(77, Written, 65536))
+        );
+        let unknown = Some(Moved::Unknown(Written));
+        assert_eq!(bytes(DISK, 11, 0, 77, 12 - width, &data), unknown);
+    }
+    assert_eq!(
+        bytes(DISK, 11, 0, 77, 16, &disk(1, 16)),
+        Some(Moved::Unknown(Written))
+    );
+    // A flush has no size; other providers are not counted here.
+    assert_eq!(bytes(DISK, 14, 0, 77, 8, &disk(1, 8)), None);
+    assert_eq!(bytes(decode::TCP, 10, 0, 77, 8, &net(1, 2, 36)), None);
+}
+
+#[test]
+fn a_session_that_a_crash_left_under_the_helpers_name_is_stopped_and_taken_over() {
+    use super::native::taken_over;
+    use std::cell::Cell;
+    let exists = || io::Error::from_raw_os_error(183);
+    // Nothing is left: started once, and nothing is stopped.
+    let (starts, stops) = (Cell::new(0), Cell::new(0));
+    let stop = || -> io::Result<()> {
+        stops.set(stops.get() + 1);
+        Ok(())
+    };
+    let fresh = || -> io::Result<u32> {
+        starts.set(starts.get() + 1);
+        Ok(7)
+    };
+    assert_eq!(taken_over(fresh, stop).unwrap(), 7);
+    assert_eq!((starts.get(), stops.get()), (1, 0));
+    // One is left: it is stopped, and the second start is this one's.
+    starts.set(0);
+    let left = || -> io::Result<u32> {
+        starts.set(starts.get() + 1);
+        match starts.get() {
+            1 => Err(exists()),
+            _ => Ok(8),
+        }
+    };
+    assert_eq!(taken_over(left, stop).unwrap(), 8);
+    assert_eq!((starts.get(), stops.get()), (2, 1));
+    // It cannot be stopped: no second start, and the error says so.
+    starts.set(0);
+    let held = || -> io::Result<u32> {
+        starts.set(starts.get() + 1);
+        Err(exists())
+    };
+    let kept = || -> io::Result<()> { Err(io::Error::from_raw_os_error(5)) };
+    assert_eq!(taken_over(held, kept).unwrap_err().raw_os_error(), Some(5));
+    assert_eq!(starts.get(), 1);
+    // Still there after the stop: once more and no further.
+    starts.set(0);
+    stops.set(0);
+    assert_eq!(
+        taken_over(held, stop).unwrap_err().raw_os_error(),
+        Some(183)
+    );
+    assert_eq!((starts.get(), stops.get()), (2, 1));
+    // Any other failure is not a session to take over.
+    starts.set(0);
+    stops.set(0);
+    let denied = || -> io::Result<u32> {
+        starts.set(starts.get() + 1);
+        Err(io::Error::from_raw_os_error(5))
+    };
+    assert_eq!(
+        taken_over(denied, stop).unwrap_err().raw_os_error(),
+        Some(5)
+    );
+    assert_eq!((starts.get(), stops.get()), (1, 0));
+}
+
+#[test]
+fn a_session_that_is_gone_already_counts_as_stopped() {
+    use super::native::stopped;
+    assert_eq!(stopped(0), 0);
+    assert_eq!(stopped(4201), 0);
+    // Any other answer is the system's own.
+    assert_eq!(stopped(5), 5);
+    assert_eq!(stopped(183), 183);
+}

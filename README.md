@@ -93,7 +93,7 @@ To try all this apart from your own records, set `AEON_HISTORY_DIR` and
 
 ## 12 everyday commands
 
-- `aeon top` opens the live monitor, also the default when you run `aeon`; it only monitors. `aeon top --look` shows the same in [panels](docs/manual/screen.md#panels).
+- `aeon top` opens the live monitor, also the default when you run `aeon`; it only monitors. `aeon top --look` shows the same in [panels](docs/manual/screen.md#panels). F12 turns on [admin mode](docs/manual/screen.md#admin-mode): the system asks you (the Windows prompt, or sudo) for the rights of a small helper that only reads, and Aeon then shows events at once and, on Windows, the bytes each agent and task sends, receives and writes to a disk; F12 again ends the helper. It asks only where Aeon is installed so that administrators alone can change it.
 - `aeon scan` finds the installed agent CLIs (PATH and known install places), records each one's version and first/last seen in installed.json, turns read-only provider probes into readings, and writes into the ledger what is new about a tool.
 - `aeon --installed` lists the agent CLIs the last `aeon scan` found, with version, provider, probe state and path; `--json` prints them as JSON. It starts nothing.
 - `aeon run --agent NAME --task ID::Website --run-id RUN-ID --log DIR -- COMMAND` runs a command and records its output; `--a2a FILE` takes the task as an A2A message instead.

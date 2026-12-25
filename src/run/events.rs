@@ -63,6 +63,9 @@ pub trait EventCollector {
     /// The run was paused (true) or resumed (false) by a control signal.
     fn paused(&mut self, _paused: bool) {}
 
+    /// The run goes on after a sleep: its command was started again.
+    fn woken(&mut self) {}
+
     /// Final adapter count, when available after the process exits.
     fn output_tokens(&self) -> Option<u64> {
         None

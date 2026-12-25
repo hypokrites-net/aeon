@@ -4,10 +4,12 @@ use super::{
     super::{
         Snapshot, head,
         jobs::{self, Now, Pick},
+        menu::{Entry, First},
         outcomes::letter,
-        panels::{self, Count, Data, Meter, Mood, Panel, Provider, RowKind, State},
+        panels::{
+            self, Count, Data, MenuItem, Meter, Mood, Panel, Provider, RowKind, Second, State,
+        },
         runs::Run,
-        windows::Over,
     },
     Board, listed,
 };
@@ -128,14 +130,25 @@ impl Snapshot {
         let provider = on(Panel::Providers)
             .and_then(|p| balances.iter().position(|(name, _)| name == p.provider()));
         let over = self.over();
-        let help = matches!(over, Some((Over::Help, _)));
+        // A question or an answer takes the place of the open menu, as in the
+        // plain view; all else that is said leaves it there.
+        let beside = v.said.is_none() && self.question().is_none();
         let mut said = Vec::new();
-        if let Some(prompt) = &v.pause {
-            said.push(prompt.text());
-        }
+        said.extend(self.hold_line());
+        // The search stands in the first line, as in the plain view: the
+        // menu under it says what Enter and Esc do with it.
+        let mut alert = self.alert();
         if v.editing || !v.filter.is_empty() {
-            let end = if v.editing { "_" } else { "   (F2 changes it)" };
-            said.push(format!("Search /{}{end}", v.filter));
+            let end = if v.editing { "_" } else { " (F2 changes it)" };
+            let rest = if alert.is_empty() { "" } else { " · " };
+            // Of a long one the end shows, where the next letter goes.
+            let hidden = match v.filter.len() {
+                0..=24 => 0,
+                n => n - 23,
+            };
+            let cut = if hidden > 0 { "…" } else { "" };
+            let shown: String = v.filter.chars().skip(hidden).collect();
+            alert = format!("Search /{cut}{shown}{end}{rest}{alert}");
         }
         said.extend(self.question());
         said.extend(v.said.clone());
@@ -145,8 +158,31 @@ impl Snapshot {
             let line = v.warning.iter().map(|w| w.replace(char::is_control, " "));
             said.extend(line.map(|line| format!("WARNING {line}")));
         }
-        let (title, second) = self.second();
-        let second: Vec<_> = second.into_iter().map(|(_, item)| item).collect();
+        // Both menus are the ones of the plain view: `menu` says what is in
+        // them, and here nothing is added, renamed or left out.
+        let item = |e: Entry| MenuItem {
+            key: e.key,
+            word: e.word,
+            usable: e.usable,
+            chosen: e.chosen,
+        };
+        let mut tight = false;
+        let (menu, aside, foot) = match self.first_line() {
+            First::Entries(line) => {
+                tight = !line.roomy;
+                let aside = line.entries.iter().position(Entry::aside);
+                let aside = aside.unwrap_or(line.entries.len());
+                let menu: Vec<_> = line.entries.into_iter().map(item).collect();
+                (menu, aside, String::new())
+            }
+            First::Says(foot) => (Vec::new(), 0, foot),
+        };
+        let second = self.second_line().map(|line| Second {
+            title: line.title,
+            tight: !line.roomy,
+            items: line.entries.into_iter().map(item).collect(),
+            subject: line.subject,
+        });
         Data {
             clocks: head::clocks(self.now).into(),
             counts: self
@@ -157,7 +193,8 @@ impl Snapshot {
                     letter: letter(what),
                 })
                 .collect(),
-            alert: self.alert(),
+            alert,
+            admin: self.admin(),
             computer: self.computer(board),
             providers: balances.into_iter().map(|(_, p)| p).collect(),
             provider,
@@ -185,11 +222,13 @@ impl Snapshot {
             writer,
             ledger: self.ledger_words(),
             sorts: Panel::ALL.map(|p| self.sort_name(board, p)),
-            menu: self.items().into_iter().map(|(_, item)| item).collect(),
-            help,
-            delay: v.delay.to_string(),
-            second: (!second.is_empty()).then_some((title, second)),
+            menu,
+            aside,
+            tight,
+            foot,
+            second,
             said,
+            beside,
             offset: self.offset,
             window: over.map(|(_, window)| window),
             runs: self.runs(),
@@ -203,6 +242,7 @@ impl Snapshot {
     /// What needs a look before all else.
     pub(super) fn alert(&self) -> String {
         let mut all = Vec::new();
+        all.extend(self.paused_word());
         if let Some(line) = &self.chain {
             all.push(format!("WARNING {}", line.replace(char::is_control, " ")));
         }
@@ -327,7 +367,8 @@ impl Snapshot {
                         word: job.state.clone(),
                         mood: mood(&job.state),
                     };
-                    new.time = job.elapsed.map(|s| Duration::from_secs(s.max(0) as u64));
+                    // The real time; a conversation in an app has none.
+                    new.time = job.total().map(|s| Duration::from_secs(s.max(0) as u64));
                     new.more = self.more(job);
                     // Inside another process, its use is that one's.
                     if !job.inside() {
@@ -337,9 +378,12 @@ impl Snapshot {
                         new.history = history.cloned().unwrap_or_default();
                     }
                 }
-                Pick::App(_) => {
+                Pick::App(provider) => {
                     new.kind = RowKind::Note;
-                    new.title = text().split("  ").take(2).collect::<Vec<_>>().join(", ");
+                    let app = super::super::panes::app(self, provider);
+                    new.title = app.map_or_else(text, |(name, sum)| {
+                        format!("{name}, {}", super::super::procs::counted(sum.members))
+                    });
                     (new.processor, new.memory) = figures(self).unwrap_or_default();
                 }
                 _ => {
@@ -374,6 +418,9 @@ impl Snapshot {
         }
         if let Some(o) = &job.origin {
             parts.push(o.word.into());
+        }
+        if let (None, Some(quiet)) = (job.began, job.elapsed) {
+            parts.push(format!("changed {} ago", words::short(quiet)));
         }
         parts.join(", ")
     }

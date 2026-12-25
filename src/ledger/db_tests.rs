@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use super::*;
 use serde_json::json;
+use std::fs;
 
 fn db() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
@@ -771,7 +772,7 @@ fn import_records_where_each_line_came_from() {
     .unwrap();
     let mut conn = Connection::open_in_memory().unwrap();
     assert_eq!(
-        import(&mut conn, &dir).unwrap(),
+        import(&mut conn, &root).unwrap(),
         Summary {
             records: 5,
             rows: 3,
@@ -806,10 +807,10 @@ fn import_records_where_each_line_came_from() {
     // Flags alone are enough; neither ledger nor flags is an error.
     fs::remove_dir_all(&dir).unwrap();
     let mut conn = Connection::open_in_memory().unwrap();
-    assert_eq!(import(&mut conn, &dir).unwrap().rows, 1);
+    assert_eq!(import(&mut conn, &root).unwrap().rows, 1);
     fs::remove_dir_all(root.join("logs")).unwrap();
     let mut conn = Connection::open_in_memory().unwrap();
-    assert!(import(&mut conn, &dir).is_err());
+    assert!(import(&mut conn, &root).is_err());
     fs::remove_dir_all(&root).unwrap();
 }
 
@@ -908,30 +909,11 @@ fn a_rebuild_carries_quota_survival_and_measured_landings() {
     fs::remove_dir_all(&root).unwrap();
 }
 
-#[test]
-fn a_build_replaces_the_file_while_the_live_view_reads_it() {
-    let root = crate::scratch::test_dir("db-reader");
-    fs::create_dir_all(crate::store::ledger_dir(&root)).unwrap();
-    build_with(&root, vec![reading("2026-12-01T00:00:00Z", 1.)]).unwrap();
-    let old = crate::store::ledger_db(&root);
-    let reader = Connection::open(&old).unwrap();
-    let tmp = old.with_file_name("new.db");
-    fs::write(&tmp, "new").unwrap();
-    let hold = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        drop(reader);
-    });
-    replace(&tmp, &old).unwrap();
-    hold.join().unwrap();
-    assert_eq!(fs::read(&old).unwrap(), b"new");
-    fs::remove_dir_all(&root).unwrap();
-}
-
 /// A records.db from before reading ids and survival splits still carries.
 #[test]
 fn carry_reads_a_database_with_the_old_columns() {
     let root = temp("carry-old");
-    let old = root.join("old.db");
+    let old = crate::store::ledger_db(&root);
     let conn = Connection::open(&old).unwrap();
     conn.execute_batch(
         "CREATE TABLE quota_dispatch (agent TEXT NOT NULL, window TEXT NOT NULL,
@@ -949,7 +931,7 @@ fn carry_reads_a_database_with_the_old_columns() {
     .unwrap();
     drop(conn);
     let new = db();
-    carry(&new, &old).unwrap();
+    carry(&new, &root).unwrap();
     assert_eq!(
         cell::<String>(&new, "SELECT reading_id FROM quota_dispatch"),
         "Grok:wk:o"

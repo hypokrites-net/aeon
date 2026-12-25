@@ -161,12 +161,13 @@ fn data() -> Data {
         ledger: vec!["1 host · 3.2/min · 10 MB".into()],
         sorts: ["fixed", "usual", "cpu", "time", "last"].map(String::from),
         menu: vec![
-            item("F1", "help", true),
-            item("F3", "actions", false),
-            item("Enter", "inspect", true),
-            item("F10", "quit", true),
+            item("F1", "Help", true),
+            item("F3", "Actions", false),
+            item("+/-", "1000ms", true),
+            item("Enter", "Details", true),
+            item("F10", "Quit", true),
         ],
-        delay: "1000ms".into(),
+        aside: 2,
         shown: [true, true, true, true, false],
         ..Data::default()
     }
@@ -347,8 +348,8 @@ fn the_inspector_takes_the_providers_place_and_the_events_stay() {
             "184k in, 21k out",
             "Last message",
             "table export",
-            "Esc closes",
-            "2 of 4",
+            "J K scroll",
+            "task 2 of 4",
         ] {
             assert!(has(&rows, text), "{size:?} {text}\n{}", rows.join("\n"));
         }
@@ -431,23 +432,44 @@ fn a_graph_grows_from_its_middle_to_both_sides() {
 }
 
 #[test]
-fn the_menu_ends_in_the_delay_inspect_and_quit() {
+fn the_menu_ends_in_the_delay_enter_and_quit() {
     for size in SIZES {
-        let data = data();
+        let mut data = data();
         let rows = shown(&data, size);
         let last = rows.last().unwrap().trim_end();
         assert!(
-            last.ends_with("+/- 1000ms · Enter inspect · F10 quit"),
+            last.starts_with(" F1 Help · F3 Actions  ")
+                && last.ends_with("  +/- 1000ms · Enter Details · F10 Quit"),
             "{last}"
         );
         let screen = render(&data, size, Depth::None);
         let y = size.1 as u16;
         let x = |text: &str| find(&rows[size.1 - 1..], text).0;
-        assert_eq!(screen.at(x("+/-"), y), Some(Hit::More));
-        assert_eq!(screen.at(x("+/-") + 2, y), Some(Hit::Less));
-        assert_eq!(screen.at(x("Enter"), y), Some(Hit::Menu(2)));
-        assert_eq!(screen.at(x("F10"), y), Some(Hit::Menu(3)));
+        // Every item is hit by its place in the list, the delay as a whole.
+        assert_eq!(screen.at(x("+/-"), y), Some(Hit::Menu(2)));
+        assert_eq!(screen.at(x("1000ms"), y), Some(Hit::Menu(2)));
+        assert_eq!(screen.at(x("Enter"), y), Some(Hit::Menu(3)));
+        assert_eq!(screen.at(x("F10"), y), Some(Hit::Menu(4)));
         assert_eq!(screen.at(x("F1 "), y), Some(Hit::Menu(0)));
+        assert_eq!(screen.at(x("F3 "), y), Some(Hit::Menu(1)));
+        // A sentence in its place while a window has every key.
+        data.foot = "Enter Save  Esc Cancel".into();
+        let rows = shown(&data, size);
+        assert_eq!(rows.last().unwrap().trim(), "Enter Save  Esc Cancel");
+        // The open menu above it: its title, its items, what they are for.
+        data.foot.clear();
+        data.second = Some(Second {
+            title: "Priority",
+            items: vec![item("", "High", true), item("", "Low", true)],
+            subject: "L104 by Halcyon".into(),
+            ..Second::default()
+        });
+        let rows = shown(&data, size);
+        let line = rows[size.1 - 2].trim();
+        assert_eq!(line, "Priority  High   Low   L104 by Halcyon");
+        let screen = render(&data, size, Depth::None);
+        let x = find(&rows[size.1 - 2..], "Low").0;
+        assert_eq!(screen.at(x, y - 1), Some(Hit::Second(1)));
     }
 }
 
@@ -476,8 +498,22 @@ fn a_question_stands_over_the_menu_and_a_window_over_the_panels() {
     let mut data = data();
     data.said = vec!["End task L104 now? y/n".into()];
     let rows = shown(&data, (80, 24));
-    assert!(rows[23].contains("End task L104 now? y/n"));
-    assert!(!has(&rows, "+/- 1000ms"));
+    assert!(rows[22].contains("End task L104 now? y/n"));
+    assert!(rows[23].contains("+/- 1000ms"), "the first line stays");
+    // An open menu makes room for a question about it, and for nothing else.
+    data.second = Some(Second {
+        title: "Priority",
+        ..Second::default()
+    });
+    for beside in [false, true] {
+        data.beside = beside;
+        let rows = shown(&data, (80, 24));
+        let at = if beside { 21 } else { 22 };
+        assert!(rows[at].contains("End task L104 now? y/n"), "{rows:#?}");
+        assert_eq!(rows[22].contains("Priority"), beside);
+        assert!(rows[23].contains("+/- 1000ms"));
+    }
+    (data.second, data.beside) = (None, false);
     data.said.clear();
     let lines = (0..90).map(|i| format!("k{i}  help {i}")).collect();
     data.window = Some(Window {
@@ -489,7 +525,11 @@ fn a_question_stands_over_the_menu_and_a_window_over_the_panels() {
     let rows = shown(&data, (80, 24));
     assert!(has(&rows, "help 89") && !has(&rows, "help 3 "));
     let hits = render(&data, (80, 24), Depth::None).hits;
-    assert!(matches!(hits[..], [(_, Hit::Window)]), "only the window");
+    let menu = hits.iter().filter(|(at, _)| at.y == 23);
+    assert!(menu.clone().count() > 0);
+    assert!(menu.clone().all(|(_, hit)| matches!(hit, Hit::Menu(_))));
+    let rest: Vec<_> = hits.iter().filter(|(at, _)| at.y != 23).collect();
+    assert!(matches!(rest[..], [(_, Hit::Window)]), "only the window");
 }
 
 #[test]

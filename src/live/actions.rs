@@ -15,8 +15,9 @@ use crate::run::{
     slow,
 };
 
-const ITEMS: [Act; 5] = [
+const ITEMS: [Act; 6] = [
     Act::Freeze,
+    Act::Hibernate,
     Act::Halt,
     Act::Strike,
     Act::Priority,
@@ -57,6 +58,7 @@ impl Snapshot {
             let word = match act {
                 Act::Freeze if self.standing().frozen => "Resume".into(),
                 Act::Freeze => "Freeze".into(),
+                Act::Hibernate => "Hibernate".into(),
                 Act::Halt => "Halt".into(),
                 Act::Strike => self.feedback_label().unwrap_or_else(|| "Strike".into()),
                 Act::Priority => "Priority".into(),
@@ -126,7 +128,9 @@ impl Snapshot {
                     false => Ok(()),
                 }
             }
-            Act::Freeze | Act::Halt | Act::Priority | Act::Slow => self.target(act).map(|_| ()),
+            Act::Freeze | Act::Hibernate | Act::Halt | Act::Priority | Act::Slow => {
+                self.target(act).map(|_| ())
+            }
             _ => Ok(()),
         }
     }
@@ -163,6 +167,7 @@ impl Snapshot {
                 let mut members = trees.flat_map(|(_, tree)| &tree.processes);
                 match members.find(|m| m.id.pid == pid) {
                     Some(m) if procs::desktop(m) => no("This is the app itself, not a task"),
+                    Some(_) if act == Act::Hibernate => no(acts::NOT_OURS),
                     Some(m) => Ok(Target::Tree(pid, m.id.start)),
                     None => no("Its process can't be seen now"),
                 }
@@ -380,7 +385,7 @@ impl Snapshot {
         self.reconcile();
     }
 
-    fn run_item(&mut self, act: Act) {
+    pub(super) fn run_item(&mut self, act: Act) {
         if let Err(why) = self.usable(act) {
             self.view.said = Some(why);
             return;
@@ -414,6 +419,8 @@ impl Snapshot {
                 self.order(deed, target);
             }
             (Act::Halt, Ok(target)) => self.view.confirm = Some((Deed::Halt, target)),
+            // It ends processes: the question says first what comes free.
+            (Act::Hibernate, Ok(target)) => self.view.confirm = Some((Deed::Hibernate, target)),
             (Act::Slow, Ok(target)) => match self.standing() {
                 is if is.slow => self.order(Deed::FullSpeed, target),
                 // What can't be undone is asked for first.
@@ -442,6 +449,7 @@ pub(super) fn doing(deed: Deed, name: &str) -> String {
     let doing = match deed {
         Deed::Freeze => "Freezing",
         Deed::Resume => "Resuming",
+        Deed::Hibernate => "Hibernating",
         Deed::Halt => "Halting",
         Deed::Priority(_) => "Setting the priority of",
         Deed::Slow(_) => "Slowing",

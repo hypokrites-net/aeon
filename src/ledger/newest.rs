@@ -14,7 +14,7 @@ use super::{Ledger, Replay};
 use crate::names::agent_name;
 use crate::{history::amount, report::hourly::parse_time};
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -61,10 +61,7 @@ fn utc(raw: &str) -> Option<String> {
 /// A row that is no reading is left out; a missing or damaged file has none.
 fn stored(root: &Path) -> Vec<Value> {
     let open = || -> rusqlite::Result<Connection> {
-        let conn = Connection::open_with_flags(
-            crate::store::ledger_db(root),
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
+        let conn = super::source::db(root)?;
         // A writer holds the file for milliseconds. Without the wait an older
         // reading of the other store would stand in for one frame.
         conn.busy_timeout(std::time::Duration::from_millis(250))?;

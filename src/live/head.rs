@@ -33,16 +33,18 @@ pub(super) fn head(s: &Snapshot) -> Line {
     let beat = s.view.beat.as_ref();
     let cpu = percent(beat.and_then(|b| b.cpu));
     let memory = percent(beat.and_then(|b| b.memory));
-    let load = match s.pauses.header() {
-        Some(h) => h.label(s.now.timestamp_millis().max(0) as u64),
+    let load = match s.paused_word() {
+        Some(paused) => paused,
         None => format!("CPU {cpu}  MEM {memory}"),
     };
     let clocks = clocks(s.now);
     let counts = s.counts();
+    // While the readings that need the rights of the system are taken.
+    let name = if s.admin() { "Aeon  ADMIN" } else { "Aeon" };
     if width == usize::MAX {
         // A print is not read again: it has no delay, and no keys.
         let counts: Vec<_> = counts.into_iter().map(|(_, text)| text).collect();
-        let text = format!("Aeon  {}  {load}  {}", clocks[0], counts.join("  "));
+        let text = format!("{name}  {}  {load}  {}", clocks[0], counts.join("  "));
         return Line {
             text,
             ..Line::default()
@@ -58,11 +60,13 @@ pub(super) fn head(s: &Snapshot) -> Line {
         let counts: usize = counts[..n].iter().map(|(_, text)| one(text)).sum();
         clock.len() + button.len() + one(late) + counts
     };
-    let whole: Vec<_> = clocks.iter().map(|c| format!("Aeon  {c}  ")).collect();
+    let whole: Vec<_> = clocks.iter().map(|c| format!("{name}  {c}  ")).collect();
+    // The word stays when the name and the date have left.
+    let word = if s.admin() { "ADMIN  " } else { "" };
     let short = [
-        format!("{}  ", clocks[2]),
-        format!("{}  ", s.now.format("%H:%M")),
-        String::new(),
+        format!("{word}{}  ", clocks[2]),
+        format!("{word}{}  ", s.now.format("%H:%M")),
+        word.to_owned(),
     ];
     let tries = (0..=counts.len())
         .rev()
@@ -80,6 +84,8 @@ pub(super) fn head(s: &Snapshot) -> Line {
     if minus + delay.len() + 4 > width {
         text = text.chars().take(width).collect();
     }
+    // Bright: colour takes no cells, so the buttons stay where they are.
+    text = text.replacen("ADMIN", "\x1b[1mADMIN\x1b[22m", 1);
     if !late.is_empty() {
         text.push_str(&format!("  \x1b[2m{late}\x1b[22m"));
         at += 2 + late.len();

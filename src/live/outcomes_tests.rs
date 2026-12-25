@@ -375,7 +375,7 @@ fn a_letter_opens_closes_and_switches_and_a_typed_one_is_text() {
         send(&mut s, b"/nitl");
         assert!(s.view.window.is_none() && s.view.filter == "nitl");
         send(&mut s, ESC);
-        s.view.pause = Some(keys::Prompt::All(false));
+        s.view.pause = Some(keys::Prompt::Resume { on: 0 });
         send(&mut s, b"n");
         assert!(s.view.window.is_none() && s.view.pause.is_none());
         send(&mut s, b"iffit");
@@ -566,7 +566,7 @@ fn enter_or_a_click_opens_the_details_and_escape_goes_one_step_back() {
         shows(&s, "exit code 3");
         shows(&s, "3 of 3");
         // A click in them does nothing.
-        click(&mut s, "Esc goes back");
+        click(&mut s, "task 3 of 3");
         assert!(s.view.window.as_ref().is_some_and(|w| w.open));
         // Other days show their list.
         send(&mut s, b"7");
@@ -981,7 +981,7 @@ fn a_name_and_a_reviewer_told_by_events_stand_in_the_windows_and_the_details() {
     req.reviewer("Marlin").unwrap();
     req.at("2026-12-17T09:00:00Z").unwrap();
     let sink = || -> Vec<Box<dyn crate::protocol::bus::Sink>> {
-        vec![Box::new(EventLog(own::log(&root.dir)))]
+        vec![Box::new(EventLog(root.dir.clone()))]
     };
     let clock = Box::new(|| "2026-12-17T11:00:00.000Z".into());
     dispatch::event(&req, sink(), clock).unwrap();

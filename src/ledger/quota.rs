@@ -239,11 +239,11 @@ pub fn report(root: &Path, as_json: bool) -> Result<String, String> {
     std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
     let rows = local(root);
     refresh(root, &rows, as_json, crate::clock::now())
-        .map_err(|e| format!("{}: {e}", crate::store::ledger_db(root).display()))
+        .map_err(|e| format!("{}: {e}", super::source::db_name(root)))
 }
 
 fn open(root: &Path) -> rusqlite::Result<Connection> {
-    let conn = Connection::open(crate::store::ledger_db(root))?;
+    let conn = super::source::db_to_change(root)?;
     if conn.table_exists(None, "dispatch")? {
         super::db::ensure_quota(&conn)?;
     } else {

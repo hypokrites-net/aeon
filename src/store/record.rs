@@ -113,7 +113,7 @@ pub(crate) fn append_signed(
     let line = add(root, event, machine)?;
     // The first record builds records.db: readers find it without
     // a separate build step. A failed build leaves the record in place.
-    if !super::ledger_db(root).is_file() {
+    if !crate::ledger::source::has_db(root) {
         let _ = crate::ledger::db::build(root);
     }
     Ok(line)

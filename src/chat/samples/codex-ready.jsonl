@@ -1,0 +1,5 @@
+{"type":"thread.started","thread_id":"019b2f4e-6a1c-7d30-9b8e-2c4d6e8f0a1b"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"**Answering with one word**"}}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"ready"}}
+{"type":"turn.completed","usage":{"input_tokens":2140,"cached_input_tokens":1920,"output_tokens":18}}

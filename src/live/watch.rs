@@ -13,7 +13,7 @@ use super::{
     render,
     screen::FrameDiff,
 };
-use crate::{Lifetime, run::acts::Target, sessions::Quota};
+use crate::{Lifetime, resident::Seen, run::acts::Target, sessions::Quota};
 use std::{
     io::{self, Write},
     path::Path,
@@ -57,6 +57,8 @@ pub(super) struct Question {
     pub ledger: bool,
     /// Account figures that no store holds.
     pub found: Vec<Quota>,
+    /// F12: start the admin readings, or stop them.
+    pub admin: Option<bool>,
 }
 
 /// What the view's thread asks of the others, and what it hears from them.
@@ -69,10 +71,28 @@ pub(super) struct Desk<'a> {
     pub signal: &'a dyn Fn() -> Option<Signal>,
     /// Gives the terminal back, stops, and takes it again.
     pub suspend: &'a dyn Fn() -> io::Result<()>,
+    /// Has the system ask for the rights of admin mode. true: it asked on
+    /// the terminal, which was given back and taken again.
+    pub ask: &'a dyn Fn() -> io::Result<bool>,
     pub logs: &'a Path,
     /// Where the choices and the account figures are kept; None: neither is.
     pub state: Option<&'a Path>,
+    /// What the view sees of its window, when it can live without one.
+    pub window: &'a dyn Fn() -> Seen,
+    /// Lets the window go and leaves the view running. False: it cannot.
+    pub part: &'a dyn Fn() -> bool,
 }
+
+/// How often the figures are read: while no window shows them, less often.
+fn pace(delay: Duration, away: bool) -> Duration {
+    match away {
+        true => delay.max(crate::resident::AWAY),
+        false => delay,
+    }
+}
+
+/// What `b` says where the view ends with its window.
+const STAYS: &str = "Here Aeon ends with this window: nothing to leave in the background";
 
 /// One question at a time: the next one never starts before the answer, and
 /// time missed is not made up for.
@@ -143,23 +163,40 @@ fn turns(
     let mut escape: Option<Instant> = None;
     let mut drawn = FrameDiff::default();
     let mut base = None;
+    // No window has the view: nothing is drawn.
+    let mut away = false;
     loop {
-        let every = s.view.delay.time();
+        let every = pace(s.view.delay.time(), away);
         let now = Instant::now();
         let late = [beat.late(now, every), look.late(now, between(every))];
         s.view.late = late.into_iter().flatten().max();
         s.view.accounts.tick(now);
-        let (frame, offset) = render(s);
-        s.place(offset);
-        let theme = s.view.board.as_ref().and_then(|b| b.base());
-        if theme != base {
-            base = theme;
-            if let Some(theme) = theme {
-                out.write_all(THEMES[theme].base().as_bytes())?;
+        if !away {
+            let (frame, offset) = render(s);
+            s.place(offset);
+            let theme = s.view.board.as_ref().and_then(|b| b.base());
+            if theme != base {
+                base = theme;
+                if let Some(theme) = theme {
+                    out.write_all(THEMES[theme].base().as_bytes())?;
+                }
             }
+            drawn.draw(out, &frame, s.size)?;
         }
-        drawn.draw(out, &frame, s.size)?;
         loop {
+            match (desk.window)() {
+                Seen::New(delay) => {
+                    // Another terminal: all of the frame, in its size.
+                    away = false;
+                    base = None;
+                    drawn = FrameDiff::default();
+                    s.view.delay = super::Delay::new(delay).unwrap_or(s.view.delay);
+                    s.resize((desk.size)());
+                    break;
+                }
+                Seen::Away => away = true,
+                Seen::Here => {}
+            }
             match (desk.signal)() {
                 Some(Signal::End) => return Ok(()),
                 Some(Signal::Stop) => {
@@ -176,15 +213,20 @@ fn turns(
                 None => {}
             }
             let now = Instant::now();
-            let every = s.view.delay.time();
+            let every = pace(s.view.delay.time(), away);
             if beat.begin(now, every) {
                 (desk.beat)(pulse::shown(s.agents.as_ref()));
+            }
+            // F12 does not wait for the delay.
+            if s.view.admin.is_some() {
+                look.asked = None;
             }
             if look.begin(now, between(every)) {
                 (desk.look)(Question {
                     renew: std::mem::take(&mut renew),
                     ledger: s.view.page.is_some(),
                     found: std::mem::take(&mut s.view.found),
+                    admin: s.view.admin.take(),
                 });
             }
             if let Some(state) = desk.state {
@@ -296,8 +338,18 @@ fn turns(
                 next = more.then(|| desk.events.try_recv().ok()).flatten();
             }
             s.resize((desk.size)());
+            if std::mem::take(&mut s.view.leave) && !(desk.part)() {
+                s.view.said = Some(STAYS.into());
+            }
             for errand in s.errands() {
                 (desk.errand)(errand);
+            }
+            if std::mem::take(&mut s.view.ask) {
+                if (desk.ask)()? {
+                    base = None;
+                    drawn = FrameDiff::default();
+                }
+                s.asked();
             }
             if let Some(state) = desk.state
                 && s.view.choices() != *kept
@@ -323,6 +375,10 @@ impl Snapshot {
         };
         next.view = std::mem::take(&mut self.view);
         next.view.waiting = false;
+        // A look asked before F12 does not know of it yet.
+        if let Some(on) = next.view.admin {
+            next.admin_asked(on);
+        }
         (next.size, next.offset) = (self.size, self.offset);
         if stale {
             next.strikes = self.strikes.clone();
@@ -346,6 +402,7 @@ impl Snapshot {
             }
         }
         *self = next;
+        self.look_at_pause();
         self.part(old);
         self.reconcile();
         self.load_detail(logs);

@@ -83,6 +83,10 @@ pub(super) fn run(
         snapshot(&cwd.join(prompt), &logs.join("prompt.md"))?;
     }
     let mut outcome = coder()?;
+    // A run that sleeps has not ended: it is checked when it has.
+    if outcome.asleep {
+        return Ok(outcome);
+    }
     let report = cwd.join("REPORT.md");
     match report.symlink_metadata() {
         Ok(meta) if meta.is_file() => snapshot(&report, &logs.join("REPORT.md"))?,
@@ -203,6 +207,7 @@ mod tests {
                 acceptance: None,
                 tui: false,
                 browser: false,
+                asleep: false,
             })
         })
         .unwrap();
@@ -272,6 +277,7 @@ mod tests {
             acceptance: None,
             tui: false,
             browser: false,
+            asleep: false,
         };
         let outcome = run(&req, &cwd, &Tells, || Ok(ended)).unwrap();
         let want = b"API_KEY=[redacted]\n\xff";

@@ -9,7 +9,7 @@ usage into zero. Examples are independent fixtures.
 ## runs
 
 ```json
-[{"schema":1,"agent":"Codex","task":"T1","run_id":"r1","state":"running","elapsed_ms":1200,"process_count":1,"cpu_ms":45,"peak_memory":4096,"exit_code":null,"flags":[],"flag_details":[],"last_progress":"2026-01-01T00:00:01.000Z"}]
+[{"schema":1,"agent":"Codex","task":"T1","run_id":"r1","state":"running","elapsed_ms":1200,"paused_ms":0,"running_ms":1200,"process_count":1,"cpu_ms":45,"peak_memory":4096,"exit_code":null,"flags":[],"flag_details":[],"last_progress":"2026-01-01T00:00:01.000Z"}]
 ```
 
 Array of retained runs. Join by unique `run_id` across attempts at a `task`
@@ -18,7 +18,8 @@ finished-unreviewed, closed or lost (no process carries it and nobody saw its en
 nor failed). A run that needs a look also has `zombie`: `condition` (lost,
 orphan, leftover or stalled), `why`, `age_ms`, `resident_bytes` and
 `processes`; runs the event log knows outside the root are added when they
-have one. `last_progress` is UTC. `elapsed_ms` measures wall time,
+have one. `last_progress` is UTC. `elapsed_ms` measures wall time, `paused_ms` the
+part of it in which the run was paused or frozen and `running_ms` the rest,
 `process_count` counts distinct observed start PIDs, `cpu_ms` measures
 tree CPU time and `peak_memory` is bytes. `exit_code` can be null while
 active or on spawn failure. `flags` lists detected problems, `flag_details`
@@ -27,7 +28,7 @@ what shows each.
 ## watch
 
 ```json
-{"schema":1,"agent":"Codex","task":"T1","run_id":"r1","state":"quiet","elapsed_ms":601000,"process_count":1,"cpu_ms":45,"peak_memory":4096,"exit_code":null,"flags":["no_output"],"last_progress":"2026-01-01T00:00:01.000Z"}
+{"schema":1,"agent":"Codex","task":"T1","run_id":"r1","state":"quiet","elapsed_ms":601000,"paused_ms":0,"running_ms":601000,"process_count":1,"cpu_ms":45,"peak_memory":4096,"exit_code":null,"flags":["no_output"],"last_progress":"2026-01-01T00:00:01.000Z"}
 ```
 
 One runs row per line, without `flag_details`. Update the matching attempt on each transition.
@@ -259,13 +260,15 @@ in percentage points.
 
 ```json
 {"schema_version":1,"report":"agent","agent":"Codex","date":"2026-12-15","week_start":"2026-12-14","until":"2026-12-16T00:00:00Z",
- "runs":[{"run_id":"r1","task":"T1","model":"m1","role":"coder","start":"2026-12-14T09:00:00Z","end":"2026-12-14T10:00:00Z","exit":0,"wall_s":3600,"verdict":null,"outcome":"landed","rework_rounds":0,"stalled":false,"lines":100.0,"usd":2.0}],
+ "runs":[{"run_id":"r1","task":"T1","model":"m1","role":"coder","start":"2026-12-14T09:00:00Z","end":"2026-12-14T10:00:00Z","exit":0,"wall_s":3600,"active_s":null,"verdict":null,"outcome":"landed","rework_rounds":0,"stalled":false,"lines":100.0,"usd":2.0}],
  "totals":{"runs":1,"landed":1,"failed":0,"landed_rate":1.0,"rework_rounds":0,"stalls":0,"verdicts":{},"lines":100.0,"usd":2.0,"usd_per_task":2.0,"usd_per_line":0.02},
  "day":{"runs":[],"totals":{"runs":0,"landed":0,"failed":0,"landed_rate":null,"rework_rounds":0,"stalls":0,"verdicts":{},"lines":null,"usd":null,"usd_per_task":null,"usd_per_line":null}},
  "profile_scope":"all ledger records",
  "profile":[{"agent":"Codex","model":"m1","overall":{"n":1,"landed":1,"score":null,"note":"too few runs"},"roles":{"coder":{"n":1,"landed":1,"score":null,"note":"too few runs"}},"strongest":null,"weakest":null,"failure_modes":[]}]}
 ```
 
+A run's `wall_s` is its real time; `active_s` is the part of it without
+pause or freeze, null where the record of its end does not tell it.
 For the selected `agent`, `runs` and `totals` span Monday (`week_start`)
 through `date`. `day` repeats both for that date alone. Runs group by
 the UTC date of their start (first observation if absent) and include

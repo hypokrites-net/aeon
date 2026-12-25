@@ -396,3 +396,18 @@ fn the_order_of_the_runs_is_made_once_for_the_records_that_were_read() {
     assert!(s.past().of("Mystery").is_empty());
     assert_eq!(s.past().of(CODEX)[0], "r-1");
 }
+
+#[test]
+fn a_longer_list_of_finished_runs_says_which_of_them_it_shows() {
+    let run = |i: usize| end(&format!("r{i}"), "Codex", "T1", "2026-12-17T10:00:00Z");
+    let runs: Vec<_> = (0..23).map(run).collect();
+    let lines = with(&runs).ended_list(CODEX);
+    assert_eq!(lines.len(), 22, "{lines:#?}");
+    assert_eq!(lines[0], "Finished runs 23");
+    let last = "runs 1-20 of 23 · Strike goes through all of them";
+    assert_eq!(lines[21], last);
+    // All of them in sight: nothing is said.
+    let lines = with(&runs[..20]).ended_list(CODEX);
+    assert_eq!(lines.len(), 21, "{lines:#?}");
+    assert!(lines.iter().all(|l| !l.contains(" of ")), "{lines:#?}");
+}

@@ -144,6 +144,7 @@ pub(super) fn wait(keygen: &mut impl Waited, until: Option<Instant>) -> Result<(
 
 fn by_keygen(file: &Path, message: &[u8], until: Option<Instant>) -> Result<Vec<u8>, String> {
     let failed = |e: std::io::Error| format!("ssh-keygen: {e}");
+    crate::rights::may_start().map_err(failed)?;
     let mut child = Command::new("ssh-keygen")
         .args(["-q", "-Y", "sign", "-n", super::NAMESPACE, "-f"])
         .arg(file)
@@ -225,4 +226,19 @@ pub(super) fn sign(
         Ok(made)
     };
     items.iter().map(one).collect()
+}
+
+#[cfg(test)]
+mod rights_tests {
+    #[test]
+    fn with_the_rights_no_program_signs() {
+        let _rights = crate::rights::testing::pretend(true, false);
+        let file = std::path::Path::new("no-such-key");
+        let why = super::by_keygen(file, b"message", None).unwrap_err();
+        assert_eq!(
+            why,
+            format!("ssh-keygen: {}", crate::rights::NOT_STARTED),
+            "it was asked for"
+        );
+    }
 }

@@ -4,8 +4,10 @@ use super::{
     Snapshot,
     errand::Errand,
     jobs::{self, Pick},
-    keys, label,
-    panels::{Meant, Typed, Window},
+    keys::{self, Act},
+    label,
+    menu::First,
+    panels::{Hit, Meant, Typed, Window},
     panes,
 };
 use crate::names::agent_name;
@@ -318,12 +320,42 @@ impl Snapshot {
         self.view.form = Some(f);
     }
 
+    /// The entry of the first line in this place, whichever view drew it.
+    fn first_act(&self, x: u16, y: u16) -> Option<Act> {
+        if y != self.size.1 || !self.has_bar() {
+            return None;
+        }
+        if self.board().is_none() {
+            return super::bar::bar(self).at(x);
+        }
+        let (place, Hit::Menu(i)) = self.board_screen()?.found(x, y)? else {
+            return None;
+        };
+        let First::Entries(line) = self.first_line() else {
+            return None;
+        };
+        let cell = usize::from(x).saturating_sub(1 + place.x);
+        line.entries.get(i)?.at(cell)
+    }
+
     /// Whether the click ends the view.
     pub(super) fn click(&mut self, x: u16, y: u16, logs: &Path) -> bool {
-        if self.view.pause.is_some()
-            || self.view.confirm.is_some()
-            || self.view.editing && self.view.help.is_none()
-        {
+        // The first line first, whatever is open over the rest: what it shows
+        // is what its keys do now.
+        if self.view.pause.is_none() {
+            if let Some(act) = self.first_act(x, y) {
+                return self.press(act, logs);
+            }
+            if self.view.form.is_some() && y == self.size.1 && self.has_bar() {
+                // `Enter Save  Esc Cancel`, which the panels indent by a cell.
+                return self.handle(if x <= 11 { keys::ENTER } else { keys::ESC }, logs);
+            }
+        }
+        if self.view.confirm.is_some() || self.view.editing && self.view.help.is_none() {
+            return false;
+        }
+        if self.view.pause.is_some() {
+            self.hold_click(x, y, logs);
             return false;
         }
         if let Some(screen) = self.settings_screen() {
@@ -333,33 +365,19 @@ impl Snapshot {
         if self.board().is_some() {
             return self.board_click(x, y, logs).unwrap_or(false);
         }
-        if self.view.form.is_some() {
-            if y == self.size.1 && self.has_bar() {
-                self.handle(if x <= 10 { 13 } else { keys::ESC }, logs);
-            }
+        let bar = u16::from(self.has_bar());
+        // Between the entries of the first line is nothing.
+        if self.view.form.is_some() || y == self.size.1 && bar == 1 {
             return false;
         }
-        let bar = u16::from(self.has_bar());
-        if self.view.help.is_some() && (y != self.size.1 || bar == 0) {
+        if self.view.help.is_some() {
             // Above the bar a click closes the help.
             self.view.help = None;
             return false;
         }
-        let line = if self.has_menu() && y + bar == self.size.1 {
-            Some(super::bar::menu(self))
-        } else if y == self.size.1 && bar == 1 {
-            Some(super::bar::bar(self))
-        } else {
-            None
-        };
-        if let Some(line) = line {
-            if let Some(keys::Act::Level(level)) = line.at(x) {
-                self.view.said = None;
-                self.set_level(level);
-                return false;
-            }
-            let code = line.at(x).and_then(super::bar::second_code);
-            return code.is_some_and(|code| self.handle(code, logs));
+        if self.has_menu() && y + bar == self.size.1 {
+            let act = super::bar::menu(self).at(x);
+            return act.is_some_and(|act| self.press(act, logs));
         }
         if let Some((rows, hits, _)) = self.window_screen() {
             // The first line stands over it.

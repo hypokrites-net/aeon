@@ -814,6 +814,39 @@ pub(crate) fn hold(procs: &[(u32, u64)], on: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Asks the kernel to take the memory of these processes out of RAM: all that
+/// the group Aeon made for their run holds is asked back (`memory.reclaim`),
+/// and goes to swap or is read from its file again later. How it was done.
+/// Without such a group Linux lets nobody do this to another process.
+pub(crate) fn trim(procs: &[(u32, u64)]) -> io::Result<&'static str> {
+    let exact = |&(pid, start): &(u32, u64)| started(pid) == Some(start);
+    let groups = procs.iter().filter(|p| exact(p));
+    let groups: std::collections::BTreeSet<_> = groups.filter_map(|p| run_group(p.0)).collect();
+    if groups.is_empty() {
+        return Err(io::Error::other(
+            "its processes are in no cgroup that Aeon made for the run, and without one Linux moves no memory of another process out of RAM",
+        ));
+    }
+    for group in groups {
+        let held = fs::read_to_string(group.join("memory.current"));
+        let held = held.ok().and_then(|t| t.trim().parse::<u64>().ok());
+        let asked = fs::write(
+            group.join("memory.reclaim"),
+            held.unwrap_or(u64::MAX).to_string(),
+        );
+        match asked {
+            Ok(()) => {}
+            // The kernel took what it could.
+            Err(e) if e.raw_os_error() == Some(libc::EAGAIN) => {}
+            Err(e) => {
+                let why = format!("memory.reclaim of its cgroup: {e}");
+                return Err(io::Error::new(e.kind(), why));
+            }
+        }
+    }
+    Ok("the memory of its cgroup was asked back (memory.reclaim)")
+}
+
 /// The group a process is in, while Aeon made that one for a run.
 fn run_group(pid: u32) -> Option<PathBuf> {
     let text = fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;

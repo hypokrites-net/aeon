@@ -5,6 +5,7 @@
 - [The screen and its keys](screen.md)
 - [Agents and recognition](agents.md)
 - [Starting and stopping runs](runs.md)
+- [Chat with a provider](chat.md)
 - [The ledger](ledger.md)
 - [Identities and signing](identities.md)
 - [Hosts](hosts.md)

@@ -8,6 +8,9 @@ If you come from 1.0.0a, read the part on 1.1.0a below as well.
 
 In short:
 
+- `aeon top` goes on in the background when its window closes, and the next
+  `aeon top` shows it again with its graphs and histories. `q`, F10, Ctrl-C and
+  `aeon top --quit` end it; `b` leaves it in the background at once.
 - `aeon top --look` shows the live view as five panels, with the mouse, and in
   the colours you choose.
 - `aeon pause 50m` holds all runs of Aeon on this computer, and `aeon resume`
@@ -22,9 +25,31 @@ In short:
   address.
 - Days are UTC days everywhere, and several figures are counted anew. See
   "Changed".
+- The details of a job, which Enter opens, say how long it worked, how long
+  it rested and how much CPU time it used, beside its real time: an agent
+  that rests between turns, is paused or frozen no longer looks as if it had
+  worked all the time its row shows.
+- `aeon hibernate RUN-ID` ends the processes of a task whose tool can go on
+  with its session, so that its memory comes free, and `aeon wake RUN-ID` lets
+  it go on where it was, also after a restart of the computer. Off until
+  tested, like freeze; see
+  [Hibernate and wake](docs/manual/runs.md#hibernate-and-wake).
 
 ### Changed
 
+- **The ledger panel names no tasks.** They stand in the details of a writer,
+  which Enter opens.
+- **The times of a job have names.** The one time on a job's row is its real
+  time, the clock time since it started, which goes on while the agent rests.
+  The row keeps it, and the details that Enter opens now name four: `Real
+  time 1h25m  CPU time 12m  worked 47m  rested 38m`, with `-` for what nothing
+  tells. A conversation in the Grok Bot app says `changed 59s ago` instead:
+  that was the time since its last change, shown as if it were its age. See
+  [the times of a job](docs/manual/screen.md#the-times-of-a-job). `aeon runs
+  --json` and `aeon watch --json` add `paused_ms` and `running_ms` beside
+  `elapsed_ms`, the end of a run in its `ledger.jsonl` adds `active_s` beside
+  `wall_s`, and `aeon report agent` gives `active_s` for each run. No key that
+  was there changed.
 - **The day of a report is the UTC day,** as in the live view. It was the day of
   the US Pacific coast, seven or eight hours behind, so the figures of a single
   day or week differ from those in older reports. Only `aeon export --brief`
@@ -40,6 +65,7 @@ In short:
   called every run failed whose work was rejected or that was lost; it now says
   `rejected` and `lost`, and a run that ended well and changed nothing is
   `finished`. The figures of `aeon report` are the same as before.
+- **The processes in the details are a table** in both views, one row each with every figure under the name of its column, the sum first and the idle ones that are alike as one row that Space opens; a list longer than its place says which rows show, as in `rows 1-20 of 41 · J K scroll · Esc closes` at the top of its frame, and in `aeon top` a desktop app's row has its figures under CPU, RSS and PROCS. See [the panels](docs/manual/screen.md#panels).
 - **Costs:** every report counts a run's cost once, with its corrections, at the
   time it ended. Money paid in no longer hides what was used of a balance.
 - **A reading that repeats the last one** is no new record. The time it was read is
@@ -78,14 +104,35 @@ In short:
 
 **The live view**
 
+- **Admin mode.** `F12 Admin` on the last line has the system ask you for
+  its rights, with the prompt of Windows or with sudo. A yes starts a small
+  helper that has them and only reads; Aeon itself stays a normal program. The
+  first line then says `ADMIN`, and the live view shows what only those rights
+  show: events at once, and on Windows the bytes that each agent and each task
+  sends and receives, and those that reached a disk. F12 again ends the
+  helper; a no changes nothing and one line says so. The helper sends numbers
+  only, takes no input, writes no file, starts no program and ends with Aeon.
+  F12 asks only where Aeon is installed so that administrators alone can
+  change it, and otherwise says how to install it so; `aeon install` does not
+  do that yet. An Aeon started as administrator or with sudo has the mode on
+  from the start, and F12 stops and starts the readings there. See
+  [admin mode](docs/manual/screen.md#admin-mode).
+- **An Aeon with administrator rights keeps them to itself.** It starts no
+  other program (no agent's tool, no git, no run) and answers no dispatch
+  request; the figures that need a tool stay as last read and say so. `aeon
+  run` and the other commands that start a program refuse then, unless
+  `--with-rights` stands on that command line. On Linux under `sudo -E` it
+  writes the ledger as the folder's owner, so no file there belongs to root.
 - `aeon top --look` shows five panels on the figures of `aeon top`, which stays
   the default: the computer with its grade and graphs, the providers with a bar
   each, the agents with their tasks, the events, and the ledger with who writes
   to it from which host. `1` to `5` show and hide a panel, its lit letter
-  selects it, Left and Right change its sorting, and Enter or a click opens the
+  selects it, `s` changes its sorting, and Enter or a click opens the
   details. Borders can be dragged, and the next start looks the same. `t`
   chooses the colours: btop, dark, light, high contrast and the 41 themes that
   come with btop.
+- The classic view and the panels have the same menus, keys and list of keys: on
+  the agents Left and Right fold, `s` goes through four orders and `r` reverses.
 - A click on `landed`, `failed`, `lost` or `left out` in the first line opens a
   window with exactly those runs; the letters `n`, `i`, `t` and `l` do the same.
   `1`, `7` and `0` choose today, seven days or all, and `f` strikes or restores.
@@ -232,6 +279,11 @@ In short:
   end with 0. The options of a command may stand in any order.
 - The reference is now a [manual](docs/manual/README.md); the README has the
   installation, the first steps and the everyday commands.
+- `aeon chat PROVIDER` holds one lasting conversation with a provider through
+  its own tool and your sign-in there, with a model and an effort you choose,
+  without tools for files, commands or the network, and keeps no text of it;
+  for now with Claude, and `aeon chat --list` says why not with the others. See
+  [Chat](docs/manual/chat.md).
 
 ### Fixed
 
@@ -296,6 +348,21 @@ In short:
 - It no longer says `Feedback saved` when nothing was, or only a flag. An account
   without the key of a person is told so, and how it gets one. A choice of
   colours, panels or times that could not be kept for the next start is said, too.
+- F9 says what it did. Before it pauses, it says how many of the agents it can
+  hold (`2 of 10 agents`), which are the ones started with `aeon run`, and asks
+  in a window whose first choice is No; where it can hold none, it asks whether
+  to hold new runs only. The answer is one sentence that fits the line, such as
+  `Nothing paused: these 8 agents were not started by Aeon. New runs are held.`,
+  and Enter opens the agents in a window, one a line, each with what can be done
+  about it where it runs. It was one line with every session strung together.
+- A pause shows while it is on: the first line of both views says `PAUSED` with
+  the time left, or `PAUSED until you resume`, also when the pause holds no run,
+  and F9 reads Resume. The panels showed nothing of it. A pause without an end
+  that holds no run stayed on unseen and held every new run; the live view now
+  asks about it when it starts.
+- An `aeon run` that waits for a pause says which pause holds it, since when,
+  and that `aeon resume` lifts it. See [pause and
+  resume](docs/manual/runs.md#pause-and-resume).
 
 **Benchmarks and prompts**
 

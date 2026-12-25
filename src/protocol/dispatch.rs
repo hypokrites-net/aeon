@@ -145,14 +145,11 @@ pub fn route(task: &Task, req: &RunRequest) -> Route {
 /// with a note (the run itself never fails for it).
 pub fn sinks() -> Vec<Box<dyn Sink>> {
     let mut sinks: Vec<Box<dyn Sink>> = Vec::new();
-    match bus::log_path() {
-        Ok(path) => {
-            let state = path.parent().unwrap_or(Path::new("")).to_owned();
-            sinks.push(Box::new(bus::Signed {
-                keys: crate::sign::system(&state),
-                path,
-            }));
-        }
+    match crate::history::storage::state_dir() {
+        Ok(root) => sinks.push(Box::new(bus::Signed {
+            keys: crate::sign::system(&root),
+            root,
+        })),
         Err(e) => eprintln!("aeon: no event log ({e})"),
     }
     match Net::from_env() {
@@ -233,6 +230,8 @@ fn media(path: &Path) -> &'static str {
 struct Paused<'a> {
     inner: &'a mut dyn crate::run::EventCollector,
     emitter: &'a mut Emitter,
+    /// It goes on with a run that slept, and has not said so yet.
+    woke: bool,
 }
 
 impl crate::run::EventCollector for Paused<'_> {
@@ -240,6 +239,12 @@ impl crate::run::EventCollector for Paused<'_> {
         self.inner.paused(paused);
         self.emitter.paused(paused, &Usage::default());
         report(self.emitter);
+    }
+    fn woken(&mut self) {
+        if std::mem::take(&mut self.woke) {
+            self.emitter.hibernated(false, &Usage::default());
+            report(self.emitter);
+        }
     }
     fn output_tokens(&self) -> Option<u64> {
         self.inner.output_tokens()
@@ -255,10 +260,39 @@ pub fn execute(
     req: RunRequest,
     hooks: &mut dyn crate::run::EventCollector,
 ) -> io::Result<RunOutcome> {
+    carry(task, req, hooks, None)
+}
+
+/// Go on with the run of a task that slept ([`crate::run::hibernate`]). It is
+/// the same run: it is not created or submitted again, and its events say
+/// only that it sleeps no more.
+pub fn execute_woken(
+    task: Task,
+    req: RunRequest,
+    hooks: &mut dyn crate::run::EventCollector,
+    woken: crate::run::hibernate::Woken,
+) -> io::Result<RunOutcome> {
+    carry(task, req, hooks, Some(woken))
+}
+
+/// The base of the event IDs of what goes on with a run after a sleep: the
+/// IDs of its earlier part are taken.
+fn woken_base(run: &str, since: u64) -> String {
+    format!("{run}-w{since}")
+}
+
+fn carry(
+    task: Task,
+    req: RunRequest,
+    hooks: &mut dyn crate::run::EventCollector,
+    woken: Option<crate::run::hibernate::Woken>,
+) -> io::Result<RunOutcome> {
     let cwd = std::env::current_dir()?;
     let log_dir = cwd.join(&req.log_dir);
     let state_dir = crate::store::root().ok();
-    if let Some(dir) = &state_dir
+    let again = woken.is_some();
+    if !again
+        && let Some(dir) = &state_dir
         && let Some(why) = created(dir, &*crate::sign::system(dir), &task, &req)
     {
         eprintln!("aeon: the task is not signed, so that only the person decides on it ({why})");
@@ -269,26 +303,46 @@ pub fn execute(
         Box::new(crate::clock::stamp),
         sinks(),
     );
-    emit::start(
-        &mut emitter,
-        &[(
-            log_dir.join("stdout.log").to_string_lossy().into_owned(),
-            "text/plain",
-        )],
-    );
-    report(&mut emitter);
+    if let Some(woken) = &woken {
+        emitter.id_base = woken_base(&req.run_id, woken.since);
+    } else {
+        emit::start(
+            &mut emitter,
+            &[(
+                log_dir.join("stdout.log").to_string_lossy().into_owned(),
+                "text/plain",
+            )],
+        );
+        report(&mut emitter);
+    }
     if let Some(dir) = &state_dir {
         crate::ledger::own::catch_up_in_background(dir);
     }
-    let outcome = crate::run::execute(
+    let run_id = req.run_id.clone();
+    let carried = crate::run::hibernate::Carried {
+        a2a: task.to_value(TaskState::Working),
+        woken,
+    };
+    let outcome = crate::run::execute_carried(
         req,
         &mut Paused {
             inner: hooks,
             emitter: &mut emitter,
+            woke: again,
         },
+        Some(&carried),
     );
     let outcome = match outcome {
         Ok(o) => o,
+        // It was not woken: the run sleeps on, and has not failed.
+        Err(e)
+            if again
+                && state_dir
+                    .as_deref()
+                    .is_some_and(|dir| crate::run::hibernate::sleeps(dir, &run_id)) =>
+        {
+            return Err(e);
+        }
         Err(e) => {
             let usage = Usage {
                 remarks: Some(e.to_string()),
@@ -304,18 +358,55 @@ pub fn execute(
             return Err(e);
         }
     };
+    // Its processes have ended, the run has not: no artifact, no last state.
+    if outcome.asleep {
+        emitter.hibernated(true, &Usage::default());
+        report(&mut emitter);
+        record(state_dir.as_deref());
+        return Ok(outcome);
+    }
     let state = emit::final_state(&outcome);
     let mut done = finish_from_logs(&log_dir, &task, &outcome);
     if state == TaskState::Completed {
         done.change = emit::git_change(&cwd, task.meta("liminal.repo"));
     }
-    let rerun =
-        done.change.is_some() && bus::log_path().is_ok_and(|log| emit::is_rerun(&log, &task.id));
+    let rerun = done.change.is_some()
+        && crate::history::storage::state_dir().is_ok_and(|root| emit::is_rerun(&root, &task.id));
     emit::finish(&mut emitter, state, &done, rerun);
     report(&mut emitter);
     record(state_dir.as_deref());
     warn(state_dir.as_deref(), &emitter.route);
     Ok(outcome)
+}
+
+/// Close the run of a task that slept and will not go on: its record, then
+/// canceled with the reason. `of` is its agent, its run and since when it
+/// slept.
+pub(crate) fn closed(state: &Path, task: &Value, of: (&str, &str, u64), record: &Value, why: &str) {
+    let (agent, run, since) = of;
+    let Ok(task) = Task::from_value(task) else {
+        return;
+    };
+    let route = Route {
+        task: task.id.clone(),
+        agent: Some(agent.to_owned()),
+        project: task.meta("liminal.project").map(str::to_owned),
+        model: task.meta("liminal.model").map(str::to_owned),
+        effort: task.meta("liminal.effort").map(str::to_owned),
+        run: Some(run.to_owned()),
+        title: task.meta("liminal.title").and_then(|t| title(t).ok()),
+    };
+    let mut emitter = Emitter::new(task, route, Box::new(crate::clock::stamp), sinks());
+    emitter.id_base = woken_base(run, since);
+    let part = super::a2a::data_part(record.clone());
+    emitter.artifact("record", vec![part], false, true);
+    let usage = Usage {
+        remarks: Some(why.to_owned()),
+        ..Usage::default()
+    };
+    emitter.status(TaskState::Canceled, &usage);
+    report(&mut emitter);
+    self::record(Some(state));
 }
 
 /// Record who the run is from and for, before anything else of it. Why that

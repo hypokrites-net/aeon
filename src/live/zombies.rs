@@ -2,7 +2,15 @@
 //! What the live view shows of runs that are lost, orphan, leftover
 //! or stalled (`run::condition`), and of agents whose session is gone. The
 //! scan has a thread of its own; it also closes lost runs in the event log.
-use super::{Snapshot, jobs::Pick, label, panes, worker::Worker};
+use super::{
+    Snapshot,
+    jobs::Pick,
+    label,
+    panels::table::{self, Row, Table},
+    panes::{self, Columns},
+    procs,
+    worker::Worker,
+};
 use crate::run::condition::{self, Kind, Living, Member, Zombie};
 use crate::{
     Lifetime,
@@ -198,38 +206,89 @@ fn processes(z: &Zombie) -> String {
     }
 }
 
-/// A row: task, agent, condition, age, memory held, and why.
-pub(super) fn row(z: &Zombie, s: &Snapshot, indent: usize, width: usize) -> Vec<String> {
+/// A row: task, agent, condition, age, and why. The memory it holds and the
+/// number of its processes stand under the table's own headings, and the
+/// reason on the line below.
+pub(super) fn row(z: &Zombie, s: &Snapshot, indent: usize, cols: &Columns) -> Vec<String> {
     let old = (s.now.timestamp_millis() - z.start as i64) / 1000;
-    let mut parts = vec![
+    let parts = [
         name(z),
         label(&z.agent, 32),
         s.condition(z).to_owned(),
         age(Some(old)),
     ];
-    parts.extend(z.bytes().map(|b| format!("{}MiB", b >> 20)));
-    parts.push(z.why.clone());
-    let mut text = parts.join("  ");
+    let mut why = z.why.clone();
     if !z.members.is_empty() {
-        text.push_str(&format!(": {}", processes(z)));
+        why.push_str(&format!(": {}", processes(z)));
     }
     let mut lines = Vec::new();
-    panes::indented(&mut lines, &text, indent, width);
+    let Some(bytes) = z.bytes() else {
+        let text = format!("{}  {why}", parts.join("  "));
+        panes::indented(&mut lines, &text, indent, cols.width());
+        return lines;
+    };
+    // Its CPU, files and load are not read.
+    let dash = || String::from("-");
+    let count = z.members.len().to_string();
+    let cells = [dash(), format!("{}MiB", bytes >> 20), dash(), dash(), count];
+    let text = format!("{:indent$}{}", "", parts.join("  "));
+    cols.model(&mut lines, &text, Some(&cells));
+    panes::indented(&mut lines, &why, indent + 2, cols.width());
     lines
 }
 
-/// The details of a row.
+/// The details of a row; its processes stand in a table ([`held`]).
 pub(super) fn facts(z: &Zombie) -> Vec<String> {
-    let mut lines = vec![
+    vec![
         format!("{}  {}  {}", name(z), label(&z.agent, 32), z.kind.name()),
         format!("Run {}", label(&z.run, 128)),
         format!("Why {}", z.why),
-    ];
-    lines.extend(z.members.iter().map(|p| {
-        let name = label(&p.name, 64);
-        format!("pid {}  {name}  rss {}MiB", p.pid, p.bytes >> 20)
+    ]
+}
+
+/// The processes that these runs left, as the table of the details has them:
+/// all of them together first, and behind each the run it is of where there
+/// are several. Their CPU, threads and age are not read. With the panels the
+/// memory is worded as they word it, else as the plain table does.
+pub(super) fn held(zombies: &[&Zombie], panels: bool) -> Option<Table> {
+    let memory = |bytes: u64| match panels {
+        true => crate::words::gigabytes(bytes as f64),
+        false => format!("{}MiB", bytes >> 20),
+    };
+    let row = |kind, [process, memory, pid, run]: [String; 4]| {
+        let none = String::new;
+        Row {
+            kind,
+            cells: [process, none(), none(), memory, none(), none(), pid, run],
+        }
+    };
+    fn of<'a>(z: &&'a Zombie) -> impl Iterator<Item = (&'a Zombie, &'a Member)> + use<'a> {
+        let z = *z;
+        z.members.iter().map(move |p| (z, p))
+    }
+    let all = || zombies.iter().flat_map(of);
+    let count = all().count();
+    if count == 0 {
+        return None;
+    }
+    let sum = memory(all().map(|(_, p)| p.bytes).sum());
+    let together = [procs::counted(count), sum, String::new(), String::new()];
+    let mut rows = vec![row(table::Kind::Sum, together)];
+    rows.extend(all().map(|(z, p)| {
+        let pid = p.pid.to_string();
+        let cells = [label(&p.name, 64), memory(p.bytes), pid, name(z)];
+        row(table::Kind::Process, cells)
     }));
-    lines
+    let several = zombies.len() > 1;
+    let heads = match panels {
+        true => ["Process", "", "", "Memory", "", "", "PID", "Run"],
+        false => ["PROCESS", "", "", "RSS", "", "", "PID", "RUN"],
+    };
+    let heads = std::array::from_fn(|column| match column == table::PLACE && !several {
+        true => "",
+        false => heads[column],
+    });
+    Some(Table { heads, rows })
 }
 
 impl Snapshot {
@@ -258,10 +317,27 @@ impl Snapshot {
         Some((z.run.clone(), dir))
     }
 
+    /// What a run holds, as the last look measured it: what comes free when
+    /// it is hibernated.
+    fn held(&self, target: &Target) -> String {
+        let Target::Run(run, _) = target else {
+            return String::new();
+        };
+        let Some(run) = self.living.iter().find(|r| r.run == *run) else {
+            return " Its processes end.".into();
+        };
+        let held = crate::run::hibernate::Held::of(&run.members, 0);
+        format!(
+            " It holds {}; its processes end, and `aeon wake` lets it go on.",
+            held.text()
+        )
+    }
+
     /// The question before a stop.
     pub(super) fn question(&self) -> Option<String> {
         let (deed, target) = self.view.confirm.as_ref()?;
         if self.view.menu.is_some() {
+            let held = self.held(target);
             let (verb, long, short) = match (deed, target) {
                 (Deed::Halt, Target::Tree(..)) if acts::ENDS_AT_ONCE => (
                     "Halt",
@@ -269,6 +345,7 @@ impl Snapshot {
                     " Unsaved work is lost.",
                 ),
                 (Deed::Halt, _) => ("Halt", "", ""),
+                (Deed::Hibernate, _) => ("Hibernate", held.as_str(), " Its processes end."),
                 _ => (
                     "Slow",
                     " Full speed later needs CAP_SYS_NICE.",

@@ -617,16 +617,9 @@ fn lookup(
 
 /// Open ROOT/records.db and run [`update`] for today (UTC).
 pub fn run(root: &Path, repos: &[PathBuf], opts: Options) -> Result<Summary, String> {
-    let db = crate::store::ledger_db(root);
-    if !db.is_file() {
-        return Err(format!(
-            "{}: missing; run aeon ledger build first",
-            db.display()
-        ));
-    }
-    let mut conn = Connection::open(&db).map_err(|e| format!("{}: {e}", db.display()))?;
+    let mut conn = super::source::built_db(root)?;
     update_with(&mut conn, repos, crate::clock::today(), opts)
-        .map_err(|e| format!("{}: {e}", db.display()))
+        .map_err(|e| format!("{}: {e}", super::source::db_name(root)))
 }
 
 #[cfg(test)]

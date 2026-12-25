@@ -150,7 +150,7 @@ fn a_name_a_reviewer_and_a_time_cannot_be_changed_unseen() {
     landed.title("tide tables").unwrap();
     landed.reviewer("Marlin").unwrap();
     landed.at("2026-12-19T00:00:00Z").unwrap();
-    let log = EventLog(root.join("events.jsonl"));
+    let log = EventLog(root.clone());
     let clock = Box::new(|| "2026-12-20T00:00:00.000Z".into());
     dispatch::event(&landed, vec![Box::new(log)], clock).unwrap();
     add(&root, "last");
@@ -406,7 +406,8 @@ fn every_file_of_records_has_the_one_writer() {
         "run/log.rs",
         "run/policy.rs",
         "run/supervise.rs",
-        "chain/write.rs",
+        // For the chain alone: tests/ledger_door.rs looks who asks it to.
+        "ledger/source.rs",
         // To places outside of the state dir.
         "chain/anchor.rs",
         "chain/anchor/cli.rs",

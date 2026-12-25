@@ -45,7 +45,8 @@ const CLAUDE: &str = "Claude (Anthropic)";
 fn some() -> Snapshot {
     let mut s = agents_fixture();
     s.view.actions = true;
-    s.size = (80, 60);
+    // Wide enough for every item of the Actions line with room around it.
+    s.size = (100, 60);
     s.living = vec![Living {
         run: "r1".into(),
         task: "T1400".into(),
@@ -53,6 +54,7 @@ fn some() -> Snapshot {
         wrapper: 300,
         dir: PathBuf::from("logs").join("r1"),
         members: vec![Member::outside(301, 1, "codex.exe", None)],
+        ..Living::default()
     }];
     s.view.selected = Some(job(CODEX, "301"));
     s.reconcile();
@@ -98,25 +100,41 @@ fn chosen(s: &Snapshot) -> String {
 fn the_second_line_at_every_width() {
     let mut s = some();
     send(&mut s, F7);
-    let full = " F6 Freeze  >F7 Halt   F8 Strike   F9 Priority   F10 Slow   T1400 by Codex";
+    let full =
+        " F6 Freeze    Hibernate  >F7 Halt   F8 Strike   F9 Priority   F10 Slow   T1400 by Codex";
+    let mut wrong = Vec::new();
     for (width, expected) in [
         (120, full),
-        (80, full),
+        (88, full),
+        (
+            80,
+            " F6Freeze  Hib >F7Halt  F8Strike  F9Priority  F10Slow  T1400 by Codex",
+        ),
+        // The entry without a key is the first to take its short word and the
+        // first to go. Shorter words before a missing name, and that before
+        // an item.
+        (
+            72,
+            " F6Frz  Hib >F7Halt  F8Str  F9Pri  F10Slow  T1400 by Codex",
+        ),
         (
             66,
-            " F6Freeze >F7Halt  F8Strike  F9Priority  F10Slow  T1400 by Codex",
+            " F6Frz  Hib >F7Halt  F8Str  F9Pri  F10Slow  T1400 by Codex",
         ),
-        // Shorter words before a missing name or item.
-        (56, " F6Frz >F7Halt  F8Str  F9Pri  F10Slow  T1400 by Codex"),
-        (40, " F6Frz >F7Halt  F8Str  F9Pri  F10Slow "),
+        (56, " F6Frz  Hib >F7Halt  F8Str  F9Pri  F10Slow "),
+        (50, " F6Frz  Hib >F7Halt  F8Str  F9Pri  F10Slow "),
+        (40, " F6Frz >F7Halt  F8Str  F10Slow "),
         (24, " F6Frz >F7Halt "),
         (10, ">F7Halt "),
     ] {
         s.size.0 = width;
         let text = line(&s);
-        assert_eq!(text.trim_end(), expected.trim_end(), "{width}");
+        if text.trim_end() != expected.trim_end() {
+            wrong.push(format!("{width}: {text}"));
+        }
         assert!(text.chars().count() < usize::from(width), "{width}: {text}");
     }
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 #[test]
@@ -146,6 +164,7 @@ fn left_and_right_go_round() {
     let mut s = some();
     send(&mut s, F3);
     for item in [
+        "Hibernate",
         "F7 Halt",
         "F8 Strike",
         "F9 Priority",
@@ -178,7 +197,11 @@ fn f9_targets_a_run_or_asks_about_everyone_and_shows_the_clock() {
         ..Default::default()
     });
     send(&mut s, F9);
-    assert!(shown(&s).join(" ").contains("Pause for"));
+    assert!(
+        shown(&s)
+            .join(" ")
+            .contains("Pause T1400 by Codex for how long?")
+    );
     // A time that is none stays in the line and pauses nothing.
     send(&mut s, b"50\r");
     assert!(s.errands().is_empty());
@@ -189,6 +212,7 @@ fn f9_targets_a_run_or_asks_about_everyone_and_shows_the_clock() {
     );
     let h = Hold {
         until: Some(s.now.timestamp_millis() as u64 + 3_000_000),
+        since: 0,
     };
     s.pauses.runs[0].paused = true;
     s.pauses.runs[0].hold = Some(h);
@@ -204,9 +228,16 @@ fn f9_targets_a_run_or_asks_about_everyone_and_shows_the_clock() {
     );
     send(&mut s, F9);
     assert!(matches!(s.errands().as_slice(),[Errand::Pause(cmd)] if cmd.resume));
-    for selected in [None, Some(Pick::Provider(CODEX.into()))] {
+    (s.pauses.runs[0].paused, s.pauses.runs[0].hold) = (false, None);
+    // A row that is no run of Aeon's is about all of them, like no row.
+    for selected in [
+        None,
+        Some(Pick::Provider(CODEX.into())),
+        Some(job(CLAUDE, "200")),
+    ] {
         s.view.selected = selected;
         send(&mut s, F9);
+        assert!(shown(&s).join(" ").contains("Aeon can hold 1 of "));
         send(&mut s, b"n");
         assert!(s.errands().is_empty());
         assert!(s.view.pause.is_none(), "a no ends the question");
@@ -216,15 +247,6 @@ fn f9_targets_a_run_or_asks_about_everyone_and_shows_the_clock() {
             matches!(s.errands().as_slice(),[Errand::Pause(cmd)] if cmd.selector==Selector::All && cmd.ms==Some(7_200_000))
         );
     }
-    s.view.selected = Some(job(CLAUDE, "200"));
-    send(&mut s, F9);
-    assert!(s.errands().is_empty());
-    assert!(
-        s.view
-            .said
-            .unwrap()
-            .contains("not paused, started elsewhere")
-    );
 }
 
 #[test]
@@ -254,7 +276,10 @@ fn the_rows_above_never_jump() {
             send(&mut s, F3);
             let open = shown(&s);
             assert_eq!(open.len(), before.len());
-            assert_eq!(open[last], before[last], "the key bar stays");
+            // The key bar stays, and says what Enter and Esc do now.
+            assert!(before[last].contains(" Enter[ Info ] ") || !s.has_bar());
+            let bar = &open[last];
+            assert!(bar.contains(" Enter[ Run ] Esc[ Back ] "), "{bar}");
             if !hidden {
                 assert_eq!(open[..list], before[..list], "{height} {pick:?}");
             }
@@ -408,6 +433,49 @@ fn a_task_aeon_did_not_start_is_its_own_process_tree() {
 }
 
 #[test]
+fn hibernate_asks_first_with_what_the_task_holds_and_only_a_yes_does_it() {
+    let mut s = some();
+    s.size = (160, 60);
+    s.living[0].members[0].bytes = 800 * 1024 * 1024;
+    send(&mut s, F3);
+    send(&mut s, RIGHT);
+    assert_eq!(chosen(&s), "Hibernate");
+    let asks = "Hibernate T1400 by Codex? It holds 800 MB: the agent 800 MB; its processes end, and `aeon wake` lets it go on. y/n";
+    for no in [b"n".as_slice(), b" ", b"q"] {
+        send(&mut s, b"\r");
+        assert_eq!(line(&s), asks);
+        send(&mut s, no);
+        assert_eq!((&s.view.deed, &s.view.confirm), (&None, &None), "{no:?}");
+    }
+    // It has no key: a click on its word does the same.
+    let words = line(&s);
+    let at = words.find("Hibernate").unwrap() as u16 + 1;
+    let last = s.size.1 - 1;
+    assert!(!s.click(at, last, std::path::Path::new("logs")));
+    assert_eq!(line(&s), asks);
+    send(&mut s, b"n");
+    // A narrow screen still says what it costs, and the answer to give.
+    s.size.0 = 60;
+    send(&mut s, b"\r");
+    assert_eq!(line(&s), "Hibernate T1400 by Codex? Its processes end. y/n");
+    send(&mut s, b"y");
+    let name = "T1400 by Codex".to_owned();
+    assert_eq!(s.view.deed, Some((Deed::Hibernate, r1(), name)));
+    assert_eq!(line(&s), "Hibernating T1400 by Codex");
+    // A task Aeon did not start: nothing would wake it, and Freeze is named.
+    let mut s = some();
+    s.living.clear();
+    let why = s.target(Act::Hibernate).unwrap_err();
+    assert_eq!(why, acts::NOT_OURS);
+    assert!(why.contains("Freeze"), "{why}");
+    send(&mut s, F3);
+    send(&mut s, RIGHT);
+    send(&mut s, b"\r");
+    assert!(line(&s).starts_with(acts::NOT_OURS), "{}", line(&s));
+    assert!(s.view.confirm.is_none() && s.view.deed.is_none());
+}
+
+#[test]
 fn a_frozen_row_says_so_everywhere_and_can_only_go_on() {
     let mut s = some();
     s.size = (120, 60);
@@ -513,15 +581,7 @@ fn slow_is_one_press_and_full_speed_the_way_back() {
     assert!(line(&s).contains(" F10 Full speed "), "{}", line(&s));
     // All of it still fits 80 columns.
     s.size.0 = 80;
-    for word in [
-        "F6",
-        "F7",
-        "F8",
-        "F9",
-        "F10",
-        "Full speed",
-        "T1400 by Codex",
-    ] {
+    for word in ["F6", "F7", "F8", "F9", "F10", "Full", "T1400 by Codex"] {
         assert!(line(&s).contains(word), "{word}: {}", line(&s));
     }
     // From the choice of a priority too.
@@ -648,6 +708,7 @@ fn a_command_finds_the_task_of_a_row() {
 #[test]
 fn a_click_on_either_line_does_the_item() {
     let mut s = some();
+    s.size.0 = 120;
     let rows = s.size.1;
     let click = |s: &mut Snapshot, y: u16, word: &str| {
         let frame = shown(s);
@@ -675,7 +736,7 @@ fn a_click_on_either_line_does_the_item() {
 #[test]
 fn a_short_screen_has_the_second_line_without_the_first() {
     let mut s = some();
-    s.size = (80, 5);
+    s.size = (100, 5);
     assert!(!s.has_bar());
     send(&mut s, F7);
     assert_eq!(chosen(&s), "F7 Halt");
@@ -688,7 +749,7 @@ fn a_short_screen_has_the_second_line_without_the_first() {
 #[test]
 fn the_second_line_is_grey_where_the_first_is_white() {
     let mut s = some();
-    s.size = (80, 60);
+    s.size = (120, 60);
     send(&mut s, F7);
     let bar = |s: &Snapshot| render(s).0.rsplit("\r\n").next().unwrap().to_owned();
     let white = "\x1b[7m";
@@ -754,14 +815,17 @@ fn the_help_and_the_two_lines_name_the_same_keys() {
     let frame = shown(&s);
     let strip = |l: &str| l.replace(['[', ']', '>'], "");
     let mut bars = vec![strip(&line(&s)), strip(&frame[59])];
-    let help = keys::help().join("\n");
+    let help = format!("\n{}", keys::help(usize::MAX, false).join("\n"));
     let on = |bar: &str| -> Vec<String> {
         let words = bar.split_whitespace();
         let keys = words.filter(|w| w.starts_with('F') && w[1..].parse::<u8>().is_ok());
         keys.map(str::to_owned).collect()
     };
     assert_eq!(on(&bars[0]), ["F6", "F7", "F8", "F9", "F10"]);
-    assert_eq!(on(&bars[1]), ["F1", "F2", "F3", "F4", "F5", "F9", "F10"]);
+    assert_eq!(
+        on(&bars[1]),
+        ["F1", "F2", "F3", "F4", "F5", "F9", "F12", "F10"]
+    );
     send(&mut s, F4);
     bars.push(strip(&line(&s)));
     assert_eq!(on(&bars[2]), ["F6", "F7", "F8", "F9"]);
@@ -967,6 +1031,7 @@ fn halt_says_when_a_task_ends_without_being_asked() {
 fn while_the_actions_are_off_no_key_and_no_click_opens_them() {
     let mut s = some();
     s.view.actions = false;
+    s.size.0 = 120;
     let bar = render(&s).0.rsplit("\r\n").next().unwrap().to_owned();
     assert!(bar.contains("\x1b[2mF3 Actions \x1b[22m"), "{bar:?}");
     assert!(bar.contains("F4\x1b[7m View \x1b[27m"), "{bar:?}");
@@ -1014,7 +1079,7 @@ fn the_switch_is_off_and_a_trial_turns_it_on() {
     };
     assert!(!with(None) && !with(Some("")) && !with(Some("0")));
     assert!(with(Some("1")));
-    assert!(!keys::help().join("\n").contains("UNTESTED"));
+    assert!(!keys::help(usize::MAX, true).join("\n").contains("UNTESTED"));
 }
 
 #[test]

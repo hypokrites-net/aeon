@@ -1,12 +1,28 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! What is made of files, made again only when one of them has another size
 //! or time than when it was read.
-use std::{
-    path::{Path, PathBuf},
-    time::SystemTime,
-};
+use std::{path::PathBuf, time::SystemTime};
 
-type Stamp = Vec<(PathBuf, u64, Option<SystemTime>)>;
+/// How long files were and when each was changed. A missing file is one state
+/// of it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Stamp(Vec<(PathBuf, u64, Option<SystemTime>)>);
+
+impl Stamp {
+    pub fn of(files: impl IntoIterator<Item = PathBuf>) -> Self {
+        let of = |p: PathBuf| {
+            let meta = std::fs::metadata(&p).ok()?;
+            Some((p, meta.len(), meta.modified().ok()))
+        };
+        Self(files.into_iter().filter_map(of).collect())
+    }
+
+    /// This one and another.
+    pub fn and(mut self, other: Self) -> Self {
+        self.0.extend(other.0);
+        self
+    }
+}
 
 pub(crate) struct Kept<T>(Option<(Stamp, String, T)>);
 
@@ -17,41 +33,15 @@ impl<T> Default for Kept<T> {
 }
 
 impl<T> Kept<T> {
-    /// `with` is what else it is made of. A missing file is one state of it.
-    pub fn get(
-        &mut self,
-        files: impl IntoIterator<Item = PathBuf>,
-        with: String,
-        make: impl FnOnce() -> T,
-    ) -> &T {
-        // Before it is read: a change meanwhile is one to read next time.
-        let of = |p: PathBuf| {
-            let meta = std::fs::metadata(&p).ok()?;
-            Some((p, meta.len(), meta.modified().ok()))
-        };
-        let stamp: Stamp = files.into_iter().filter_map(of).collect();
+    /// `stamp` is of the files it is made of, taken before they are read: a
+    /// change meanwhile is one to read next time. `with` is what else it is
+    /// made of.
+    pub fn get(&mut self, stamp: Stamp, with: String, make: impl FnOnce() -> T) -> &T {
         let same = |(old, was, _): &(Stamp, String, T)| *old == stamp && *was == with;
         let kept = self.0.take().filter(same);
         let (.., value) = self.0.insert(kept.unwrap_or_else(|| (stamp, with, make())));
         value
     }
-}
-
-/// The files of `root` that hold records, live and packed, in order.
-pub(crate) fn records(root: &Path) -> Vec<PathBuf> {
-    let dir = super::ledger_dir(root);
-    let entries = [dir.join("archive"), dir].map(std::fs::read_dir);
-    let entries = entries.into_iter().flatten().flatten().flatten();
-    let mut files: Vec<_> = entries.map(|e| e.path()).collect();
-    files.sort();
-    files
-}
-
-/// A database's file and the one its newest changes are in.
-pub(crate) fn database(path: &Path) -> [PathBuf; 2] {
-    let mut log = path.as_os_str().to_owned();
-    log.push("-wal");
-    [path.to_owned(), log.into()]
 }
 
 #[cfg(test)]
@@ -66,7 +56,7 @@ mod tests {
         let mut kept = Kept::default();
         let mut made = 0;
         let mut get = |with: &str| {
-            let files = [a.clone(), b.clone()];
+            let files = Stamp::of([a.clone(), b.clone()]);
             *kept.get(files, with.into(), || {
                 made += 1;
                 made

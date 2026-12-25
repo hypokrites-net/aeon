@@ -4,7 +4,7 @@
 //! `AEON_BLESS=1` rewrites the golden files.
 use super::a2a::{Task, TaskState};
 use super::bus::testing::Scratch;
-use super::bus::{EventLog, Memory, Net, Sink, Subscriber, read_log};
+use super::bus::{EventLog, Memory, Net, Sink, Subscriber};
 use super::cdevents::{self, Detail};
 use super::cloudevent::Route;
 use super::dispatch::{self, EventRequest};
@@ -74,6 +74,7 @@ fn outcome(code: i32) -> RunOutcome {
         stopped: false,
         tui: false,
         browser: false,
+        asleep: false,
     }
 }
 
@@ -247,11 +248,11 @@ fn rerun_publishes_change_updated() {
     let first = completed_run(Vec::new(), false);
     let dir = crate::scratch::test_dir("protocol-rerun");
     let log = dir.join("events.jsonl");
-    assert!(!emit::is_rerun(&log, "T1347q"));
+    assert!(!emit::is_rerun(&dir, "T1347q"));
     let lines: String = first.iter().map(|e| format!("{e}\n")).collect();
     std::fs::write(&log, lines).unwrap();
-    assert!(emit::is_rerun(&log, "T1347q"));
-    assert!(!emit::is_rerun(&log, "T1348"));
+    assert!(emit::is_rerun(&dir, "T1347q"));
+    assert!(!emit::is_rerun(&dir, "T1348"));
     let events = completed_run(Vec::new(), true);
     let last = events.last().unwrap();
     assert_eq!(last["type"], cdevents::CHANGE_UPDATED);
@@ -566,10 +567,11 @@ fn recorded_run_over_liminal_net_and_into_the_log() {
     let scratch = Scratch::new();
     let sub = Subscriber::serve(scratch.config("x"), None).unwrap();
     let net = Net::with(scratch.config("aeon-pub-run")).unwrap();
-    let log = scratch.0.join("state/events.jsonl");
-    let events = completed_run(vec![Box::new(net), Box::new(EventLog(log.clone()))], false);
+    let root = scratch.0.join("state");
+    let log = root.join("events.jsonl");
+    let events = completed_run(vec![Box::new(net), Box::new(EventLog(root.clone()))], false);
     assert_eq!(sub.received(), events);
-    let stored = read_log(&log).unwrap();
+    let stored = crate::ledger::source::events(&root).unwrap();
     assert_eq!(stored.len(), events.len());
     // The log is canonical JSON, one event per line, with its place in the
     // chain beside what the event says.

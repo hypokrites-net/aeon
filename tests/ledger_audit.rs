@@ -2,6 +2,7 @@
 //! `ledger audit` and
 //! `ledger nightly` on temp dirs and temp git repos only.
 use aeon::ledger::audit::{self, Nightly};
+use aeon::store::ledger_db;
 use chrono::NaiveDate;
 use rusqlite::Connection;
 use std::ffi::OsString;
@@ -14,8 +15,11 @@ fn tmp(name: &str) -> aeon::scratch::Scratch {
     aeon::scratch::test_dir(&format!("audit-{name}"))
 }
 
-fn make(path: &Path, landings: &[(&str, &str)], survival: &[(&str, &str, i64, i64)]) -> PathBuf {
-    let _ = fs::remove_file(path);
+/// A state dir at `root` with this records.db.
+fn make(root: &Path, landings: &[(&str, &str)], survival: &[(&str, &str, i64, i64)]) -> PathBuf {
+    fs::create_dir_all(root).unwrap();
+    let path = ledger_db(root);
+    let _ = fs::remove_file(&path);
     let con = Connection::open(path).unwrap();
     con.execute_batch(
         "CREATE TABLE landing (run_id TEXT, commit_id TEXT);
@@ -33,17 +37,17 @@ fn make(path: &Path, landings: &[(&str, &str)], survival: &[(&str, &str, i64, i6
         )
         .unwrap();
     }
-    path.to_path_buf()
+    root.to_path_buf()
 }
 
 #[test]
 fn clean() {
     let d = tmp("clean");
     let rows = [("a", "2026-12-01", 100, 0), ("a", "2026-12-08", 90, 7)];
-    let new = make(&d.join("n.db"), &[("r1", "a")], &rows);
-    let prev = make(&d.join("p.db"), &[("r1", "a")], &rows);
+    let new = make(&d.join("n"), &[("r1", "a")], &rows);
+    let prev = make(&d.join("p"), &[("r1", "a")], &rows);
     assert_eq!(
-        audit::audit(&new, Some(&prev)).unwrap(),
+        audit::audit(&new, Some(&ledger_db(&prev))).unwrap(),
         Vec::<String>::new()
     );
 }
@@ -51,34 +55,26 @@ fn clean() {
 #[test]
 fn rise_flagged() {
     let d = tmp("rise");
-    let prev = make(
-        &d.join("p.db"),
-        &[("r1", "a")],
-        &[("a", "2026-12-01", 100, 0)],
-    );
-    let new = make(
-        &d.join("n.db"),
-        &[("r1", "a")],
-        &[("a", "2026-12-01", 101, 0)],
-    );
+    let prev = make(&d.join("p"), &[("r1", "a")], &[("a", "2026-12-01", 100, 0)]);
+    let new = make(&d.join("n"), &[("r1", "a")], &[("a", "2026-12-01", 101, 0)]);
     assert_eq!(
-        audit::audit(&new, Some(&prev)).unwrap(),
+        audit::audit(&new, Some(&ledger_db(&prev))).unwrap(),
         ["rise: a check 2026-12-01 alive 100 -> 101"]
     );
     // An equal count is not a rise.
-    let same = make(
-        &d.join("s.db"),
-        &[("r1", "a")],
-        &[("a", "2026-12-01", 100, 0)],
+    let same = make(&d.join("s"), &[("r1", "a")], &[("a", "2026-12-01", 100, 0)]);
+    assert!(
+        audit::audit(&same, Some(&ledger_db(&prev)))
+            .unwrap()
+            .is_empty()
     );
-    assert!(audit::audit(&same, Some(&prev)).unwrap().is_empty());
 }
 
 #[test]
 fn drop_over_half_flagged() {
     let d = tmp("drop");
     let new = make(
-        &d.join("n.db"),
+        &d.join("n"),
         &[("r1", "a")],
         &[("a", "2026-12-01", 100, 0), ("a", "2026-12-08", 49, 7)],
     );
@@ -87,14 +83,14 @@ fn drop_over_half_flagged() {
         ["drop: a day 0 -> 7 alive 100 -> 49"]
     );
     let exactly_half = make(
-        &d.join("m.db"),
+        &d.join("m"),
         &[("r1", "a")],
         &[("a", "2026-12-01", 100, 0), ("a", "2026-12-08", 50, 7)],
     );
     assert!(audit::audit(&exactly_half, None).unwrap().is_empty());
     // Consecutive by days, not by check date: 0 -> 7 -> 30 (dated first), the 30 check drops.
     let seq = make(
-        &d.join("q.db"),
+        &d.join("q"),
         &[("r1", "a")],
         &[
             ("a", "2026-11-01", 10, 30),
@@ -109,8 +105,8 @@ fn drop_over_half_flagged() {
 }
 
 /// Record that `ledger survival` tried `commit` and could not resolve it.
-fn attempt(path: &Path, commit: &str) {
-    let con = Connection::open(path).unwrap();
+fn attempt(root: &Path, commit: &str) {
+    let con = Connection::open(ledger_db(root)).unwrap();
     con.execute_batch(
         "CREATE TABLE IF NOT EXISTS survival_attempt (commit_id TEXT PRIMARY KEY, run_id TEXT, tried TEXT)",
     )
@@ -126,7 +122,7 @@ fn attempt(path: &Path, commit: &str) {
 fn unresolved_flagged() {
     let d = tmp("unres");
     let new = make(
-        &d.join("n.db"),
+        &d.join("n"),
         &[("r1", "a"), ("r2", "zz")],
         &[("a", "2026-12-01", 5, 0)],
     );
@@ -144,9 +140,9 @@ fn unresolved_flagged() {
 #[test]
 fn missing_prev_ok_and_cli_result_line() {
     let d = tmp("missing");
-    make(&aeon::store::ledger_db(&d), &[], &[]);
+    make(&d, &[], &[]);
     assert!(
-        audit::audit(&aeon::store::ledger_db(&d), Some(&d.join("none.db")))
+        audit::audit(&d, Some(&d.join("none.db")))
             .unwrap()
             .is_empty()
     );
@@ -159,13 +155,13 @@ fn missing_prev_ok_and_cli_result_line() {
     assert_eq!(audit::cli(&args).unwrap(), ("RESULT: OK\n".into(), 0));
     assert_eq!(fs::read_to_string(out).unwrap(), "RESULT: OK\n");
     // Flags are counted on the RESULT line.
-    make(&aeon::store::ledger_db(&d), &[("r2", "zz")], &[]);
+    make(&d, &[("r2", "zz")], &[]);
     let args: Vec<OsString> = vec!["audit".into(), "--root".into(), d.clone().into()];
     assert_eq!(
         audit::cli(&args).unwrap(),
         ("pending: 1\nRESULT: OK\n".into(), 0)
     );
-    attempt(&aeon::store::ledger_db(&d), "zz");
+    attempt(&d, "zz");
     assert_eq!(
         audit::cli(&args).unwrap(),
         ("unresolved: r2 commit zz\nRESULT: FLAGS 1\n".into(), 0)
@@ -213,7 +209,7 @@ fn head(repo: &Path) -> String {
 }
 
 fn survival_count(root: &Path) -> i64 {
-    Connection::open(aeon::store::ledger_db(root))
+    Connection::open(ledger_db(root))
         .unwrap()
         .query_row("SELECT COUNT(*) FROM survival", [], |r| r.get(0))
         .unwrap()
@@ -296,10 +292,11 @@ fn nightly_flags_against_prev() {
     let day = NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
     let log = root.join(format!("logs/ledger-survival/{day}"));
     fs::create_dir_all(&log).unwrap();
-    make(&log.join("prev.db"), &[], &[("a", "2026-12-01", 1, 0)]);
+    let before = make(&root.join("before"), &[], &[("a", "2026-12-01", 1, 0)]);
+    fs::copy(ledger_db(&before), log.join("prev.db")).unwrap();
     // Seed an old records.db whose carried row has more lines than prev.db.
     aeon::ledger::db::build(&root).unwrap();
-    let conn = Connection::open(aeon::store::ledger_db(&root)).unwrap();
+    let conn = Connection::open(ledger_db(&root)).unwrap();
     aeon::ledger::survival::ensure_columns(&conn).unwrap();
     conn.execute(
         "INSERT INTO survival (commit_id, check_date, lines_alive, days) VALUES ('a', '2026-12-01', 3, 0)",

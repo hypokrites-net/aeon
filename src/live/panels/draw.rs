@@ -2,8 +2,8 @@
 //! What stands in each panel.
 use super::{
     Computer, Count, Data, Event, History, Hit, Kind, MenuItem, Meter, Mood, Panel, Provider, Row,
-    RowKind, State, Writer,
-    canvas::{Canvas, Rect, Style, first_fit, width},
+    RowKind, Second, State, Writer,
+    canvas::{Canvas, Rect, Style, first_fit, rows_note, width},
     inspector,
     layout::{self, Need},
     runs,
@@ -75,20 +75,26 @@ pub fn screen(data: &Data, (w, h): (usize, usize)) -> (Canvas, Hits, usize) {
         let text = "Every panel is hidden. The keys 1 to 5 bring them back.";
         c.put(((w - width(text)) / 2, h / 2), text, Ink::Dim, w);
     }
-    if let Some((title, items)) = &data.second {
-        second(&mut c, &mut hits, h - 2, title, items);
+    if let Some(of) = &data.second {
+        second(&mut c, &mut hits, h - 2, of);
     }
-    menu(&mut c, &mut hits, h - 1, &data.menu, &data.delay);
+    menu(&mut c, &mut hits, h - 1, data);
     if let Some(of) = &data.runs {
         // The counts and the menu still take a click.
         hits.retain(|(at, hit)| matches!(hit, Hit::Count(_)) || at.y == h - 1);
         offset = runs::draw(&mut c, &mut hits, of);
     }
     if let Some(window) = &data.window {
-        hits.retain(|(at, _)| data.help && at.y == h - 1);
+        hits.retain(|(at, _)| at.y == h - 1);
         offset = window.draw(&mut c, &mut hits, middle);
     }
-    said(&mut c, &mut hits, h, &data.said);
+    // The menu stays, and the open one unless this is an answer to it.
+    let under = if data.beside && data.second.is_some() {
+        2
+    } else {
+        1
+    };
+    said(&mut c, &mut hits, h - under, &data.said);
     (c, hits, offset)
 }
 
@@ -126,23 +132,40 @@ fn frame(c: &mut Canvas, hits: &mut Hits, r: Rect, panel: Panel, data: &Data) {
     hits.push((Rect::new(x + 3, r.y, n + 3, 1), Hit::Sort(panel, true)));
 }
 
-/// The scroll bar of a list, which the mouse can move.
-fn scroll(c: &mut Canvas, hits: &mut Hits, r: Rect, rows: [usize; 3], panel: Panel) {
+/// The scroll bar of a list, which the mouse can move, and in the upper line
+/// of its frame which of its rows show: between the panel's name and what it
+/// is sorted by, with the keys in the panel that the arrows go through.
+fn scroll(c: &mut Canvas, hits: &mut Hits, r: Rect, rows: [usize; 3], (panel, data): Of) {
     if let Some(track) = c.scroll(r, rows) {
         hits.push((track, Hit::Scroll(Some(panel), track, rows[2] - rows[1])));
     }
+    let (number, name, _) = panel.title();
+    let from = r.x + 4 + width(number) + width(name).min(r.w.saturating_sub(8));
+    let sort = width(&data.sorts[panel as usize]);
+    let to = match sort == 0 || sort + width(name) + 16 > r.w {
+        true => r.right().saturating_sub(2),
+        false => r.right().saturating_sub(sort + 9),
+    };
+    let keys: &[&str] = match data.panel == panel {
+        true => &["Up Down select"],
+        false => &[],
+    };
+    c.note((from, to), r.y, &rows_note("rows", rows, keys));
 }
 
-/// Questions and answers over the last lines.
-fn said(c: &mut Canvas, hits: &mut Hits, h: usize, said: &[String]) {
+/// A panel, and all that is drawn.
+type Of<'a> = (Panel, &'a Data);
+
+/// Questions and answers, down to the row `end`.
+fn said(c: &mut Canvas, hits: &mut Hits, end: usize, said: &[String]) {
     let w = c.width();
     let lines = said.iter().flat_map(|s| inspector::wrap(s, w - 2));
     let lines: Vec<_> = lines.take(4).collect();
-    let from = h - lines.len();
+    let from = end - lines.len();
     let r = Rect::new(0, from, w, lines.len());
     if !lines.is_empty() {
         c.clear(r);
-        hits.retain(|(at, _)| at.y < from);
+        hits.retain(|(at, _)| at.y < from || at.y >= end);
     }
     for (i, line) in lines.iter().enumerate() {
         c.put((1, from + i), line, Style::default().bold(), w - 2);
@@ -177,78 +200,77 @@ fn item(c: &mut Canvas, (x, y): (usize, usize), i: &MenuItem) {
 }
 
 /// The menu on row `y`, in the colours of the first line: no ground of its
-/// own. At the right end stand how often the figures are read, and the last
-/// two items. Where the others do not fit, the later ones leave.
-fn menu(c: &mut Canvas, hits: &mut Hits, y: usize, items: &[MenuItem], delay: &str) {
-    let [others @ .., inspect, last] = items else {
+/// own. It draws the items it is given, all of them and in their order: the
+/// ones from `aside` on at the right end, the others from the left. Which
+/// ones a narrow screen has is decided where the list is made.
+fn menu(c: &mut Canvas, hits: &mut Hits, y: usize, data: &Data) {
+    let w = c.width();
+    if !data.foot.is_empty() {
+        c.put((1, y), &data.foot, Ink::Dim, w.saturating_sub(2));
         return;
-    };
-    let pace = MenuItem {
-        key: "+/-",
-        word: delay.into(),
-        usable: true,
-        chosen: false,
-    };
-    let quit = c.width().saturating_sub(1 + cells(last));
-    let mut end = quit;
-    if cells(inspect) > 0 {
-        end = quit.saturating_sub(3 + cells(inspect));
-        item(c, (end, y), inspect);
-        c.put((end.saturating_sub(2), y), "·", Ink::Dim, 1);
-        hits.push((
-            Rect::new(end, y, cells(inspect), 1),
-            Hit::Menu(others.len()),
-        ));
     }
-    let end = end.saturating_sub(3 + cells(&pace));
-    item(c, (quit, y), last);
-    item(c, (end, y), &pace);
-    hits.push((
-        Rect::new(quit, y, cells(last) + 1, 1),
-        Hit::Menu(others.len() + 1),
-    ));
-    hits.push((Rect::new(end, y, 1, 1), Hit::More));
-    hits.push((Rect::new(end + 1, y, 2, 1), Hit::Less));
-    c.put((quit.saturating_sub(2), y), "·", Ink::Dim, 1);
-    row(c, hits, (y, end), others);
+    let items = &data.menu;
+    let aside = data.aside.min(items.len());
+    let gap = gap(data.tight);
+    let mut end = w.saturating_sub(1);
+    for (n, i) in items.iter().enumerate().skip(aside).rev() {
+        let x = end.saturating_sub(cells(i));
+        item(c, (x, y), i);
+        hits.push((Rect::new(x, y, cells(i), 1), Hit::Menu(n)));
+        if n > aside && !data.tight {
+            c.put((x.saturating_sub(2), y), "·", Ink::Dim, 1);
+        }
+        end = x.saturating_sub(gap);
+    }
+    row(c, hits, (y, end, gap), &items[..aside]);
 }
 
-/// As many of these as fit before the column `end`.
-fn row(c: &mut Canvas, hits: &mut Hits, (y, end): (usize, usize), items: &[MenuItem]) {
+/// The cells between two items; a dot has room only among three.
+fn gap(tight: bool) -> usize {
+    if tight { 2 } else { 3 }
+}
+
+/// These from the left, before the column `end` and so far apart.
+fn row(c: &mut Canvas, hits: &mut Hits, (y, end, gap): (usize, usize, usize), items: &[MenuItem]) {
     let mut x = 1;
     for (n, i) in items.iter().enumerate() {
-        if x + cells(i) + 2 > end {
+        if x + cells(i) > end {
             break;
         }
-        if x > 1 {
+        if x > 1 && gap > 2 {
             c.put((x - 2, y), "·", Ink::Dim, 1);
         }
         item(c, (x, y), i);
         hits.push((Rect::new(x, y, cells(i), 1), Hit::Menu(n)));
-        x += cells(i) + 3;
+        x += cells(i) + gap;
     }
 }
 
 /// A last line of these keys alone.
 pub fn keys(c: &mut Canvas, hits: &mut Hits, y: usize, items: &[MenuItem]) {
-    let end = c.width();
-    row(c, hits, (y, end), items);
+    let end = c.width().saturating_sub(2);
+    row(c, hits, (y, end, gap(false)), items);
 }
 
-/// The open menu above the last line: its items, then what they are for.
-fn second(c: &mut Canvas, hits: &mut Hits, y: usize, title: &str, items: &[MenuItem]) {
+/// The open menu above the last line: what its items are, the items, then
+/// what they are for.
+fn second(c: &mut Canvas, hits: &mut Hits, y: usize, of: &Second) {
     let mut x = 1;
-    for (n, i) in items.iter().enumerate() {
+    if !of.title.is_empty() {
+        let title = Style::from(Ink::Title).bold();
+        x += 2 + c.put((x, y), of.title, title, usize::MAX);
+    }
+    for (n, i) in of.items.iter().enumerate() {
         if x + cells(i) + 1 > c.width() {
             break;
         }
         item(c, (x, y), i);
         hits.push((Rect::new(x, y, cells(i), 1), Hit::Second(n)));
-        x += cells(i) + 3;
+        x += cells(i) + gap(of.tight);
     }
     let room = c.width().saturating_sub(x + 1);
-    if room >= width(title).min(14) {
-        c.put((x, y), title, Ink::Dim, room);
+    if room >= width(&of.subject) {
+        c.put((x, y), &of.subject, Ink::Dim, room);
     }
 }
 
@@ -266,6 +288,9 @@ fn keyed(c: &mut Canvas, x: usize, text: &str, letter: char) {
 /// the date, then the last counts.
 fn head(c: &mut Canvas, hits: &mut Hits, data: &Data, w: usize) {
     let mut x = 3 + c.put((1, 0), "Aeon", Style::from(Ink::Title).bold(), 4);
+    if data.admin {
+        x += 2 + c.put((x, 0), "ADMIN", Style::from(Ink::WARN).bold(), 5);
+    }
     let theme = format!("theme {}", THEMES[data.theme % THEMES.len()].name);
     let from = w - 1 - width(&theme);
     keyed(c, from, &theme, 'm');
@@ -590,10 +615,8 @@ fn providers(c: &mut Canvas, hits: &mut Hits, r: Rect, data: &Data) {
         let from = area.x + 11;
         bar(c, (from, y), (right - 20).saturating_sub(from), p);
     }
-    scroll(c, hits, r, [first, area.h, count], Panel::Providers);
-    if count > area.h {
-        c.on_frame(r, r.y + r.h - 1, &format!("{} more", count - area.h));
-    }
+    let rows = [first, area.h, count];
+    scroll(c, hits, r, rows, (Panel::Providers, data));
 }
 
 /// The columns of the table, from its right end.
@@ -788,15 +811,8 @@ fn agents(c: &mut Canvas, hits: &mut Hits, r: Rect, data: &Data) {
         y += h;
         shown += 1;
     }
-    scroll(c, hits, r, [first, shown, list.len()], Panel::Agents);
-    let below = list.len() - first - shown;
-    let text = match (first, below) {
-        (0, 0) => return,
-        (0, n) => format!("{n} more below"),
-        (n, 0) => format!("{n} more above"),
-        (a, b) => format!("{a} more above, {b} below"),
-    };
-    c.on_frame(r, r.y + r.h - 1, &text);
+    let rows = [first, shown, list.len()];
+    scroll(c, hits, r, rows, (Panel::Agents, data));
 }
 
 fn provider_row(c: &mut Canvas, columns: &Columns, y: usize, row: &Row) {
@@ -965,7 +981,8 @@ fn events(c: &mut Canvas, hits: &mut Hits, r: Rect, data: &Data) {
         c.put((area.x, area.y), "Nothing has ended yet.", Ink::Dim, area.w);
         return;
     }
-    scroll(c, hits, r, [first, area.h, events.len()], Panel::Events);
+    let rows = [first, area.h, events.len()];
+    scroll(c, hits, r, rows, (Panel::Events, data));
     if data.inspected.is_none() {
         let hint = match on {
             Some(_) => "Enter or a click inspects",
@@ -1054,7 +1071,7 @@ fn ledger(c: &mut Canvas, hits: &mut Hits, r: Rect, data: &Data) {
         let ago = w.ago.map_or("-".into(), largest);
         c.put_right((last, y), &ago, Ink::Dim, 4);
     }
-    scroll(c, hits, r, [first, rows, list.len()], Panel::Ledger);
+    scroll(c, hits, r, [first, rows, list.len()], (Panel::Ledger, data));
 }
 
 fn writer_row(c: &mut Canvas, x: usize, y: usize, w: &Writer, (state, says): (usize, usize)) {

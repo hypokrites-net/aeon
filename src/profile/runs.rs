@@ -42,9 +42,9 @@ pub(crate) fn seconds_field(e: &Value) -> &Value {
     }
 }
 
-/// Every record of a `records` folder, packed files like live ones.
-pub(crate) fn records(dir: &Path) -> io::Result<Vec<Value>> {
-    let files = crate::ledger::archive::records(dir)?;
+/// Every record of the state dir `root`, packed files like live ones.
+pub(crate) fn records(root: &Path) -> io::Result<Vec<Value>> {
+    let files = crate::ledger::source::records(root)?;
     Ok(files.iter().flat_map(|(_, text)| parse(text)).collect())
 }
 

@@ -17,7 +17,8 @@ use super::{
     log::{self, millis},
 };
 use crate::ledger::own::{self, Begun};
-use crate::protocol::{a2a, bus, cloudevent};
+use crate::ledger::source;
+use crate::protocol::{a2a, cloudevent};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -97,7 +98,15 @@ pub(crate) struct Log {
     wrapper: Option<Named>,
     named: Vec<Named>,
     ended: Option<u64>,
+    /// Since when it sleeps ([`super::hibernate`]): its processes were ended,
+    /// the run was not.
+    asleep: Option<u64>,
     paused: bool,
+    /// Its pauses that are over, and since when it is paused now.
+    paused_ms: u64,
+    paused_at: Option<u64>,
+    /// The processor time its newest sample told.
+    cpu_ms: Option<u64>,
 
     /// What the last sample measured, and how long that stayed the same
     /// while the machine was awake.
@@ -140,8 +149,31 @@ impl Log {
             })
         };
         match row["type"].as_str() {
+            // The Aeon that wakes a sleeping run waits for a pause to end: the
+            // run sleeps on.
+            Some("waiting") if self.asleep.is_some() => {}
+            Some("hibernated") => {
+                self.asleep = Some(at);
+                self.paused = false;
+                if let Some(since) = self.paused_at.take() {
+                    self.paused_ms = self.paused_ms.saturating_add(at.saturating_sub(since));
+                }
+            }
+            Some("woken") => {
+                self.asleep = None;
+                self.paused = false;
+                let boot = text("boot");
+                // What it named before another start of the machine is gone.
+                if boot != self.boot {
+                    self.named.clear();
+                }
+                self.boot = boot;
+                self.wrapper = named(&row["wrapper"]);
+                (self.sampled, self.idle, self.measured) = (at, 0, Value::Null);
+            }
             Some("start" | "waiting") => {
                 self.paused = row["type"] == "waiting";
+                (self.paused_ms, self.paused_at, self.cpu_ms) = (0, None, None);
                 self.run = text("run_id");
                 self.agent = text("agent");
                 self.task = text("task");
@@ -178,17 +210,26 @@ impl Log {
                 }
                 self.measured = now;
                 self.sampled = at;
+                self.cpu_ms = row["cpu_ms"].as_u64().or(self.cpu_ms);
             }
             Some("signal") => {
                 if row["outcome"] == "paused" {
                     self.paused = true;
+                    self.paused_at.get_or_insert(at);
                 }
-                if row["paused_ms"].is_u64() {
+                if let Some(ms) = row["paused_ms"].as_u64() {
                     self.paused = false;
                     self.idle = 0;
+                    // A wait before its command began is no pause of it.
+                    if self.paused_at.take().is_some() {
+                        self.paused_ms = self.paused_ms.saturating_add(ms);
+                    }
                 }
             }
-            Some("end") => self.ended = Some(at),
+            Some("end") => {
+                self.ended = Some(at);
+                self.asleep = None;
+            }
             _ => {}
         }
     }
@@ -219,7 +260,8 @@ impl Log {
     /// This run, while its `aeon run` lives.
     fn living(&self, m: &Machine) -> Option<Living> {
         let wrapper = self.wrapper.as_ref()?;
-        let lives = self.here && self.ended.is_none() && self.lives(wrapper, m);
+        let open = self.ended.is_none() && self.asleep.is_none();
+        let lives = self.here && open && self.lives(wrapper, m);
         lives.then(|| Living {
             run: self.run.clone(),
             task: self.task.clone(),
@@ -227,6 +269,8 @@ impl Log {
             dir: self.dir.clone(),
             wrapper: wrapper.pid,
             members: self.members(m),
+            paused_ms: self.paused_ms + self.paused_at.map_or(0, |at| m.now.saturating_sub(at)),
+            cpu_ms: self.cpu_ms,
         })
     }
 
@@ -404,6 +448,13 @@ pub(crate) fn judge(log: &Log, begun: Option<&Begun>, m: &Machine) -> Option<Zom
     // Nothing from before the machine started lives.
     // A log that says no time says nothing about that.
     let before = log.last > 0 && log.last + SLACK < m.boot;
+    // A run that sleeps is not lost, also after a restart of the machine: it
+    // has no process on purpose. One that outlived its end is left over.
+    if let Some(since) = log.asleep {
+        let members = if before { Vec::new() } else { log.members(m) };
+        let why = format!("the run went to sleep {} ago, these still live", ago(since));
+        return (!members.is_empty()).then(|| found(Kind::Leftover, why, members))?;
+    }
     let Some(wrapper) = &log.wrapper else {
         let open = log.ended.is_none() && begun.is_none_or(|b| b.end.is_none());
         let why = "the machine restarted since its last sign of life";
@@ -475,6 +526,12 @@ pub(crate) struct Living {
     /// Its `aeon run`.
     pub wrapper: u32,
     pub members: Vec<Member>,
+    /// How long it was paused or frozen through its control, the pause of
+    /// now included.
+    pub paused_ms: u64,
+    /// The processor time of all its processes, those that ended included,
+    /// as its newest sample told it.
+    pub cpu_ms: Option<u64>,
 }
 
 impl Living {
@@ -539,8 +596,8 @@ impl Watch {
         let mut found = match log {
             Some(log) => judge(log, Some(begun), m)?,
             // Without its log nothing names its processes, but none outlives
-            // the machine.
-            None if begun.end.is_none() && start + SLACK < m.boot => Zombie {
+            // the machine. One that sleeps has none to outlive it.
+            None if begun.end.is_none() && !begun.asleep && start + SLACK < m.boot => Zombie {
                 kind: Kind::Lost,
                 run: id.to_owned(),
                 task: String::new(),
@@ -575,7 +632,7 @@ impl Watch {
         state: &Path,
         m: &Machine,
     ) -> io::Result<Vec<Zombie>> {
-        let events = bus::read_log(&state.join("events.jsonl"))?;
+        let events = source::events(state)?;
         let known = self.look(&events, m);
         let mut seen = BTreeMap::new();
         let mut out = Vec::new();
@@ -615,8 +672,7 @@ fn close(state: &Path, id: &str, begun: &Begun, why: &str, now: u64) -> io::Resu
     let Some(_held) = crate::HeldLock::try_new(lock)? else {
         return Ok(false);
     };
-    let path = state.join("events.jsonl");
-    let runs = own::runs(&bus::read_log(&path)?);
+    let runs = own::runs(&source::events(state)?);
     let current = runs.get(id).and_then(own::Run::begun);
     match current {
         Some(b) if b.start == begun.start && b.end.is_none() => {}
@@ -643,7 +699,7 @@ fn close(state: &Path, id: &str, begun: &Begun, why: &str, now: u64) -> io::Resu
         &time,
         data,
     );
-    bus::Sink::publish(&mut bus::EventLog(path), &event)?;
+    crate::chain::append_value(state, crate::chain::Log::Events, &event)?;
     Ok(true)
 }
 
@@ -658,7 +714,7 @@ pub(crate) fn mark(
     slow: &BTreeSet<(u32, u64)>,
     mut row: impl FnMut(&Path) -> Option<Value>,
 ) -> io::Result<()> {
-    let events = bus::read_log(&state.join("events.jsonl"))?;
+    let events = source::events(state)?;
     let mut known = Watch::default().look(&events, m);
     let put = |row: &mut Value, zombie: Option<&Zombie>, lost: bool| {
         let zombie = zombie.filter(|z| !z.only_slow(slow));
@@ -715,7 +771,7 @@ fn same(a: &Path, b: &Path) -> bool {
 
 /// The log folder of a run the events know, while it is there.
 pub(crate) fn folder(state: &Path, id: &str) -> Option<PathBuf> {
-    let events = bus::read_log(&state.join("events.jsonl")).ok()?;
+    let events = source::events(state).ok()?;
     let dir = PathBuf::from(own::runs(&events).get(id)?.begun()?.log?);
     dir.join("actions.jsonl").is_file().then_some(dir)
 }
@@ -859,7 +915,7 @@ pub(crate) fn lost(dir: &Path, m: &Machine) -> io::Result<Option<String>> {
 }
 
 /// Rows added to a run log no `aeon run` writes any more.
-fn append(dir: &Path, rows: &[Value]) -> io::Result<()> {
+pub(super) fn append(dir: &Path, rows: &[Value]) -> io::Result<()> {
     if rows.is_empty() {
         return Ok(());
     }
@@ -892,7 +948,7 @@ pub(crate) fn living(dir: &Path, m: &Machine) -> io::Result<Option<Living>> {
 
 /// The runs the events of `state` know whose `aeon run` lives.
 pub(crate) fn all_living(state: &Path, m: &Machine) -> io::Result<Vec<Living>> {
-    let events = bus::read_log(&state.join("events.jsonl"))?;
+    let events = source::events(state)?;
     let mut watch = Watch::default();
     watch.look(&events, m);
     Ok(watch.living(m))

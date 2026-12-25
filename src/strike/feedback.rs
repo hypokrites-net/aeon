@@ -1286,9 +1286,9 @@ fn compare(root: &Path, before: &Strikes, after: &Strikes, out: &mut Value) {
         .ok()
         .flatten()
         .unwrap_or_default();
-    let mut db = crate::mcp::snapshot(root).ok().or_else(|| {
+    let mut db = crate::ledger::source::db_copy(root).ok().or_else(|| {
         let mut db = rusqlite::Connection::open_in_memory().ok()?;
-        crate::ledger::db::import(&mut db, &crate::store::ledger_dir(root)).ok()?;
+        crate::ledger::db::import(&mut db, root).ok()?;
         Some(db)
     });
     let mut measure = |strikes: &Strikes| {

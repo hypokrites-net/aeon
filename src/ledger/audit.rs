@@ -15,9 +15,10 @@
 //! The nightly run keeps last night's database as prev.db, then builds (survival
 //! rows carried over), runs survival under its time budget, audits and archives,
 //! writing logs/ledger-survival/DAY/ and ending with `RESULT: OK|FLAGS n`.
+use super::source;
 use crate::wrong_line;
 use chrono::NaiveDate;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
@@ -28,20 +29,13 @@ use std::time::Duration;
 /// The share of alive lines a commit may lose between consecutive checks.
 pub const DROP: f64 = 0.5;
 
-fn open_ro(db: &Path) -> Option<Connection> {
-    if !db.is_file() {
-        return None;
-    }
-    Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()
-}
-
 /// One commit's checks: (days, check date, lines alive).
 type Checks<'a> = Vec<(Option<i64>, &'a str, i64)>;
 
 type Rows = BTreeMap<(String, String), (Option<i64>, Option<i64>)>;
 
-fn rows(db: Option<&Path>) -> Rows {
-    let Some(conn) = db.and_then(open_ro) else {
+fn rows(db: Option<Connection>) -> Rows {
+    let Some(conn) = db else {
         return Rows::new();
     };
     let Ok(mut st) = conn.prepare("SELECT commit_id, check_date, days, lines_alive FROM survival")
@@ -55,15 +49,16 @@ fn rows(db: Option<&Path>) -> Rows {
 
 /// Landings with a commit id and no survival row, split into (attempted and
 /// failed, not yet reached). A database without survival_attempt has no attempts.
-fn unresolved(db: &Path) -> Result<(Vec<(String, String)>, usize), String> {
-    let conn = open_ro(db).ok_or_else(|| format!("{}: cannot open", db.display()))?;
+fn unresolved(root: &Path) -> Result<(Vec<(String, String)>, usize), String> {
+    let name = source::db_name(root);
+    let conn = source::db(root).map_err(|_| format!("{name}: cannot open"))?;
     let has_attempts: bool = conn
         .query_row(
             "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'survival_attempt'",
             [],
             |r| r.get(0),
         )
-        .map_err(|e| format!("{}: {e}", db.display()))?;
+        .map_err(|e| format!("{name}: {e}"))?;
     let tried = if has_attempts {
         "commit_id IN (SELECT commit_id FROM survival_attempt WHERE commit_id IS NOT NULL)"
     } else {
@@ -92,8 +87,8 @@ fn unresolved(db: &Path) -> Result<(Vec<(String, String)>, usize), String> {
 }
 
 /// Landings survival has not reached yet (no survival row, never attempted).
-pub fn pending(db: &Path) -> Result<usize, String> {
-    unresolved(db).map(|u| u.1)
+pub fn pending(root: &Path) -> Result<usize, String> {
+    unresolved(root).map(|u| u.1)
 }
 
 fn short(c: &str) -> &str {
@@ -104,9 +99,10 @@ fn show(v: Option<i64>) -> String {
     v.map_or_else(|| "None".into(), |n| n.to_string())
 }
 
-/// The flags for `new_db` against `prev_db` (missing or unreadable prev = none).
-pub fn audit(new_db: &Path, prev_db: Option<&Path>) -> Result<Vec<String>, String> {
-    let (new, prev) = (rows(Some(new_db)), rows(prev_db));
+/// The flags for ROOT/records.db against `prev_db` (missing or unreadable prev = none).
+pub fn audit(root: &Path, prev_db: Option<&Path>) -> Result<Vec<String>, String> {
+    let new = rows(source::db(root).ok());
+    let prev = rows(prev_db.and_then(source::kept_db));
     let mut flags = Vec::new();
     for (key, (_, alive)) in &new {
         if let Some((_, was)) = prev.get(key)
@@ -142,7 +138,7 @@ pub fn audit(new_db: &Path, prev_db: Option<&Path>) -> Result<Vec<String>, Strin
             }
         }
     }
-    for (run, c) in unresolved(new_db)?.0 {
+    for (run, c) in unresolved(root)?.0 {
         flags.push(format!("unresolved: {run} commit {c}"));
     }
     Ok(flags)
@@ -184,10 +180,10 @@ pub fn nightly(n: &Nightly) -> Result<String, String> {
     let rel = format!("logs/ledger-survival/{}", n.day);
     let log = root.join(&rel);
     fs::create_dir_all(&log).map_err(|e| format!("{}: {e}", log.display()))?;
-    let (db, prev) = (crate::store::ledger_db(root), log.join("prev.db"));
+    let prev = log.join("prev.db");
     // a. last night's database; a rerun the same day keeps the first copy.
-    if db.is_file() && !prev.is_file() {
-        fs::copy(&db, &prev).map_err(|e| format!("prev.db: {e}"))?;
+    if source::has_db(root) && !prev.is_file() {
+        source::keep_db(root, &prev).map_err(|e| format!("prev.db: {e}"))?;
     }
     // Those of the nights before have been compared; their results stay.
     let nights = fs::read_dir(root.join("logs/ledger-survival"));
@@ -196,7 +192,7 @@ pub fn nightly(n: &Nightly) -> Result<String, String> {
         let date = name.to_str().and_then(|n| n.parse::<NaiveDate>().ok());
         if date.is_some_and(|date| date < n.day) {
             // One that is held open goes next night.
-            let _ = fs::remove_file(night.path().join("prev.db"));
+            source::drop_kept_db(&night.path().join("prev.db"));
         }
     }
     let write = |name: &str, text: &str| {
@@ -233,8 +229,8 @@ pub fn nightly(n: &Nightly) -> Result<String, String> {
     ));
     // d. audit against prev.db.
     let prev_db = prev.is_file().then_some(prev.as_path());
-    let flags = audit(&db, prev_db).map_err(|e| format!("audit: {e}"))?;
-    let waiting = pending(&db).map_err(|e| format!("audit: {e}"))?;
+    let flags = audit(root, prev_db).map_err(|e| format!("audit: {e}"))?;
+    let waiting = pending(root).map_err(|e| format!("audit: {e}"))?;
     let nameless = crate::strike::Strikes::load(root)?.nameless();
     let lines = result_lines(&flags, waiting, nameless);
     write("audit.txt", &(lines.join("\n") + "\n"))?;
@@ -336,11 +332,10 @@ pub fn cli(args: &[OsString]) -> io::Result<(String, i32)> {
             _ => return Err(wrong_line()),
         }
     }
-    let db = crate::store::ledger_db(&root);
     let read = || {
-        let flags = audit(&db, prev.as_deref())?;
+        let flags = audit(&root, prev.as_deref())?;
         let nameless = crate::strike::Strikes::load(&root)?.nameless();
-        Ok((flags, pending(&db)?, nameless))
+        Ok((flags, pending(&root)?, nameless))
     };
     Ok(match read() {
         Ok((flags, waiting, nameless)) => {
@@ -516,14 +511,14 @@ mod tests {
         let s = scratch("audit-clean");
         let dbp = crate::store::ledger_db(&s.0);
         db(&dbp, SCHEMA);
-        assert!(audit(&dbp, None).unwrap().is_empty());
-        assert_eq!(pending(&dbp).unwrap(), 0);
+        assert!(audit(&s.0, None).unwrap().is_empty());
+        assert_eq!(pending(&s.0).unwrap(), 0);
     }
 
     #[test]
     fn audit_flags_rise() {
         let s = scratch("audit-rise");
-        let (newp, prevp) = (s.0.join("new.db"), s.0.join("prev.db"));
+        let (newp, prevp) = (crate::store::ledger_db(&s.0), s.0.join("prev.db"));
         db(&newp, SCHEMA);
         db(&prevp, SCHEMA);
         Connection::open(&newp)
@@ -541,7 +536,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            audit(&newp, Some(&prevp)).unwrap(),
+            audit(&s.0, Some(&prevp)).unwrap(),
             vec!["rise: abcdef012345 check 2026-01-01 alive 5 -> 10"]
         );
     }
@@ -560,7 +555,7 @@ mod tests {
         conn.execute("INSERT INTO survival VALUES ('c1', '2026-01-08', 7, 4)", [])
             .unwrap();
         assert_eq!(
-            audit(&dbp, None).unwrap(),
+            audit(&s.0, None).unwrap(),
             vec!["drop: c1 day 0 -> 7 alive 10 -> 4"]
         );
     }
@@ -578,7 +573,7 @@ mod tests {
         .unwrap();
         conn.execute("INSERT INTO survival VALUES ('c1', '2026-01-08', 7, 5)", [])
             .unwrap();
-        assert!(audit(&dbp, None).unwrap().is_empty());
+        assert!(audit(&s.0, None).unwrap().is_empty());
     }
 
     #[test]
@@ -603,7 +598,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            audit(&dbp, None).unwrap(),
+            audit(&s.0, None).unwrap(),
             vec!["drop: c1 day 7 -> 30 alive 60 -> 20"]
         );
     }
@@ -620,7 +615,7 @@ mod tests {
                 [],
             )
             .unwrap();
-        assert!(audit(&dbp, None).unwrap().is_empty());
+        assert!(audit(&s.0, None).unwrap().is_empty());
     }
 
     #[test]
@@ -633,7 +628,7 @@ mod tests {
             .unwrap();
         conn.execute("INSERT INTO survival VALUES ('c1', '2026-01-08', 7, 0)", [])
             .unwrap();
-        assert!(audit(&dbp, None).unwrap().is_empty());
+        assert!(audit(&s.0, None).unwrap().is_empty());
     }
 
     #[test]
@@ -647,10 +642,10 @@ mod tests {
         conn.execute("INSERT INTO survival_attempt VALUES ('deadbeef')", [])
             .unwrap();
         assert_eq!(
-            audit(&dbp, None).unwrap(),
+            audit(&s.0, None).unwrap(),
             vec!["unresolved: run1 commit deadbeef"]
         );
-        assert_eq!(pending(&dbp).unwrap(), 0);
+        assert_eq!(pending(&s.0).unwrap(), 0);
     }
 
     #[test]
@@ -662,8 +657,8 @@ mod tests {
             .unwrap()
             .execute("INSERT INTO landing VALUES ('run1', 'deadbeef')", [])
             .unwrap();
-        assert!(audit(&dbp, None).unwrap().is_empty());
-        assert_eq!(pending(&dbp).unwrap(), 1);
+        assert!(audit(&s.0, None).unwrap().is_empty());
+        assert_eq!(pending(&s.0).unwrap(), 1);
     }
 
     #[test]
@@ -675,8 +670,8 @@ mod tests {
             .unwrap()
             .execute("INSERT INTO landing VALUES ('run1', NULL)", [])
             .unwrap();
-        assert!(audit(&dbp, None).unwrap().is_empty());
-        assert_eq!(pending(&dbp).unwrap(), 0);
+        assert!(audit(&s.0, None).unwrap().is_empty());
+        assert_eq!(pending(&s.0).unwrap(), 0);
     }
 
     #[test]
@@ -692,8 +687,8 @@ mod tests {
             [],
         )
         .unwrap();
-        assert!(audit(&dbp, None).unwrap().is_empty());
-        assert_eq!(pending(&dbp).unwrap(), 0);
+        assert!(audit(&s.0, None).unwrap().is_empty());
+        assert_eq!(pending(&s.0).unwrap(), 0);
     }
 
     #[test]
@@ -709,20 +704,20 @@ mod tests {
             .unwrap()
             .execute("INSERT INTO landing VALUES ('run1', 'c1')", [])
             .unwrap();
-        assert_eq!(pending(&dbp).unwrap(), 1);
-        assert!(audit(&dbp, None).unwrap().is_empty());
+        assert_eq!(pending(&s.0).unwrap(), 1);
+        assert!(audit(&s.0, None).unwrap().is_empty());
     }
 
     #[test]
     fn audit_missing_db_errors() {
         let s = scratch("audit-missing");
-        assert!(audit(&s.0.join("nope.db"), None).is_err());
+        assert!(audit(&s.0, None).is_err());
     }
 
     #[test]
     fn audit_missing_prev_has_no_rise() {
         let s = scratch("audit-noprev");
-        let newp = s.0.join("new.db");
+        let newp = crate::store::ledger_db(&s.0);
         db(&newp, SCHEMA);
         Connection::open(&newp)
             .unwrap()
@@ -732,7 +727,7 @@ mod tests {
             )
             .unwrap();
         assert!(
-            audit(&newp, Some(&s.0.join("missing.db")))
+            audit(&s.0, Some(&s.0.join("missing.db")))
                 .unwrap()
                 .is_empty()
         );
@@ -751,7 +746,7 @@ mod tests {
         .unwrap();
         conn.execute("INSERT INTO landing VALUES ('run1', 'c1')", [])
             .unwrap();
-        assert_eq!(pending(&dbp).unwrap(), 1);
+        assert_eq!(pending(&s.0).unwrap(), 1);
     }
 
     #[test]
@@ -764,8 +759,8 @@ mod tests {
             "INSERT INTO landing VALUES ('z','a'), ('x','b'), ('y','c'), ('w','d');
              INSERT INTO survival_attempt VALUES (NULL), ('a'), ('d');",
         );
-        assert_eq!(pending(&path).unwrap(), 2);
-        let flags = audit(&path, None).unwrap();
+        assert_eq!(pending(&s.0).unwrap(), 2);
+        let flags = audit(&s.0, None).unwrap();
         assert_eq!(
             result_lines(&flags, 2, 0),
             [

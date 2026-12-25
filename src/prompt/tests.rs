@@ -103,7 +103,7 @@ fn profile_json_carries_tier_from_ledger_only() {
     let ledger = runs("Good", 9, 0, 10) + &runs("Empty", 3, 5, 10) + &runs("Few", 2, 0, 2);
     fs::write(crate::store::ledger_dir(&d).join("l.jsonl"), ledger).unwrap();
     let inp = crate::profile::Inputs {
-        ledger: crate::store::ledger_dir(&d),
+        root: d.to_path_buf(),
         benchmarks: crate::store::benchmarks(&d),
     };
     let v = crate::profile::build(&inp, None).unwrap();

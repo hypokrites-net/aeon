@@ -245,12 +245,12 @@ fn an_event_opens_in_the_inspector_over_the_providers() {
     let mut s = some();
     send(&mut s, b"e");
     assert!(marked(&s).contains("finished"), "{}", marked(&s));
-    assert!(has(&s, "Enter inspect"));
+    assert!(has(&s, "Enter Details"));
     send(&mut s, b"\r");
     for text in [
         "title of T1",
         "All of it is done.",
-        "Esc close",
+        "Esc Back",
         "1 of 2",
         "failed",
     ] {
@@ -317,12 +317,20 @@ fn what_leaves_without_a_record_is_an_event_until_it_is_back() {
 #[test]
 fn left_and_right_sort_the_selected_panel_and_r_reverses_it() {
     let mut s = some();
+    // On the agents they fold, as in the plain view: `s` sorts there.
     assert!(has(&s, "< cpu >"));
+    let provider = s.view.selected.as_ref().unwrap().provider().to_owned();
+    send(&mut s, LEFT);
+    assert!(has(&s, "< cpu >") && s.view.folded.contains(&provider));
     send(&mut s, RIGHT);
+    assert!(s.view.folded.is_empty());
+    send(&mut s, b"s");
     assert!(has(&s, "< memory >") && s.view.sort == Sort::Memory);
-    send(&mut s, LEFT);
-    send(&mut s, LEFT);
-    assert!(has(&s, "< usual >") && s.view.sort == Sort::Usual);
+    send(&mut s, b"r");
+    assert!(has(&s, "< memory reversed >") && s.view.reversed);
+    click(&mut s, "< memory");
+    assert!(has(&s, "< cpu reversed >"));
+    send(&mut s, b"r");
     send(&mut s, b"e");
     let first = marked(&s);
     send(&mut s, b"r");
@@ -342,7 +350,7 @@ fn left_and_right_sort_the_selected_panel_and_r_reverses_it() {
 fn plus_equals_and_minus_change_the_delay_in_the_menu() {
     let mut s = some();
     let now = s.view.delay.to_string();
-    assert!(has(&s, &format!("+/- {now} · Enter inspect · F10 quit")));
+    assert!(has(&s, &format!("+/- {now} · Enter Details · F10 Quit")));
     send(&mut s, b"+=");
     let more = s.view.delay.longer().shorter().to_string();
     assert!(more != now && has(&s, &format!("+/- {more}")));
@@ -367,6 +375,9 @@ fn the_ledger_has_its_hosts_with_who_writes_from_them() {
         assert!(has(&s, text), "{text}\n{}", rows(&s).join("\n"));
     }
     assert!(!has(&s, "unknown host"));
+    // What a writer works on stands in its details, not beside its name.
+    let reef = rows(&s).into_iter().find(|r| r.contains("├ Reef")).unwrap();
+    assert!(!reef.contains("L1") && !reef.contains("L3"), "{reef}");
     send(&mut s, b"\r");
     for text in [
         "Records",
@@ -631,19 +642,20 @@ fn the_last_words_are_read_only_while_the_inspector_is_open() {
 #[test]
 fn the_help_says_how_the_inspector_opens() {
     let mut s = some();
+    s.size.1 = 80;
     send(&mut s, b"\x1bOP");
     let help = keys::board_help(s.size).join(" ");
     for text in [
         "Tab",
-        "inspect the selected task",
-        "close the inspector",
-        "reverse the order",
+        "details of the selected row",
+        "back from a second line, the details",
+        "reverse that order",
     ] {
         assert!(help.contains(text), "{text}");
     }
-    assert!(has(&s, "select a panel"));
+    assert!(has(&s, "Panes (--look)") && has(&s, "select a pane"));
     send(&mut s, b"\x1bOP");
-    assert!(!has(&s, "select a panel"));
+    assert!(!has(&s, "select a pane"));
 }
 
 #[test]
@@ -978,4 +990,117 @@ fn the_colours_open_and_change_by_mouse() {
     click(&mut s, "computer");
     assert!(!has(&s, "Enter keeps"));
     assert_eq!(theme(&s), "high contrast");
+}
+
+#[test]
+fn the_inspector_names_the_four_times_of_a_job() {
+    let s = some();
+    let job = super::super::runs::Run {
+        id: "7".into(),
+        began: Some(s.now - chrono::Duration::minutes(85)),
+        elapsed: Some(85 * 60),
+        worked: Some(47 * 60 + 12),
+        cpu_ms: Some(12 * 60_000),
+        waits: true,
+        ..Default::default()
+    };
+    let told = |job: &super::super::runs::Run| {
+        let facts = s.inspected_job(job, Some(&Now::of(&s))).facts;
+        let names = ["Real time", "CPU time", "Worked", "Rested"];
+        let of = |name: &str| facts.iter().find(|f| f.0 == name).map(|f| f.1.clone());
+        names.map(|name| of(name).unwrap_or_default())
+    };
+    let rested = "37m48s, waits for a command it started";
+    assert_eq!(told(&job), ["1h25m", "12m", "47m12s", rested]);
+    // Inside another process, and with no log that tells its turns.
+    let inside = super::super::runs::Run {
+        worked: None,
+        cpu_ms: None,
+        waits: false,
+        ..job.clone()
+    };
+    assert_eq!(told(&inside), ["1h25m", "-", "-", "-"]);
+    // A conversation in an app tells when it last changed, on its second
+    // line: it is no real time.
+    let chat = super::super::runs::Run {
+        began: None,
+        elapsed: Some(59),
+        ..inside
+    };
+    assert_eq!(told(&chat)[0], "-");
+    assert_eq!(s.more(&chat), "changed 59s ago");
+}
+
+#[test]
+fn the_panels_have_admin_mode_through_the_same_code() {
+    let mut s = some();
+    assert!(has(&s, "F12 Admin"));
+    assert!(!has(&s, "ADMIN"));
+    // Without the rights F12 has the system asked, here too, and nothing
+    // is on before its answer.
+    s.admin.asks = true;
+    let f12 = keys::code(keys::Act::Admin).unwrap();
+    assert!(!s.handle(f12, Path::new(LOGS)));
+    assert!(
+        has(&s, "Admin mode: the system asks for"),
+        "{:#?}",
+        rows(&s)
+    );
+    assert!(s.view.ask && !has(&s, "ADMIN"));
+    s.view.ask = false;
+    s.admin = super::super::admin::tests::reading();
+    let head = rows(&s)[0].clone();
+    assert!(head.starts_with(" Aeon  ADMIN  17 DEC 26"), "{head}");
+    assert!(!s.handle(f12, Path::new(LOGS)));
+    assert!(!has(&s, "ADMIN"));
+    assert_eq!(s.view.admin, Some(false));
+}
+
+#[test]
+fn the_agents_part_of_the_disks_is_exact_with_what_admin_mode_counts() {
+    use crate::machine::{Disk, Load, Reading, Use};
+    use crate::observe::admin::Shown;
+    let moved = |bytes: f64| Use {
+        read: Some(bytes),
+        written: Some(bytes),
+        ..Use::default()
+    };
+    let reading = || {
+        let load = Load {
+            disks: vec![Disk {
+                busy: Some(0.5),
+                ..Disk::default()
+            }],
+            // Of what programs read and write the agents have half.
+            agents: moved(100.),
+            others: moved(100.),
+            ..Load::default()
+        };
+        Arc::new(Reading {
+            load: Some(load),
+            ..Reading::default()
+        })
+    };
+    let figures = |s: &Snapshot| {
+        let halves = &s.view.board.as_ref().unwrap().meters[2].halves;
+        halves.each_ref().map(|h| h.figure.clone())
+    };
+    let near = ["≈25%", "≈25%"];
+    let mut s = some();
+    s.sample(reading());
+    assert_eq!(figures(&s), near);
+    // Of the 8.2 MB that reached a disk the agents' processes have 4.2:
+    // counted, not near.
+    s.admin = super::super::admin::tests::reading();
+    s.sample(reading());
+    assert_eq!(figures(&s), ["26%", "24%"]);
+    // Without the disks' bytes, before the second reading or with the
+    // readings off: as it was.
+    let changes: [fn(&mut Shown); 3] = [|a| a.disk = false, |a| a.secs = 0., |a| a.on = false];
+    for change in changes {
+        change(&mut s.admin);
+        s.sample(reading());
+        assert_eq!(figures(&s), near);
+        s.admin = super::super::admin::tests::reading();
+    }
 }

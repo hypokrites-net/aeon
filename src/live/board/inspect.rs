@@ -42,6 +42,7 @@ impl Snapshot {
                     None => {
                         let mut of = self.inspected_job(now.job(p, id)?, Some(now));
                         of.more = more.to_vec();
+                        of.table = self.view.procs.table.clone();
                         of
                     }
                 }
@@ -52,6 +53,7 @@ impl Snapshot {
             Pick::Provider(name) => {
                 let mut of = self.inspected_provider(now, name);
                 of.more = more.iter().skip(1).cloned().collect();
+                of.table = self.view.procs.table.clone();
                 of
             }
             _ => {
@@ -60,6 +62,8 @@ impl Snapshot {
                     what: "details".into(),
                     name: lines.next().cloned().unwrap_or_default(),
                     more: lines.cloned().collect(),
+                    sums: self.sums(now, pick),
+                    table: self.view.procs.table.clone(),
                     ..Inspected::default()
                 }
             }
@@ -94,6 +98,17 @@ impl Snapshot {
         let mut facts = vec![("Agent", job.who.replace('\u{b7}', " "))];
         if let (None, Some(time)) = (lives, time) {
             facts.push(("Ran", words::span(time)));
+        }
+        if lives.is_some() {
+            let waits = if job.waits {
+                ", waits for a command it started"
+            } else {
+                ""
+            };
+            facts.push(("Real time", words::age(job.total())));
+            facts.push(("CPU time", words::processor(job.cpu_ms)));
+            facts.push(("Worked", words::age(job.worked)));
+            facts.push(("Rested", format!("{}{waits}", words::age(job.rested()))));
         }
         if let Some(o) = &job.origin {
             facts.push(("Started", o.word.into()));
@@ -273,18 +288,29 @@ impl Snapshot {
         };
         facts.push(("Account", next));
         facts.extend(jobs::reading_note(self, name).map(|n| ("Reading", n)));
-        let trees = now.trees(self, &Pick::Provider(name.to_owned()));
-        let running = jobs::total(self, trees).map(|sum| {
-            let [cpu, memory, ..] = sum.cells();
-            format!("{cpu} CPU, {memory}")
-        });
-        let running = running.or_else(|| jobs::last_seen(self, name));
-        facts.extend(running.map(|r| ("Running", r)));
+        // What runs has its sums under the name, where they do not scroll.
+        let sums = self.sums(now, &Pick::Provider(name.to_owned()));
+        if sums.is_none() {
+            facts.extend(jobs::last_seen(self, name).map(|r| ("Running", r)));
+        }
         Inspected {
             what: "provider".into(),
             title: name.to_owned(),
+            sums,
             facts,
             ..Inspected::default()
         }
+    }
+
+    /// CPU, memory and the number of the processes of a row, all together;
+    /// None where nothing of it runs.
+    fn sums(&self, now: &Now, pick: &Pick) -> Option<[String; 3]> {
+        let sum = jobs::total(self, now.trees(self, pick))?;
+        let cpu = sum.cells()[0].clone();
+        let memory = sum.memory().map_or("-".into(), |(bytes, all)| {
+            let part = if all { "" } else { "*" };
+            format!("{}{part}", words::gigabytes(bytes as f64))
+        });
+        Some([cpu, memory, sum.members.to_string()])
     }
 }

@@ -9,9 +9,9 @@
 //! Rebuilds carry previous quota observations and sample local logs before
 //! replacing the target with the completed database.
 
+use super::source;
 use rusqlite::{Connection, params, types::ValueRef};
 use serde_json::Value;
-use std::fs;
 use std::path::Path;
 
 macro_rules! quota_schema { () => { "
@@ -125,60 +125,41 @@ pub(super) fn build_locked(
     root: &Path,
     readings: Vec<crate::sessions::Quota>,
 ) -> Result<Summary, String> {
-    let target = crate::store::ledger_db(root);
-    let tmp = crate::store::ledger_db_building(root);
-    let _ = fs::remove_file(&tmp);
-    let fill = || {
-        let mut conn = Connection::open(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        let records = crate::store::ledger_dir(root);
+    source::rebuild_db(root, |conn| {
         if root.is_dir() {
             // Nothing has to be recorded first: its own runs are enough, and
             // a new state dir holds none.
-            fs::create_dir_all(&records).map_err(|e| format!("{}: {e}", records.display()))?;
+            source::make_records(root)?;
         }
-        let s = import(&mut conn, &records)?;
-        super::own::rebuild(&mut conn, root, &target)
-            .map_err(|e| format!("{}: {e}", target.display()))?;
-        if target.is_file() {
-            carry(&conn, &target).map_err(|e| {
+        let s = import(conn, root)?;
+        let old = source::db_name(root);
+        super::own::rebuild(conn, root).map_err(|e| format!("{old}: {e}"))?;
+        if source::has_db(root) {
+            carry(conn, root).map_err(|e| {
                 format!(
-                    "{}: {e}; a build keeps this file's quota history and survival rows, so \
-                     repair it, or move it away to build without them",
-                    target.display()
+                    "{old}: {e}; a build keeps this file's quota history and survival rows, so \
+                     repair it, or move it away to build without them"
                 )
             })?;
         }
-        super::quota::insert(&mut conn, &readings).map_err(|e| e.to_string())?;
-        crate::chain::remember(&conn, root).map_err(|e| e.to_string())?;
-        conn.close().map_err(|(_, e)| e.to_string())?;
+        super::quota::insert(conn, &readings).map_err(|e| e.to_string())?;
+        crate::chain::remember(conn, root).map_err(|e| e.to_string())?;
         Ok(s)
-    };
-    let summary = fill().inspect_err(|_: &String| {
-        let _ = fs::remove_file(&tmp);
-    })?;
-    replace(&tmp, &target).map_err(|e| format!("{}: {e}", target.display()))?;
-    Ok(summary)
-}
-
-/// Rename over the old file. The live view reads it every two seconds, and
-/// Windows refuses to replace a file that is open; wait for the reader.
-fn replace(tmp: &Path, target: &Path) -> std::io::Result<()> {
-    crate::files::while_held(|| fs::rename(tmp, target))
+    })
 }
 
 /// Carry quota history, survival rows and landing splits from
 /// the old records.db into the new one, so nightly survival stays incremental.
 /// Git-derived rows are not in the jsonl, so a rebuild must not drop them.
-pub fn carry(conn: &Connection, old: &Path) -> Result<(), String> {
+pub fn carry(conn: &Connection, root: &Path) -> Result<(), String> {
     let e = |e: rusqlite::Error| e.to_string();
     {
-        let prev = Connection::open(old).map_err(e)?;
+        let prev = source::db_to_change(root).map_err(e)?;
         ensure_quota(&prev).map_err(e)?;
         super::survival::ensure_columns(&prev).map_err(e)?;
     }
     super::survival::ensure_columns(conn).map_err(e)?;
-    conn.execute("ATTACH DATABASE ?1 AS old", params![old.to_string_lossy()])
-        .map_err(e)?;
+    source::attach(conn, root, "old").map_err(e)?;
     let r = conn.execute_batch(
         "INSERT OR IGNORE INTO quota SELECT * FROM old.quota;
          INSERT OR IGNORE INTO quota_dispatch SELECT * FROM old.quota_dispatch;
@@ -197,29 +178,28 @@ pub fn carry(conn: &Connection, old: &Path) -> Result<(), String> {
     r.map_err(e)
 }
 
-/// Create the schema on `conn` and import every record under `dir`.
-pub fn import(conn: &mut Connection, dir: &Path) -> Result<Summary, String> {
-    import_only(conn, dir, |_, _| true)
+/// Create the schema on `conn` and import every record of `root`.
+pub fn import(conn: &mut Connection, root: &Path) -> Result<Summary, String> {
+    import_only(conn, root, |_, _| true)
 }
 
 /// [`import`] for the lines, by file name and number, that `wanted` takes.
 pub(super) fn import_only(
     conn: &mut Connection,
-    dir: &Path,
+    root: &Path,
     wanted: impl Fn(&str, i64) -> bool,
 ) -> Result<Summary, String> {
     let e = |e: rusqlite::Error| e.to_string();
     conn.execute_batch(SCHEMA).map_err(e)?;
     let tx = conn.transaction().map_err(e)?;
     let mut summary = Summary::default();
-    let flags =
-        crate::run::policy::flag_sources(dir.parent().unwrap_or(dir)).map_err(|e| e.to_string())?;
-    let sources = if !flags.is_empty() && !dir.exists() {
+    let flags = crate::run::policy::flag_sources(root).map_err(|e| e.to_string())?;
+    let files = if !flags.is_empty() && !source::has_records(root) {
         Vec::new()
     } else {
-        super::archive::sources(dir)?
+        source::all(root)?
     };
-    for (name, text) in sources.into_iter().chain(flags) {
+    for (name, text) in files.into_iter().chain(flags) {
         let local = Path::new(&name).starts_with("logs");
         for (i, line) in text.lines().enumerate() {
             if line.trim().is_empty() || !wanted(&name, (i + 1) as i64) {

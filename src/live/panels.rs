@@ -8,6 +8,7 @@ mod draw;
 mod inspector;
 mod layout;
 mod runs;
+pub(super) mod table;
 mod theme;
 mod themes;
 mod window;
@@ -75,6 +76,8 @@ pub(super) struct Data {
     pub counts: Vec<Count>,
     /// What needs a look, in the first line.
     pub alert: String,
+    /// Admin mode is on: the first line says so.
+    pub admin: bool,
     pub computer: Computer,
     pub providers: Vec<Provider>,
     /// The selected provider.
@@ -93,14 +96,20 @@ pub(super) struct Data {
     pub ledger: Vec<String>,
     /// By what each panel is sorted now.
     pub sorts: [String; 5],
-    /// The menu of the last line; the last two stand at the right end.
+    /// The menu of the last line; from the one at `aside` on they stand at
+    /// the right end.
     pub menu: Vec<MenuItem>,
-    /// How often the figures are read.
-    pub delay: String,
-    /// The menu above it, and what it is for.
-    pub second: Option<(String, Vec<MenuItem>)>,
-    /// Questions and answers, over the menu until the next key.
+    pub aside: usize,
+    /// There is little room: they stand closer together.
+    pub tight: bool,
+    /// What stands there in its place while a window has every key.
+    pub foot: String,
+    /// The menu above it.
+    pub second: Option<Second>,
+    /// Questions and answers above the menu, until the next key.
     pub said: Vec<String>,
+    /// They are no answer to the open menu: it stays, too.
+    pub beside: bool,
     pub inspected: Option<Inspected>,
     /// How many of its lines are above the window.
     pub offset: usize,
@@ -108,8 +117,6 @@ pub(super) struct Data {
     pub window: Option<Window>,
     /// The runs of a count, over all panels and under that window.
     pub runs: Option<Runs>,
-    /// The window is the help: the menu's items still take a click.
-    pub help: bool,
     pub shown: [bool; 5],
     pub sizes: Sizes,
     /// Where the arrows go.
@@ -133,6 +140,17 @@ pub(super) struct MenuItem {
     /// False: it can't be used now, and stands in grey.
     pub usable: bool,
     pub chosen: bool,
+}
+
+/// The open menu above the last line.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Second {
+    /// What its items are, before them.
+    pub title: &'static str,
+    pub items: Vec<MenuItem>,
+    pub tight: bool,
+    /// What they are for, behind them.
+    pub subject: String,
 }
 
 #[derive(Clone, Default)]
@@ -303,6 +321,11 @@ pub(super) struct Inspected {
     pub title: String,
     /// The word, its sign and colour, and what stands beside it.
     pub state: Option<(String, Ink, String)>,
+    /// CPU, memory and the number of its processes, all of them together:
+    /// under the name, where they stay while the rest scrolls.
+    pub sums: Option<[String; 3]>,
+    /// Its processes, each figure in a column of its own.
+    pub table: Option<table::Table>,
     pub why: String,
     pub facts: Vec<(&'static str, String)>,
     /// The last thing it wrote.
@@ -336,8 +359,6 @@ pub(super) enum Hit {
     /// An item of the menu, and of the one above it.
     Menu(usize),
     Second(usize),
-    Less,
-    More,
     /// Sort this panel by what comes before, or after.
     Sort(Panel, bool),
     Panel(Panel),
@@ -389,17 +410,25 @@ impl Screen {
     pub fn at(&self, x: u16, y: u16) -> Option<Hit> {
         hit(&self.hits, x, y)
     }
+
+    /// The same, with the cells that it stands in.
+    pub fn found(&self, x: u16, y: u16) -> Option<(Rect, Hit)> {
+        found(&self.hits, x, y)
+    }
 }
 
 /// The first of these that holds the cell, counted from 1.
 pub(super) fn hit(hits: &[(Rect, Hit)], x: u16, y: u16) -> Option<Hit> {
+    found(hits, x, y).map(|(_, hit)| hit)
+}
+
+fn found(hits: &[(Rect, Hit)], x: u16, y: u16) -> Option<(Rect, Hit)> {
     let (x, y) = (
         usize::from(x).checked_sub(1)?,
         usize::from(y).checked_sub(1)?,
     );
     let within = |r: &Rect| (r.x..r.right()).contains(&x) && (r.y..r.y + r.h).contains(&y);
-    let found = hits.iter().find(|(r, _)| within(r));
-    found.map(|(_, hit)| *hit)
+    hits.iter().find(|(r, _)| within(r)).copied()
 }
 
 pub(super) fn render(data: &Data, (w, h): (usize, usize), depth: Depth) -> Screen {

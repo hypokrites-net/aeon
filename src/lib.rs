@@ -11,6 +11,7 @@ pub mod brief;
 pub mod canonical;
 pub mod cause;
 pub mod chain;
+pub mod chat;
 pub mod clock;
 pub mod discover;
 mod envelope;
@@ -36,6 +37,8 @@ pub mod protocol;
 mod quiet;
 mod recognition;
 pub mod report;
+pub mod resident;
+pub mod rights;
 pub mod run;
 pub mod scratch;
 pub mod seal;
@@ -133,6 +136,9 @@ pub struct ProcessSample {
     pub entry: Option<Entry>,
     /// Cumulative counters excluding waited children.
     pub cpu: Option<CpuTicks>,
+    /// The ticks of its children that ended and were waited for, where the
+    /// system tells (Linux).
+    pub waited: Option<u64>,
     pub resident_bytes: Option<u64>,
     pub open_resources: Option<u64>,
     /// None means inaccessible. An empty list means observed empty.
@@ -198,6 +204,9 @@ pub struct Tree {
     pub resident_bytes: Metric<u128>,
     pub open_resources: Metric<u128>,
     pub cpu_ticks: Metric<u128>,
+    /// Processor time since each member began, in milliseconds, with that
+    /// of its ended children where the system tells.
+    pub cpu_ms: Metric<u128>,
     pub cores: Option<f64>,
     /// Fraction of host capacity, with the same coverage as cores.
     pub host_share: Option<f64>,
@@ -371,6 +380,10 @@ impl Reducer {
             tree.resident_bytes.add(row.resident_bytes.map(u128::from));
             tree.open_resources.add(row.open_resources.map(u128::from));
             tree.runnable.add(row.runnable.map(u128::from));
+            tree.cpu_ms.add(row.cpu.filter(|_| hz > 0).map(|c| {
+                let ticks = u128::from(c.user) + u128::from(c.system);
+                (ticks + u128::from(row.waited.unwrap_or(0))) * 1000 / u128::from(hz)
+            }));
             let mut ticks = None;
             if scale.is_some() {
                 let old = self.previous.get(&pid).filter(|p| p.start == row.start);

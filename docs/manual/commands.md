@@ -2,13 +2,16 @@
 
 [Manual](README.md)
 
+## Contents
+
+- [Release](#release): every command, one line each
+
 ## Release
 
-This is 1.1.0a, an alpha; [CHANGELOG.md](../../CHANGELOG.md) lists what it holds. Every
-command of 1.0.0a is still there. Each line shows one invocation and the list has every
-command of `aeon --help` (tests/skill.rs fails when either side lacks one).
-Replace uppercase arguments with your own values. The CLI and MCP server both
-report the version from Cargo.toml, where `1.1.0a` is written `1.1.0-a`.
+This is 1.1.0a, an alpha; [CHANGELOG.md](../../CHANGELOG.md) lists what it holds. Every command of 1.0.0a is
+still there. Each line shows one invocation and the list has every command of `aeon --help` (tests/skill.rs
+fails when either side lacks one). Replace uppercase arguments with your own values. The CLI and MCP server
+both report the version from Cargo.toml, where `1.1.0a` is written `1.1.0-a`.
 
 - `aeon --version` prints the installed version.
 - `aeon setup` looks at what is set up here and asks for [what is missing](settings.md#aeon-setup), one question at a time.
@@ -20,10 +23,12 @@ report the version from Cargo.toml, where `1.1.0a` is written `1.1.0-a`.
 - `aeon -h` does the same.
 - `aeon help run` shows the lines of one command and `aeon help ledger anchor` those of one action, as `--help` after the command does.
 - `aeon top` opens the live monitor, also the default when you run `aeon`; it only monitors. `aeon top --look` shows the same in [panels](screen.md#panels), `aeon top --classic` as one list.
+- `aeon top --quit` ends the live monitor from the command line, and says so when there is none; it takes no other option. `aeon top` [stays in the background](screen.md#in-the-background) when its window closes, and the next `aeon top` shows it again. Agents and what `aeon run` started are not touched by either.
 - `aeon deep status` checks the state of deep monitoring.
 - `aeon deep start` arms deep collection for the next `aeon run` (needs admin on Windows and the eBPF helper on Linux).
 - `aeon deep stop` cancels the request or detaches a running collection.
 - `aeon completions zsh` prints the zsh completion script.
+- `aeon chat PROVIDER` reads one message from standard input and prints the answer of the [chat](chat.md) with that provider as it comes; `--model MODEL` and `--effort EFFORT` choose among what the agent registry has, from that turn on, and `--new` begins a new conversation. `aeon chat --list` shows the providers with their models and efforts, the name and ID of each conversation, and which provider is not available and why.
 - `aeon run --agent NAME --task ID::Website --run-id RUN-ID --log DIR -- COMMAND` runs a command and records its output; `--a2a FILE` takes the task as an A2A message instead.
 - `aeon run --explain RUN-ID` says in plain words what was asked of a run, what happened, the likely cause, whose fault it is and what to do next; `--json` prints the same as JSON.
 - `aeon log --scrub RUN-ID` counts what looks like a secret in the logs of an older run, with `--all` in those of every run; `--yes` blanks it.
@@ -67,6 +72,8 @@ report the version from Cargo.toml, where `1.1.0a` is written `1.1.0-a`.
 - `aeon halt RUN-ID` ends it.
 - `aeon priority RUN-ID low` sets its processor and memory priority: high, normal, low or idle.
 - `aeon slow RUN-ID` caps its processor time; `--off` gives it full speed again.
+- `aeon hibernate RUN-ID 2h` ends the processes of a task whose tool can go on with its session, for two hours or without a time until it is woken, and so gives its memory back. Off until tested, like freeze. `--list` shows the tasks that sleep, `--dry-run` what would come free, `--trim` moves the memory of a frozen task to disk. See [Hibernate and wake](runs.md#hibernate-and-wake).
+- `aeon wake RUN-ID` lets a task that sleeps go on where it was, also after a restart of the computer.
 - `aeon target Claude 100 --by "2026-12-24 23:00" --why TEXT` moves the date an agent's pace counts to, here because its week ends early; Aeon presses nothing at the provider. `--clear` takes it back, and `aeon target` alone shows what holds. See [another date than the reset](usage.md#another-date-than-the-reset-aeon-target).
 - `aeon sign message.json --as NAME` puts such a message into a signed envelope for another computer or account.
 - `aeon apply envelope.json` checks an envelope and carries it out once; `--dry-run` only says what it would do.

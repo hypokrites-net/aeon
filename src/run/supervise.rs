@@ -422,9 +422,32 @@ pub(crate) fn signal_run(
     tell: impl Fn(),
 ) -> io::Result<Option<String>> {
     let mut tails = logs_of(root, id)?;
+    let asleep = tails.values().any(|t| t.run.asleep());
     if signal == Signal::TERM {
-        // Its `aeon run` cannot stop it any more.
-        if stop_left(&tails, &mut condition::Os::default())?.is_some() {
+        // Its `aeon run` cannot stop it any more. What a sleeping run left
+        // behind is ended too, and its run is closed below.
+        let left = stop_left(&tails, &mut condition::Os::default())?;
+        if left.is_some() && !asleep {
+            return Ok(None);
+        }
+    }
+    // A run that sleeps has no `aeon run` to ask, unless one wakes it now.
+    if asleep {
+        let state = crate::store::default_root();
+        let sleeps = super::hibernate::sleeps(&state, id);
+        if !sleeps {
+            return Err(io::Error::other(format!(
+                "the log of run {id} says that it sleeps, but the state folder does not list it"
+            )));
+        }
+        if !super::control::is_stop_verb(signal) {
+            return Err(io::Error::other(format!(
+                "run {id} sleeps: `aeon wake {id}` lets it go on, `aeon stop {id}` closes it"
+            )));
+        }
+        let by = caller(std::process::id());
+        if let Some(said) = super::hibernate::stop(&state, id, &by)? {
+            eprintln!("Aeon: {said}");
             return Ok(None);
         }
     }
@@ -860,7 +883,8 @@ mod tests {
         req.log_dir.clone_from(&dir);
         let (mut hooks, mut evidence) = ((), |_: &mut serde_json::Value| {});
         let inbox = Inbox::new();
-        let mut run = Run::open(&req, &mut hooks, &state, &state, &mut evidence, inbox).unwrap();
+        let mut run =
+            Run::open(&req, &mut hooks, &state, &state, &mut evidence, inbox, None).unwrap();
         let control = run.control;
         let mut ticket = pause::Ticket::new(&state, &req).unwrap();
         let client = |waits: std::sync::mpsc::Receiver<()>| {

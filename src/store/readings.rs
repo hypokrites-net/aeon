@@ -6,6 +6,8 @@
 //! ([`again`]). When the figure changes, the new record says in [`HELD`] how
 //! long the one before was still read, so that the ledger alone tells it too.
 
+use crate::chain::Log;
+use crate::ledger::source;
 use crate::names::agent_name;
 use crate::report::hourly::parse_time;
 use crate::tools::{ACCOUNT, OS};
@@ -145,7 +147,7 @@ impl Last {
         if same(used, resets)
             && !last.failed
             && !event.contains_key("run_id")
-            && super::records_file(&self.root).is_file()
+            && source::has_log(&self.root, Log::Records)
         {
             // As the record has them.
             let again = Seen {

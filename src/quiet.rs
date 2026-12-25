@@ -35,6 +35,8 @@ pub(crate) fn output(
     limit: Duration,
     most: u64,
 ) -> io::Result<Output> {
+    // With the rights of the system no other program is started.
+    crate::rights::may_start()?;
     let end = Instant::now() + limit;
     if !input.is_empty() {
         command.stdin(Stdio::piped());
@@ -108,6 +110,22 @@ fn got(pipe: Option<Receiver<io::Result<Vec<u8>>>>, end: Instant) -> io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_the_rights_nothing_is_started() {
+        // A program that is nowhere: only who asks first can tell.
+        let nowhere = || command("aeon-test-no-such-program");
+        let ask = |mut c: Command| output(&mut c, vec![], Duration::from_secs(5), 64);
+        let _rights = crate::rights::testing::pretend(true, false);
+        let why = ask(nowhere()).unwrap_err();
+        assert_eq!(why.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(why.to_string(), crate::rights::NOT_STARTED);
+        // The command line of this command said so: the system is asked.
+        let _flagged = crate::rights::testing::pretend(true, true);
+        assert_eq!(ask(nowhere()).unwrap_err().kind(), io::ErrorKind::NotFound);
+        let _normal = crate::rights::testing::pretend(false, false);
+        assert_eq!(ask(nowhere()).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
 
     #[test]
     fn what_is_read_has_a_most_and_an_end() {

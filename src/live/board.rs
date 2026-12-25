@@ -3,11 +3,11 @@
 //! [`panels`] from the readings, and says what the keys and clicks of the
 //! panels do. All that a row allows is the same as in the plain table.
 use super::{
-    Snapshot, Time, bar,
+    Snapshot, Time,
     errand::Errand,
     jobs::{self, Now, Pick},
     keys::{self, Act, Sort},
-    panels::{self, Depth, Divider, Hit, Meant, MenuItem, Meter, Panel, Rect, Screen, Sizes, keep},
+    panels::{self, Depth, Divider, Hit, Meant, Meter, Panel, Rect, Screen, Sizes, keep},
     runs::Run,
     windows::Over,
 };
@@ -42,9 +42,6 @@ const SORTS: [&[&str]; 5] = [
     &["last", "records", "rate", "size", "name"],
 ];
 
-/// The sorts of the agents, which are the table's.
-const AGENTS: [Sort; 4] = [Sort::Cpu, Sort::Memory, Sort::Time, Sort::Usual];
-
 /// A job that ended while the view ran, and that no record tells of.
 pub(super) struct Gone {
     pub job: Run,
@@ -69,7 +66,8 @@ pub(super) struct Board {
     picking: Option<usize>,
     depth: Depth,
     pub panel: Panel,
-    /// The sort of the panels but the agents', which is the table's.
+    /// The sort of the panels but the agents', which is the table's, and
+    /// whether it is turned round.
     sorts: [usize; 5],
     reverse: [bool; 5],
     /// The rows the user was on in the agents' and in the other lists.
@@ -123,10 +121,6 @@ impl Board {
             Some(Held::Edge(_, _, before)) => before,
             _ => &self.sizes,
         }
-    }
-
-    pub fn reversed(&self) -> bool {
-        self.reverse[Panel::Agents as usize]
     }
 
     /// The list of colours closes with the one that shows.
@@ -248,7 +242,12 @@ impl Snapshot {
                 Panel::Events | Panel::Ledger => Panel::Agents,
                 _ => Panel::Events,
             }),
-            (b'r', _) => {
+            // On the agents these keys are the table's: Left and Right fold,
+            // `s` sorts and `r` reverses there as in the plain view.
+            (_, Some(Act::Left | Act::Right | Act::Sort | Act::Reverse)) if at == Panel::Agents => {
+                return false;
+            }
+            (_, Some(Act::Reverse)) => {
                 if let Some(board) = &mut self.view.board {
                     board.reverse[at as usize] ^= true;
                 }
@@ -267,15 +266,10 @@ impl Snapshot {
                     board.folded.insert(host);
                 }
             }
+            // In the inspector Space opens the row of the idle processes.
+            (_, Some(Act::Fold)) if inspects => self.view.procs.toggle(),
             // Nothing there folds.
             (_, Some(Act::Fold)) if at != Panel::Agents => {}
-            (_, Some(Act::PageDown | Act::PageUp)) if inspects => {
-                let page = usize::from(self.size.1) / 3;
-                self.offset = match act {
-                    Some(Act::PageDown) => self.offset + page,
-                    _ => self.offset.saturating_sub(page),
-                };
-            }
             (_, Some(Act::LineDown | Act::LineUp)) if !inspects => {}
             _ => return false,
         }
@@ -346,24 +340,23 @@ impl Snapshot {
         let count = SORTS[i].len();
         let step = |at: usize| (at + if next { 1 } else { count - 1 }) % count;
         if panel == Panel::Agents {
-            self.view.sort = AGENTS[step(self.agents_sort())];
+            self.view.sort = self.view.sort.step(next);
         } else if let Some(board) = &mut self.view.board {
             board.sorts[i] = step(board.sorts[i]);
         }
     }
 
-    fn agents_sort(&self) -> usize {
-        let at = AGENTS.iter().position(|s| *s == self.view.sort);
-        at.unwrap_or(0)
-    }
-
     fn sort_name(&self, board: &Board, panel: Panel) -> String {
         let i = panel as usize;
-        let at = match panel {
-            Panel::Agents => self.agents_sort(),
-            _ => board.sorts[i],
+        // The agents' order is the table's.
+        let (at, reversed) = match panel {
+            Panel::Agents => {
+                let at = Sort::ALL.iter().position(|s| *s == self.view.sort);
+                (at.unwrap_or(0), self.view.reversed)
+            }
+            _ => (board.sorts[i], board.reverse[i]),
         };
-        let sign = if board.reverse[i] { " reversed" } else { "" };
+        let sign = if reversed { " reversed" } else { "" };
         format!("{}{sign}", SORTS[i][at])
     }
 
@@ -378,10 +371,7 @@ impl Snapshot {
         }
         if self.view.help.is_none()
             && self.view.window.is_some()
-            && !matches!(
-                hit,
-                Some(Hit::Count(_) | Hit::Menu(_) | Hit::Less | Hit::More)
-            )
+            && !matches!(hit, Some(Hit::Count(_)))
         {
             self.view.said = None;
             if let Some(Hit::Scroll(None, track, hidden)) = hit
@@ -456,17 +446,12 @@ impl Snapshot {
                 keys::code(Act::Runs(what))
             }
             Hit::Theme => Some(b'm'),
-            Hit::Less => keys::code(Act::Shorter),
-            Hit::More => keys::code(Act::Longer),
-            Hit::Menu(i) => keys::code(self.items().get(i)?.0),
+            // `click` has taken those of the first line, for both views.
+            Hit::Menu(_) => None,
+            // The click does what the entry's key does, as in the plain view.
             Hit::Second(i) => {
-                let act = self.second().1.get(i)?.0;
-                if let Act::Level(level) = act {
-                    self.view.said = None;
-                    self.set_level(level);
-                    return Some(false);
-                }
-                bar::second_code(act)
+                let act = self.second_line()?.entries.get(i)?.act;
+                return Some(self.press(act, logs));
             }
         };
         Some(code.is_some_and(|code| self.handle(code, logs)))
@@ -594,6 +579,21 @@ impl Snapshot {
         let own = load.and_then(|l| moved(&l.agents));
         let rest = load.and_then(|l| moved(&l.others));
         let both = own.map(|own| own + rest.unwrap_or(0.));
+        // Admin mode counts what reached a disk, by process: no near figure.
+        let pids = trees().flat_map(|(_, (_, t))| t.members.iter().map(|m| m.pid));
+        let reached = self.admin.of(pids).filter(|_| self.admin.disk);
+        let reached = reached.filter(|_| self.admin.secs > 0.);
+        let exact = reached.map(|(now, _)| {
+            let all = self.admin.all;
+            (
+                (now.read + now.written) as f64,
+                (all.read + all.written) as f64,
+            )
+        });
+        let (own, both) = match exact {
+            Some((own, all)) => (Some(own), Some(all)),
+            None => (own, both),
+        };
         // Of the time it is busy, their part of what programs read and write.
         let part = match both {
             Some(0.) => busiest.map(|_| 0.),
@@ -609,7 +609,7 @@ impl Snapshot {
         board.meters[2].share(names, busiest, part, &USE, note);
         // Programs' bytes are counted before the disk's cache: a near figure.
         for half in &mut board.meters[2].halves {
-            if !half.figure.is_empty() {
+            if !half.figure.is_empty() && exact.is_none() {
                 half.figure.insert(0, '≈');
             }
         }
@@ -742,72 +742,6 @@ impl Snapshot {
             .iter()
             .find(|j| j.id == *id && j.provider == *provider)?;
         self.log_of(job)
-    }
-
-    /// The items of the menu, and the act of each.
-    fn items(&self) -> Vec<(Act, MenuItem)> {
-        let one = |k: &keys::Key| {
-            let word = keys::label(self, k.act)?.to_lowercase();
-            let usable = k.act != Act::Actions || self.view.actions;
-            let item = MenuItem {
-                key: k.bar,
-                word,
-                usable,
-                chosen: false,
-            };
-            Some((k.act, item))
-        };
-        let mut all: Vec<_> = keys::KEYS.iter().filter_map(one).collect();
-        // What Enter does stands beside the delay, before Quit.
-        let window = self.view.window.as_ref();
-        let details = self.view.detail.is_some() || window.is_some_and(|w| w.open);
-        all.retain(|(act, _)| *act != Act::Back || !details);
-        let quit = all.iter().position(|(act, _)| *act == Act::Quit);
-        let quit = quit.map(|i| all.remove(i));
-        let v = &self.view;
-        let over = v.help.is_some() || v.settings.is_some();
-        let plain = v.confirm.is_none() && !v.editing && !over;
-        if plain && (window.is_some() || self.view.selected.is_some()) {
-            let (act, key, word) = match (window, details) {
-                (Some(w), _) if w.open => (Act::Back, "Esc", "back"),
-                (Some(_), _) => (Act::Details, "Enter", "details"),
-                (None, true) => (Act::Back, "Esc", "close"),
-                (None, false) => (Act::Details, "Enter", "inspect"),
-            };
-            let item = MenuItem {
-                key,
-                word: word.into(),
-                usable: true,
-                chosen: false,
-            };
-            all.push((act, item));
-        } else {
-            // Always as many at the right end.
-            all.push((Act::Details, MenuItem::default()));
-        }
-        all.extend(quit);
-        all
-    }
-
-    /// The open second line: what it is for, and its items.
-    fn second(&self) -> (String, Vec<(Act, MenuItem)>) {
-        let Some(menu) = &self.view.menu else {
-            return Default::default();
-        };
-        let (words, chosen) = match self.levels() {
-            Some(levels) => levels,
-            None => (self.actions(), menu.chosen()),
-        };
-        let item = |(act, word): (Act, String)| {
-            let item = MenuItem {
-                key: bar::menu_key(act),
-                word: word.to_lowercase(),
-                usable: self.usable(act).is_ok(),
-                chosen: act == chosen,
-            };
-            (act, item)
-        };
-        (self.subject(), words.into_iter().map(item).collect())
     }
 
     /// The whole screen as panels; None: the plain table shows.

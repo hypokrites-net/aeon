@@ -225,7 +225,7 @@ pub fn queues(root: &Path, args: &Args) -> Result<Value, String> {
 /// The document of `aeon profile [--agent X] --root ROOT --json`.
 pub fn profile(root: &Path, args: &Args) -> Result<Value, String> {
     let inp = profile::Inputs {
-        ledger: crate::store::ledger_dir(root),
+        root: root.to_owned(),
         benchmarks: crate::store::benchmarks(root),
     };
     profile::build(&inp, arg(args, "agent")).map_err(|e| e.to_string())

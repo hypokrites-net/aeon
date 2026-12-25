@@ -90,7 +90,7 @@ impl Command {
     pub fn carry_out(self) -> Result<Told, CliError> {
         Ok(line(match self {
             Self::File(path) => {
-                let file = std::io::BufReader::new(std::fs::File::open(path)?);
+                let file = std::io::BufReader::new(aeon::ledger::source::file(&path)?);
                 aeon::ledger::read(file)?.to_json().to_string()
             }
             Self::Build(root) => {

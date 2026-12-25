@@ -225,13 +225,13 @@ fn an_interrupted_pass_continues_where_it_was_committed() {
     {
         let tx = conn.transaction().unwrap();
         migrate(&tx).unwrap();
-        step(&tx, &log(&s.0), part).unwrap().unwrap();
+        step(&tx, &s.0, part).unwrap().unwrap();
         // Killed here: nothing of it was committed.
     }
     assert!(!conn.table_exists(None, "own_run").unwrap());
     let tx = conn.transaction().unwrap();
     migrate(&tx).unwrap();
-    let (touched, read) = step(&tx, &log(&s.0), part).unwrap().unwrap();
+    let (touched, read) = step(&tx, &s.0, part).unwrap().unwrap();
     super::super::cost::refresh(&tx, &s.0, &touched, &Default::default()).unwrap();
     tx.commit().unwrap();
     assert!(read > 0 && read < LOG.lines().count());
@@ -546,7 +546,7 @@ fn a_dispatchers_landing_call_fills_the_landing_and_its_cost() {
     req.cost(0.5).unwrap();
     assert!(req.cost(-1.).is_err() && req.cost(f64::NAN).is_err());
     let sinks =
-        || -> Vec<Box<dyn crate::protocol::bus::Sink>> { vec![Box::new(EventLog(log(&s.0)))] };
+        || -> Vec<Box<dyn crate::protocol::bus::Sink>> { vec![Box::new(EventLog(s.0.clone()))] };
     let clock =
         || -> crate::protocol::emit::Clock { Box::new(|| "2026-12-10T19:30:00.000Z".into()) };
     dispatch::event(&req, sinks(), clock()).unwrap();
@@ -621,13 +621,13 @@ fn an_event_names_the_run_its_reviewer_and_when_it_landed() {
     req.reviewer("Marlin").unwrap();
     req.at("2026-12-10T21:30:00+01:00").unwrap();
     let clock = Box::new(|| "2026-12-11T08:00:00.000Z".into());
-    let kept = dispatch::event(&req, vec![Box::new(EventLog(log(&s.0)))], clock).unwrap();
+    let kept = dispatch::event(&req, vec![Box::new(EventLog(s.0.clone()))], clock).unwrap();
     assert_eq!(kept["time"], "2026-12-11T08:00:00.000Z");
     assert_eq!(
         kept["data"]["customData"]["liminal.at"],
         "2026-12-10T20:30:00Z"
     );
-    let from_log = facts_of(&runs(&crate::protocol::bus::read_log(&log(&s.0)).unwrap()));
+    let from_log = facts_of(&runs(&source::events(&s.0).unwrap()));
     s.catch_up();
     // It is the newest word, though the rejection came after the landing.
     let row = "SELECT o.status, o.decided, l.ts FROM output o JOIN landing l USING (run_id)
@@ -691,7 +691,7 @@ fn what_is_told_of_a_run_in_several_events_is_one_answer_everywhere() {
         req.detail.reason = kind.ends_with("abandoned").then(|| "rejected".into());
         let said = said.to_owned();
         let clock = Box::new(move || said.clone());
-        dispatch::event(&req, vec![Box::new(EventLog(log(&s.0)))], clock).unwrap();
+        dispatch::event(&req, vec![Box::new(EventLog(s.0.clone()))], clock).unwrap();
     };
     let known = || {
         s.catch_up();
@@ -975,7 +975,7 @@ fn every_view_of_a_day_agrees_with_the_tables() {
     let on = "SELECT COUNT(*) FROM landing WHERE ts LIKE '2026-12-10%'";
     assert_eq!(s.list(on), ["4"]);
     // Without tables the header counts the events the same way.
-    let events = crate::protocol::bus::read_log(&log(&s.0)).unwrap();
+    let events = source::events(&s.0).unwrap();
     assert_eq!(
         shown(&facts_of(&runs(&events)), now, &Default::default()),
         "landed 3  failed 1"
@@ -1097,9 +1097,9 @@ fn events_appended_at_once_all_reach_the_tables() {
     let s = Root::new("append", "");
     std::thread::scope(|scope| {
         for writer in ["a", "b"] {
-            let path = log(&s.0);
+            let root = s.0.clone();
             scope.spawn(move || {
-                let mut sink = EventLog(path);
+                let mut sink = EventLog(root);
                 for n in 0..100 {
                     let id = format!("{writer}{n}");
                     let line = merged(&id, &id, "2026-12-10T18:00:00Z");
@@ -1128,7 +1128,7 @@ fn a_run_keeps_the_record_that_explains_its_newest_start() {
             second += 1;
             format!("2026-12-10T{hour:02}:00:{second:02}.000Z")
         });
-        let sinks: Vec<Box<dyn Sink>> = vec![Box::new(EventLog(log(&s.0)))];
+        let sinks: Vec<Box<dyn Sink>> = vec![Box::new(EventLog(s.0.clone()))];
         let route = crate::protocol::cloudevent::Route {
             task: "T1".into(),
             project: Some("P".into()),
@@ -1183,10 +1183,56 @@ fn a_run_keeps_the_record_that_explains_its_newest_start() {
     let now: Time = NOON.parse().unwrap();
     let today = day(&s.0, now).unwrap();
     assert_eq!(today, "landed not reported  failed 0  left out 1");
-    let events = crate::protocol::bus::read_log(&log(&s.0)).unwrap();
+    let events = source::events(&s.0).unwrap();
     assert_eq!(shown(&facts_of(&runs(&events)), now, &strikes), today);
     // The same run started again, with no record: the old one is not its own.
     run(11, None);
     assert!(end().get("cause").is_none());
     assert!(!crate::strike::Strikes::load(&s.0).unwrap().has("r"));
+}
+
+/// A run whose processes were ended to go on later (`liminal.hibernated`) is
+/// one run with one start and one end; while it sleeps it is open and marked
+/// so, and the time it slept is no time of its work.
+#[test]
+fn a_run_that_slept_is_one_run_and_its_sleep_is_no_work() {
+    let sleeps = |on: bool| json!({"liminal.hibernated": on});
+    let at = |time: &str, state: &str, metadata: Value| {
+        let time = format!("2026-12-10T{time}.000Z");
+        status("r1", "T1", &time, state, metadata)
+    };
+    let mut log = [
+        at("18:00:00", "SUBMITTED", json!({})),
+        at("18:00:01", "WORKING", json!({})),
+        at("18:10:00", "WORKING", sleeps(true)),
+    ]
+    .concat();
+    let read = |log: &str| {
+        let events = log.lines().map(|l| serde_json::from_str(l).unwrap());
+        runs(&events.collect::<Vec<Value>>())
+    };
+    let begun = read(&log)["r1"].begun().unwrap();
+    assert!(begun.asleep && begun.end.is_none() && !begun.lost);
+    log.push_str(&at("20:10:00", "WORKING", sleeps(false)));
+    assert!(!read(&log)["r1"].begun().unwrap().asleep);
+    log.push_str(&at("20:15:00", "COMPLETED", json!({})));
+    let ended = read(&log);
+    assert_eq!(ended.len(), 1);
+    // Ten minutes before the sleep and five after it, not the two hours
+    // between.
+    assert_eq!(ended["r1"].seconds(), Some(900.));
+    let s = Root::new("slept", &log);
+    s.catch_up();
+    assert_eq!(
+        s.list("SELECT run_id, start, end, duration_s FROM run"),
+        ["r1 2026-12-10T18:00:00.000Z 2026-12-10T20:15:00.000Z 900"]
+    );
+    // A run that is closed while it sleeps slept until then.
+    let closed = [
+        at("18:00:00", "SUBMITTED", json!({})),
+        at("18:10:00", "WORKING", sleeps(true)),
+        at("21:00:00", "CANCELED", json!({})),
+    ]
+    .concat();
+    assert_eq!(read(&closed)["r1"].seconds(), Some(600.));
 }

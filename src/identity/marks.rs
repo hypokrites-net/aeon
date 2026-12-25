@@ -3,7 +3,7 @@
 //! has to know of them before it judges a statement.
 
 use super::AFTER;
-use crate::ledger::archive::{self, Unread};
+use crate::ledger::source::{self, Unread};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -51,17 +51,14 @@ impl Marks {
             ..Self::default()
         };
         for log in crate::chain::Log::ALL {
-            let path = root.join(log.name());
-            match archive::read_log(&path) {
-                Ok(text) => out.add(log.name(), &text, results),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(Unread(format!("{}: {e}", path.display()))),
+            if let Some(text) = source::log_text(root, log)? {
+                out.add(log.name(), &text, results);
             }
         }
         Ok(out)
     }
 
-    fn add(&mut self, file: &'static str, text: &str, results: bool) {
+    pub(super) fn add(&mut self, file: &'static str, text: &str, results: bool) {
         #[derive(serde::Deserialize)]
         struct Line<'a> {
             lmseq: Option<u64>,

@@ -6,7 +6,7 @@
 //! Only identity, model, effort and event types are kept.
 use super::{
     codex::files,
-    turn::{Kinds, Turn, codex_item},
+    turn::{Clock, Kinds, Turn, codex_item},
 };
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -37,6 +37,9 @@ pub struct Hosted {
     pub parent: Option<String>,
     /// What its turn did; None when the part read did not say.
     pub turn: Option<Turn>,
+    /// Its time in turns; None when the rollout is longer than the part
+    /// read, or its records carry no times.
+    pub turns: Option<Clock>,
     pub desktop: bool,
     pub running: bool,
     /// Its own log.
@@ -57,6 +60,17 @@ struct Record {
     #[serde(rename = "type")]
     kind: Value,
     payload: Payload,
+}
+
+/// The time of a record, read only where a turn begins or ends and for the
+/// newest one.
+fn stamp(line: &[u8]) -> Option<Time> {
+    #[derive(Deserialize)]
+    struct Timed {
+        timestamp: Value,
+    }
+    let record = serde_json::from_slice::<Timed>(line).ok()?;
+    record.timestamp.as_str()?.parse().ok()
 }
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -208,6 +222,7 @@ fn open(path: &Path, wrote: Time) -> io::Result<Option<Hosted>> {
         wrote,
         parent: text(&p.parent_thread_id),
         turn: None,
+        turns: None,
         desktop: text(&p.originator).is_some_and(|o| o.eq_ignore_ascii_case("codex desktop")),
         running: false,
         log: Some(path.to_owned()),
@@ -221,10 +236,12 @@ fn open(path: &Path, wrote: Time) -> io::Result<Option<Hosted>> {
     reader.take(TAIL).read_to_end(&mut bytes)?;
     // A tail that shows neither a start nor an end is inside a long turn.
     let mut running = skip;
+    let (mut clock, mut newest) = (Clock::default(), None);
     for line in bytes.split(|&b| b == b'\n').skip(usize::from(skip)) {
         let Ok(r) = serde_json::from_slice::<Record>(line) else {
             continue;
         };
+        let before = newest.replace(line);
         match (r.kind.as_str(), r.payload.kind.as_str()) {
             (Some("turn_context"), _) => {
                 row.model = text(&r.payload.model).or(row.model);
@@ -233,8 +250,16 @@ fn open(path: &Path, wrote: Time) -> io::Result<Option<Hosted>> {
             (Some("event_msg"), Some("task_started")) => {
                 running = true;
                 row.turn = Some(Turn::Chat);
+                // A turn without its end stood since the record before.
+                if !clock.rests() {
+                    clock.end(before.and_then(stamp), None);
+                }
+                clock.begin(stamp(line));
             }
-            (Some("event_msg"), Some("task_complete" | "turn_aborted")) => running = false,
+            (Some("event_msg"), Some("task_complete" | "turn_aborted")) => {
+                running = false;
+                clock.end(stamp(line), None);
+            }
             (Some("event_msg"), Some("item_completed")) => {
                 let item = &r.payload.item;
                 let did = codex_item(item.kind.as_str().unwrap_or_default(), &item.parsed_cmd);
@@ -248,6 +273,9 @@ fn open(path: &Path, wrote: Time) -> io::Result<Option<Hosted>> {
         }
     }
     row.running = running;
+    // A part of the rollout says nothing of the turns before it.
+    clock.seen(newest.and_then(stamp));
+    row.turns = (!skip && clock.told()).then_some(clock);
     Ok(Some(row))
 }
 
@@ -310,6 +338,61 @@ mod tests {
 
     fn event(payload: &str) -> String {
         format!("{{\"type\":\"event_msg\",\"payload\":{{{payload}}}}}\n")
+    }
+
+    #[test]
+    fn the_time_in_turns_comes_from_the_times_of_a_rollout_read_whole() {
+        let home = Home::new("codex-worked");
+        let at = |time: &str, kind: &str| {
+            format!(
+                "{{\"timestamp\":\"2026-12-20T{time}Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"{kind}\"}}}}\n"
+            )
+        };
+        let meta = "\"originator\":\"Codex Desktop\",\"timestamp\":\"2026-12-20T10:00:00Z\"";
+        let mut rows = vec![
+            at("10:00:00", "task_started"),
+            at("10:04:00", "token_count"),
+            at("10:10:00", "task_complete"),
+            at("10:40:00", "task_started"),
+            at("10:42:00", "token_count"),
+        ];
+        home.write("t", meta, &rows);
+        let now = crate::clock::now();
+        let read = || Reader::new(&home.0).read(None, now).remove(0);
+        let turns = read().turns.expect("read whole");
+        let look: Time = "2026-12-20T10:45:00Z".parse().unwrap();
+        assert_eq!(turns.worked(look, true, None), 15 * 60);
+        assert_eq!(turns.worked(look, false, None), 12 * 60);
+        // A clock set back before the look: the open turn adds nothing.
+        let early: Time = "2026-12-20T10:20:00Z".parse().unwrap();
+        assert_eq!(turns.worked(early, true, None), 10 * 60);
+        // A turn without its end stood since the record before the next.
+        let broken = [
+            at("10:00:00", "task_started"),
+            at("10:04:00", "token_count"),
+            at("11:00:00", "task_started"),
+            at("11:05:00", "token_count"),
+        ];
+        home.write("t", meta, &broken);
+        let late: Time = "2026-12-20T11:10:00Z".parse().unwrap();
+        let turns = read().turns.unwrap();
+        assert_eq!(turns.worked(late, false, None), 9 * 60);
+        assert_eq!(turns.worked(late, true, None), 14 * 60);
+        // Records without times tell nothing, and neither does a rollout
+        // longer than the part that is read.
+        home.write("t", meta, &[event("\"type\":\"task_started\"")]);
+        assert_eq!(read().turns, None);
+        rows.insert(
+            0,
+            event(&format!(
+                "\"type\":\"x\",\"pad\":\"{}\"",
+                "x".repeat(TAIL as usize)
+            )),
+        );
+        home.write("t", meta, &rows);
+        let long = read();
+        assert!(long.running);
+        assert_eq!(long.turns, None);
     }
 
     #[test]

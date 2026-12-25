@@ -167,17 +167,10 @@ fn group<L: std::borrow::Borrow<Landing>>(
 }
 
 pub fn report(root: &Path) -> Result<Value, String> {
-    let db = crate::store::ledger_db(root);
-    if !db.is_file() {
-        return Err(format!(
-            "{}: missing; run aeon ledger build first",
-            db.display()
-        ));
-    }
-    let conn = Connection::open(&db).map_err(|e| format!("{}: {e}", db.display()))?;
+    let conn = super::source::built_db(root)?;
     let strikes = crate::strike::Strikes::load(root)?;
     compute(&conn, super::cost::market(root).as_ref(), &strikes)
-        .map_err(|e| format!("{}: {e}", db.display()))
+        .map_err(|e| format!("{}: {e}", super::source::db_name(root)))
 }
 
 /// The report over the runs in `conn`'s tables that `strikes` leaves in.

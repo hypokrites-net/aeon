@@ -40,6 +40,9 @@ pub(crate) struct Seen {
     pub spawn_error: Option<String>,
     pub resumed: bool,
     pub lost: bool,
+    /// Why a run that slept, or was to sleep, could not go on: its tool no
+    /// longer knows the session, or what it goes on from could not be kept.
+    pub gone: Option<String>,
     pub stalled: Option<String>,
     /// Files before the start and after the end ([`super::watchdog::files`]).
     pub before: Option<BTreeMap<u64, u64>>,
@@ -243,6 +246,11 @@ pub(crate) fn of(req: &RunRequest, state: &Path, out: &RunOutcome, seen: &Seen) 
         "interrupted"
     } else {
         cause
+    };
+    // It was closed, not asked to stop: the line says what to do about it.
+    let line = match &seen.gone {
+        Some(why) if cause == "stopped" => why.clone(),
+        _ => line,
     };
     let version = told
         .version
@@ -500,6 +508,7 @@ mod tests {
             stopped: false,
             tui: false,
             browser: false,
+            asleep: false,
         };
         let files = BTreeMap::from([(1, 1)]);
         let seen = Seen {

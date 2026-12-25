@@ -5,15 +5,14 @@
 use crate::{
     chain, host,
     identity::{self, Book, Keyrings, Names, Signed, Signer},
+    ledger::source,
     report::hourly::parse_time,
     secrets,
 };
 use serde_json::{Map, Value};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    fs,
-    io::{self, Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -329,24 +328,11 @@ fn entry(r: &mut Map<String, Value>) -> Entry {
     }
 }
 
-/// The files of the ledger and how long they are.
-fn files(root: &Path) -> BTreeMap<PathBuf, u64> {
-    let own = chain::Log::ALL.map(|l| root.join(l.name()));
-    let dir = fs::read_dir(crate::store::ledger_dir(root)).into_iter();
-    let more = dir.flatten().flatten().map(|f| f.path());
-    let more = more.filter(|p| p.extension().is_some_and(|e| e == "jsonl"));
-    let known = own.into_iter().chain(more).filter_map(|path| {
-        let meta = path.metadata().ok()?;
-        meta.is_file().then_some((path, meta.len()))
-    });
-    known.collect()
-}
-
 #[derive(Default)]
 struct Progress {
     ledger: Ledger,
     /// How far each file was read, up to the end of a line.
-    read: BTreeMap<PathBuf, u64>,
+    read: BTreeMap<String, u64>,
     /// Who has which key, once a record is signed.
     book: Option<Book>,
     /// Signed records, until the book is there to check them.
@@ -354,19 +340,22 @@ struct Progress {
 }
 
 impl Progress {
-    fn follow(&mut self, root: &Path, files: &BTreeMap<PathBuf, u64>) {
+    fn follow(&mut self, root: &Path, files: &BTreeMap<String, u64>) {
         // One that got shorter or left was archived or changed: count again.
-        let less = |(path, read): (&PathBuf, &u64)| files.get(path).is_none_or(|len| len < read);
+        let less = |(name, read): (&String, &u64)| files.get(name).is_none_or(|len| len < read);
         if self.read.iter().any(less) {
             *self = Self::default();
         }
         let fresh = self.read.is_empty();
-        for (path, len) in files {
-            let from = self.read.get(path).copied().unwrap_or(0);
+        for (name, len) in files {
+            let from = self.read.get(name).copied().unwrap_or(0);
+            // What is locked comes as the record that it is, where this
+            // computer has the key.
+            let mut take = |line: &str, bytes: u64| self.line(line, bytes);
             if from < *len
-                && let Ok(to) = self.lines(path, from)
+                && let Ok(to) = source::lines_from(root, name, from, &mut take)
             {
-                self.read.insert(path.clone(), to);
+                self.read.insert(name.clone(), to);
             }
         }
         // A key had no name then and may have one now, or its name was one of
@@ -450,11 +439,11 @@ impl Progress {
         self.book = Some(book);
     }
 
-    fn line(&mut self, line: &str) {
+    /// Take a line that is `bytes` long in its file.
+    fn line(&mut self, line: &str, bytes: u64) {
         let Ok(Value::Object(r)) = serde_json::from_str(line) else {
             return;
         };
-        let bytes = line.len() as u64;
         let says = |key: &str| r.get(key).and_then(Value::as_str).unwrap_or_default();
         let place = says("lmsig");
         let signed = !says("sig").is_empty() || !place.is_empty() && !place.starts_with("none");
@@ -462,25 +451,6 @@ impl Progress {
         match signed || names.contains(&says("event")) {
             true => self.parked.push((r, bytes)),
             false => self.ledger.take(r, bytes, None),
-        }
-    }
-
-    /// Take the whole lines from `from` on; how far they go.
-    fn lines(&mut self, path: &Path, from: u64) -> io::Result<u64> {
-        let mut file = fs::File::open(path)?;
-        file.seek(SeekFrom::Start(from))?;
-        let mut file = io::BufReader::with_capacity(1 << 18, file);
-        let (mut to, mut line) = (from, Vec::new());
-        loop {
-            line.clear();
-            // No record is as long; what is, is no line of the ledger.
-            let most = crate::bounded::STATE_MAX;
-            let n = io::BufRead::read_until(&mut file.by_ref().take(most), b'\n', &mut line)?;
-            if n == 0 || line.last() != Some(&b'\n') {
-                return Ok(to);
-            }
-            to += n as u64;
-            self.line(&String::from_utf8_lossy(&line));
         }
     }
 }
@@ -491,13 +461,13 @@ pub(super) struct Reader {
     read: Arc<Mutex<Progress>>,
     last: Arc<Mutex<Arc<Ledger>>>,
     busy: Arc<AtomicBool>,
-    seen: BTreeMap<PathBuf, u64>,
+    seen: BTreeMap<String, u64>,
 }
 
 impl Reader {
     /// What is known by now.
     pub fn poll(&mut self, root: &Path) -> Arc<Ledger> {
-        let files = files(root);
+        let files = source::sizes(root);
         if files != self.seen && !self.busy.swap(true, Ordering::AcqRel) {
             let (read, last) = (self.read.clone(), self.last.clone());
             let (busy, now) = (self.busy.clone(), files.clone());
@@ -540,10 +510,11 @@ pub(super) fn state(status: &chain::Status) -> (String, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn read(root: &Path) -> Progress {
         let mut read = Progress::default();
-        read.follow(root, &files(root));
+        read.follow(root, &source::sizes(root));
         read
     }
 
@@ -592,11 +563,43 @@ mod tests {
         // What is added counts once, a shorter file from its start.
         let more = format!("{records}{}\n", r#"{"event":"probe","agent":"Kelp"}"#);
         fs::write(dir.join("a.jsonl"), more).unwrap();
-        all.follow(&root, &files(&root));
+        all.follow(&root, &source::sizes(&root));
         assert_eq!(all.ledger.records(), 4);
         fs::write(dir.join("a.jsonl"), "").unwrap();
-        all.follow(&root, &files(&root));
+        all.follow(&root, &source::sizes(&root));
         assert_eq!(all.ledger.records(), 1);
+    }
+
+    /// A locked record counts for who wrote it where its key is, and names
+    /// nobody where it is not.
+    #[test]
+    fn locked_records_count_for_who_wrote_them_where_the_key_is() {
+        use crate::chain::sealed_tests::{copied, encrypted};
+        let sealed = encrypted("writers-locked");
+        let root = &sealed.root;
+        let add = |task: &str| {
+            let record = serde_json::json!({"event": "outcome", "agent": "Reef", "task": task,
+                "ts": "2026-12-20T09:59:09Z", "result": "landed"});
+            let Value::Object(record) = record else {
+                unreachable!()
+            };
+            chain::append(root, chain::Log::Records, record).unwrap();
+        };
+        let reef = |all: &Progress| {
+            let hosts = all.ledger.hosts.values();
+            let mut reef = hosts.filter_map(|host| host.writers.get("Reef"));
+            reef.next()
+                .map(|w| (w.usage.records, w.newest[0].says.clone()))
+        };
+        add("L1");
+        let mut all = read(root);
+        assert_eq!(reef(&all), Some((1, "landed".into())));
+        // What is added counts once.
+        add("L2");
+        all.follow(root, &source::sizes(root));
+        assert_eq!(reef(&all).map(|of| of.0), Some(2));
+        let other = copied(root, "writers-locked-copy");
+        assert_eq!(reef(&read(&other)), None);
     }
 
     /// A key that signs counts, one that is only named does not, and a name
@@ -626,11 +629,11 @@ mod tests {
         let text = fs::read_to_string(&records).unwrap();
         let half = text.match_indices('\n').nth(4).unwrap().0 + 1;
         fs::write(&records, &text[..half]).unwrap();
-        late.follow(&root, &files(&root));
+        late.follow(&root, &source::sizes(&root));
         fs::write(&records, &text).unwrap();
-        late.follow(&root, &files(&root));
+        late.follow(&root, &source::sizes(&root));
         assert_eq!(late.ledger, whole);
-        all.follow(&root, &files(&root));
+        all.follow(&root, &source::sizes(&root));
         assert_eq!(all.ledger, whole);
     }
 
@@ -651,7 +654,7 @@ mod tests {
             if !words.is_empty() {
                 identity::tests::command(&root, words);
             }
-            all.follow(&root, &files(&root));
+            all.follow(&root, &source::sizes(&root));
             let of = &all.ledger;
             let kelp = &of.hosts["desk"].writers["Kelp"].usage;
             (of.signer(&print).say(), kelp.signed, kelp.refused)

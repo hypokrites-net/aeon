@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
-    fs, io,
+    fs,
+    io::{self, Read},
     path::Path,
 };
 
@@ -496,19 +497,17 @@ fn read_bench(root: &Path, totals: &mut Totals) -> io::Result<()> {
 pub(super) fn read(root: &Path, ledger_path: Option<&Path>, json: bool) -> io::Result<Value> {
     let mut totals = Totals::default();
     read_bench(root, &mut totals)?;
-    let default = crate::store::ledger_dir(root);
-    let dir = ledger_path.unwrap_or(&default);
     let mut replay = ledger::Replay::default();
-    let mut texts = vec![];
-    if dir.is_file() {
-        texts.push((
-            "records.jsonl".into(),
-            String::from_utf8_lossy(&fs::read(dir)?).into_owned(),
-        ));
-    } else if ledger_path.is_some() || dir.try_exists()? {
-        let files = ledger::archive::sources(dir).map_err(io::Error::other)?;
-        texts = files;
-    }
+    let texts = match ledger_path {
+        Some(file) if file.is_file() => {
+            let mut bytes = Vec::new();
+            ledger::source::file(file)?.read_to_end(&mut bytes)?;
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            vec![("records.jsonl".into(), text)]
+        }
+        Some(dir) => ledger::source::folder(dir).map_err(io::Error::other)?,
+        None => ledger::source::records(root)?,
+    };
     for (_, text) in &texts {
         replay.append(text.as_bytes())?;
     }
