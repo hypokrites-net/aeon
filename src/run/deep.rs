@@ -134,15 +134,7 @@ impl Drop for Lease {
 /// on the sampler thread. Disconnects are errors; empty queues return Ok(None).
 pub trait Collector {
     fn start(&mut self, tree: &Observation) -> io::Result<()>;
-    fn poll(&mut self, _: &Observation) -> io::Result<Option<Event>> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "collector requires a record consumer",
-        ))
-    }
-    fn poll_record(&mut self, tree: &Observation) -> io::Result<Option<Record>> {
-        self.poll(tree).map(|event| event.map(Record::Event))
-    }
+    fn poll(&mut self, tree: &Observation) -> io::Result<Option<Event>>;
     fn stop(&mut self);
 }
 
@@ -192,77 +184,6 @@ impl Event {
     }
 }
 
-#[derive(Debug, PartialEq)]
-pub enum Record {
-    Event(Event),
-    Fork { pid: u32, parent: u32 },
-    Transfer(Transfer),
-    Loss(Loss),
-    // Decoders with their own process scope have already checked membership.
-    Attributed(ExtensionEvent),
-    Ignored,
-}
-
-impl Record {
-    fn into_event(self) -> io::Result<Event> {
-        match self {
-            Self::Event(event) => Ok(event),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "deep record requires a record consumer",
-            )),
-        }
-    }
-}
-
-#[derive(Debug, PartialEq)]
-pub struct Transfer {
-    pid: u32,
-    proto: &'static str,
-    remote: String,
-    sending: bool,
-    bytes: u64,
-}
-
-impl Transfer {
-    fn action(self) -> ExtensionEvent {
-        let mut event = ExtensionEvent::net_event(self.pid, self.proto, self.remote);
-        let direction = if self.sending { "send" } else { "receive" };
-        event.fields.extend([
-            ("direction".into(), FieldValue::Str(direction.into())),
-            ("bytes".into(), FieldValue::U64(self.bytes)),
-        ]);
-        event
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Loss {
-    dropped_events: u64,
-    lost_buffers: u64,
-}
-
-impl Loss {
-    fn add(&mut self, other: Self) {
-        self.dropped_events = self.dropped_events.saturating_add(other.dropped_events);
-        self.lost_buffers = self.lost_buffers.saturating_add(other.lost_buffers);
-    }
-
-    fn action(self, total: Self) -> ExtensionEvent {
-        ExtensionEvent {
-            kind: "deep_loss".into(),
-            fields: [
-                ("dropped_events", self.dropped_events),
-                ("lost_buffers", self.lost_buffers),
-                ("total_dropped_events", total.dropped_events),
-                ("total_lost_buffers", total.lost_buffers),
-            ]
-            .map(|(key, value)| (key.into(), FieldValue::U64(value)))
-            .into(),
-        }
-    }
-}
-
 #[derive(Default)]
 struct ProcessScope {
     sampled: BTreeSet<u32>,
@@ -292,18 +213,6 @@ impl ProcessScope {
             self.retired.insert(pid);
         }
     }
-
-    fn fork(&mut self, pid: u32, parent: u32) {
-        if matches!(pid, 0 | u32::MAX) || pid == parent {
-            return;
-        }
-        // A start replaces any previously tracked generation of this PID.
-        self.exit(pid);
-        if self.contains(parent) && self.children.len() < 4096 {
-            self.retired.remove(&pid);
-            self.children.insert(pid);
-        }
-    }
 }
 
 pub struct Session<C: Collector> {
@@ -311,7 +220,6 @@ pub struct Session<C: Collector> {
     started: bool,
     previous: BTreeSet<u32>,
     scope: ProcessScope,
-    total_loss: Loss,
     pre_scoped: bool,
     lease: Option<Lease>,
 }
@@ -327,7 +235,6 @@ impl<C: Collector> Session<C> {
             started: false,
             previous: Default::default(),
             scope: ProcessScope::default(),
-            total_loss: Loss::default(),
             pre_scoped: false,
             lease: None,
         }
@@ -357,42 +264,25 @@ impl<C: Collector> EventCollector for Session<C> {
             return events;
         };
         self.scope.update(tree.processes.iter().map(|p| p.pid));
-        let mut loss = Loss::default();
+
         let result = catch_unwind(AssertUnwindSafe(|| -> io::Result<()> {
             if !self.started {
                 client.start(tree)?;
                 self.started = true;
             }
             for _ in 0..BATCH {
-                let Some(record) = client.poll_record(tree)? else {
+                let Some(event) = client.poll(tree)? else {
                     break;
                 };
-                match record {
-                    Record::Event(event) => {
-                        let pid = event.pid();
-                        let live = self.scope.contains(pid);
-                        let departed = if matches!(event, Event::Process { exiting: true, .. }) {
-                            self.scope.exit(pid);
-                            self.previous.remove(&pid)
-                        } else {
-                            false
-                        };
-                        if live || departed || self.pre_scoped {
-                            events.push(event.action());
-                        }
-                    }
-                    Record::Fork { pid, parent } => self.scope.fork(pid, parent),
-                    Record::Transfer(transfer) if self.scope.contains(transfer.pid) => {
-                        events.push(transfer.action());
-                    }
-                    Record::Attributed(action) => events.push(action),
-                    Record::Loss(delta) => {
-                        if delta != Loss::default() {
-                            self.scope.children.clear();
-                        }
-                        loss.add(delta);
-                    }
-                    Record::Transfer(_) | Record::Ignored => {}
+                let pid = event.pid();
+                let live = self.scope.contains(pid);
+                let exiting = matches!(event, Event::Process { exiting: true, .. });
+                if exiting {
+                    self.scope.exit(pid);
+                }
+                let departed = exiting && self.previous.remove(&pid);
+                if live || departed || self.pre_scoped {
+                    events.push(event.action());
                 }
             }
             Ok(())
@@ -404,10 +294,6 @@ impl<C: Collector> EventCollector for Session<C> {
             .copied()
             .filter(|p| self.scope.contains(*p))
             .collect();
-        if loss != Loss::default() {
-            self.total_loss.add(loss);
-            events.push(loss.action(self.total_loss));
-        }
         let Err(error) = result.unwrap_or_else(|_| Err(io::Error::other("collector panic"))) else {
             return events;
         };
@@ -498,18 +384,11 @@ impl<R: BufRead> Collector for Replay<R> {
     fn poll(&mut self, _: &Observation) -> io::Result<Option<Event>> {
         self.read_event()
     }
-    fn poll_record(&mut self, _: &Observation) -> io::Result<Option<Record>> {
-        self.read_record()
-    }
     fn stop(&mut self) {}
 }
 
 impl<R: BufRead> Replay<R> {
     fn read_event(&mut self) -> io::Result<Option<Event>> {
-        self.read_record()?.map(Record::into_event).transpose()
-    }
-
-    fn read_record(&mut self) -> io::Result<Option<Record>> {
         use std::io::Read;
         let mut line = Vec::new();
         let n = self
@@ -537,18 +416,13 @@ impl<R: BufRead> Replay<R> {
         field("run_id")?;
         chrono::DateTime::parse_from_rfc3339(field("ts")?).map_err(|_| invalid())?;
         let kind = field("type")?;
-        if kind == "deep_loss" {
-            return Ok(Some(Record::Loss(Loss {
-                dropped_events: v["dropped_events"].as_u64().ok_or_else(invalid)?,
-                lost_buffers: v["lost_buffers"].as_u64().ok_or_else(invalid)?,
-            })));
-        }
+
         let pid = v["pid"]
             .as_u64()
             .and_then(|p| u32::try_from(p).ok())
             .filter(|p| *p != 0)
             .ok_or_else(invalid)?;
-        Ok(Some(Record::Event(match kind {
+        Ok(Some(match kind {
             "file" => Event::File {
                 pid,
                 op: field("op")?.into(),
@@ -560,32 +434,13 @@ impl<R: BufRead> Replay<R> {
                 remote: field("remote")?.into(),
             },
             _ => return Err(invalid()),
-        })))
+        }))
     }
-}
-
-/// One entry in an ETW recording. For classic TCP/IP records, `id` is the
-/// opcode. Loss counts are trace-wide snapshots measured since trace start.
-#[cfg(windows)]
-pub enum EtwRecord<'a> {
-    Provider {
-        provider: u128,
-        id: u16,
-        version: u8,
-        pid: u32,
-        width: usize,
-        data: &'a [u8],
-    },
-    Loss {
-        events_lost: u32,
-        realtime_buffers_lost: u32,
-    },
-    EndSample,
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{ObservedProc, log::ActionLog, write_events};
+    use super::super::{ObservedProc, book::write_events, log::ActionLog};
     use super::*;
     use std::cell::Cell;
     const RECORDS: &str = include_str!("../../tests/fixtures/deep/actions.jsonl");
@@ -602,39 +457,9 @@ mod tests {
     }
 
     #[test]
-    fn replay_counts_both_kinds_of_loss_once_per_sample() {
-        let recording = concat!(
-            r#"{"schema":1,"ts":"2026-01-01T00:00:00Z","run_id":"etw","type":"deep_loss","dropped_events":4,"lost_buffers":1}"#,
-            "\n",
-            r#"{"schema":1,"ts":"2026-01-01T00:00:00Z","run_id":"etw","type":"deep_loss","dropped_events":0,"lost_buffers":2}"#,
-            "\n",
-        );
-        let mut session = Session::new(Replay::new(recording.as_bytes()));
-        let events = session.poll(&tree());
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].kind, "deep_loss");
-        assert_eq!(
-            events[0].fields,
-            [
-                ("dropped_events".into(), FieldValue::U64(4)),
-                ("lost_buffers".into(), FieldValue::U64(3)),
-                ("total_dropped_events".into(), FieldValue::U64(4)),
-                ("total_lost_buffers".into(), FieldValue::U64(3)),
-            ]
-        );
-        assert!(session.poll(&tree()).is_empty());
-    }
-
-    #[test]
     fn one_shot_replay_through_action_log() {
-        let dir = std::env::temp_dir().join(format!(
-            "deep-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let temp = crate::scratch::test_dir("deep");
+        let dir = temp.join("deep");
         let status = || Command::Status.at(&dir).unwrap();
         let run = || attach(Ok(dir.clone()), || Replay::new(RECORDS.as_bytes()));
         assert_eq!(status(), "deep: off");

@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! POSIX signals through liminal-net (T1455).
+//! POSIX signals through liminal-net.
 //!
 //! liminal-net is the signal client zeta uses: on Linux a pass-through to
 //! `kill(2)`/`killpg(3)` (Aeon keeps its own `sigaction` handlers), on
 //! Windows the node network, where Aeon registers as `sig-pid-<pid>` and a
 //! thread takes each delivered signal. Both paths decide what a signal does
 //! with two tables: `view_action` here for the live view, and
-//! `run::control::control` for `aeon run` (T1483), which also registers
+//! `run::control::control` for `aeon run`, which also registers
 //! the object `aeon-run-<control>` and never forwards a signal as it came.
 //!
 //! When liminal-net cannot start, the console and signal handlers Aeon had
 //! before keep working, and it says so once.
-use liminal_net::signals::{Backend, Handle, Waker};
+use liminal_net::signals::{Handle, Waker};
 pub use liminal_net::{Fire, Outcome, Signal, SignalTarget, Signals};
 use std::io;
 use std::sync::Arc;
@@ -19,15 +19,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-/// Every POSIX signal the brief names, by name (liminal-net's table gives the
-/// Linux number, the number on the wire on every OS).
-pub const POSIX: [&str; 29] = [
-    "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2",
-    "PIPE", "ALRM", "TERM", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ",
-    "VTALRM", "PROF", "POLL", "SYS", "WINCH",
-];
-
-/// A signal by name; `None` for a name liminal-net does not know.
+/// A signal by name; `None` for a name liminal-net does not know. Its number
+/// is the Linux one on every OS.
 pub fn by_name(name: &str) -> Option<Signal> {
     Signal::from_name(name)
 }
@@ -51,11 +44,6 @@ pub fn default_action(signal: Signal) -> Default {
         19..=22 => Default::Stop,
         _ => Default::Terminate,
     }
-}
-
-/// KILL and STOP can be neither caught nor ignored.
-pub fn catchable(signal: Signal) -> bool {
-    !matches!(signal.number(), 9 | 19)
 }
 
 /// What the live view does with a signal.
@@ -167,11 +155,6 @@ impl Listener {
             thread: Some(thread),
         })
     }
-
-    /// Whether signals come through the node network (Windows).
-    pub fn is_network(&self) -> bool {
-        self.thread.is_some()
-    }
 }
 
 fn serve(_signals: Signals, handle: Handle, stop: &AtomicBool, act: impl Fn(Fire)) {
@@ -194,34 +177,26 @@ impl Drop for Listener {
     }
 }
 
-/// The native backend's name, for messages.
-pub fn backend_name(signals: &Signals) -> &'static str {
-    match signals.backend() {
-        Backend::Posix => "POSIX",
-        Backend::Network => "node network",
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod testing {
     //! liminal-net's test transport: the network backend over a scratch key
     //! folder, served in this process. Nothing starts a process or leaves
     //! the machine.
     use super::*;
-    use liminal_net::Timing;
-    use std::path::PathBuf;
+    use liminal_net::{Timing, signals::Backend};
 
-    pub(crate) struct Scratch(PathBuf);
+    /// Every POSIX signal by name.
+    pub(crate) const POSIX: [&str; 29] = [
+        "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2",
+        "PIPE", "ALRM", "TERM", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU",
+        "XFSZ", "VTALRM", "PROF", "POLL", "SYS", "WINCH",
+    ];
+
+    pub(crate) struct Scratch(crate::scratch::Scratch);
 
     impl Scratch {
         pub(crate) fn new() -> Scratch {
-            let dir = std::env::temp_dir().join(format!(
-                "aeon-sig-{}-{}",
-                std::process::id(),
-                &liminal_net::handshake::nonce()[..12]
-            ));
-            std::fs::create_dir_all(&dir).unwrap();
-            Scratch(dir)
+            Scratch(crate::scratch::test_dir("sig"))
         }
 
         pub(crate) fn client(&self) -> Signals {
@@ -238,17 +213,11 @@ pub(crate) mod testing {
             Signals::with(ipc, key, self.0.join("scope"), timing, Backend::Network).unwrap()
         }
     }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::testing::Scratch;
+    use super::testing::{POSIX, Scratch};
     use super::*;
     use crate::run::control::{Control, control, object_name};
     use std::sync::mpsc;
@@ -269,7 +238,7 @@ mod tests {
     fn check(name: &str, expect: Expect) {
         let signal = by_name(name).unwrap_or_else(|| panic!("{name} unknown"));
         assert_eq!(default_action(signal), expect.default, "{name} default");
-        assert_eq!(catchable(signal), !matches!(name, "KILL" | "STOP"));
+
         assert_eq!(view_action(signal), expect.view, "{name} in the view");
         assert_eq!(control(signal), expect.run, "{name} in run");
 
@@ -280,7 +249,7 @@ mod tests {
             let _ = tx.send((f.signal, view_action(f.signal)));
         })
         .unwrap();
-        assert!(view.is_network());
+
         let sender = scratch.client();
         assert_eq!(
             sender.send(&SignalTarget::Pid(VIEW), signal),
@@ -367,7 +336,7 @@ mod tests {
         sigwinch: "WINCH" => Ignore, Redraw, Ignore;
     }
 
-    /// Study test 2: 100 mixed signals to the run object arrive in the order
+    /// 100 mixed signals to the run object arrive in the order
     /// sent, none merged, each with the sender's pid and node.
     #[test]
     fn the_run_object_keeps_order_and_sender() {
@@ -401,7 +370,7 @@ mod tests {
         assert!(!got[0].sender_node.is_empty());
     }
 
-    /// Study test 9: a restarted wrapper has a new object; the old name is
+    /// A restarted wrapper has a new object; the old name is
     /// gone.
     #[test]
     fn an_old_run_object_is_no_target() {
@@ -412,7 +381,7 @@ mod tests {
         assert_eq!(sender.send(&old, Signal::USR1), Outcome::NoSuchTarget);
     }
 
-    /// Study test 8 over the network: the object's admit check refuses a
+    /// The object's admit check refuses a
     /// sender inside the run's tree and an unaccepted signal, and the
     /// refusal reaches the sender; nothing refused is queued.
     #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "aeon"
-version = "1.0.0-a"
+version = "1.1.0-a"
 edition = "2024"
 description = "Monitor, run and value AI coding agents from the terminal"
 repository = "https://github.com/hypokrites-net/aeon"
@@ -17,14 +17,27 @@ rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread"] }
+sha2 = "0.10.9"
+# Only for the fingerprints of PGP keys of version 4.
+sha1 = "0.10.7"
+# The keys and signatures of `aeon identity`. The rsa crate only checks
+# signatures (RUSTSEC-2023-0071 is about operations with a private key).
+ed25519-dalek = "=2.2.0"
+getrandom = "0.3.4"
+hmac = "0.12.1"
+p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "std"] }
+rsa = { version = "=0.9.10", default-features = false, features = ["std", "sha2"] }
+zeroize = "1"
 tar = { version = "0.4.47", default-features = false }
+hpke = { version = "=0.15.3", default-features = false, features = ["alloc", "x25519", "chacha"] }
+chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 crossterm_winapi = "0.9.1"
-windows-sys = { version = "0.61.2", features = ["Win32_System_Diagnostics_Etw", "Win32_System_Time", "Win32_UI_Shell"] }
+windows-sys = { version = "0.61.2", features = ["Wdk_System_SystemInformation", "Wdk_System_SystemServices", "Wdk_System_Threading", "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_Etw", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Time", "Win32_System_TpmBaseServices", "Win32_UI_Shell"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_Security", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Threading"] }

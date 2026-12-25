@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Sessions the Codex desktop app's server hosts now (T1604). The server is
+//! Sessions the Codex desktop app's server hosts now. The server is
 //! no run; a rollout the app started is one while its turn is open: written
 //! after the server started and within the hour, with no end of turn since
 //! the last start. A CLI's own rollout is found by its folder and start.
@@ -39,6 +39,8 @@ pub struct Hosted {
     pub turn: Option<Turn>,
     pub desktop: bool,
     pub running: bool,
+    /// Its own log.
+    pub log: Option<PathBuf>,
 }
 
 /// A Codex CLI whose session is asked for.
@@ -208,6 +210,7 @@ fn open(path: &Path, wrote: Time) -> io::Result<Option<Hosted>> {
         turn: None,
         desktop: text(&p.originator).is_some_and(|o| o.eq_ignore_ascii_case("codex desktop")),
         running: false,
+        log: Some(path.to_owned()),
     };
     let start = reader.get_ref().metadata()?.len().saturating_sub(TAIL);
     let skip = start > first.len() as u64;
@@ -254,8 +257,7 @@ mod tests {
 
     #[test]
     fn only_an_open_turn_of_the_desktop_app_is_a_session() {
-        let home = std::env::temp_dir().join(format!("aeon-codex-live-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&home);
+        let home = crate::scratch::test_dir("codex-live");
         let day = home.join("sessions/2026/12/20");
         fs::create_dir_all(&day).unwrap();
         let write = |id: &str, originator: &str, events: &[&str]| {
@@ -273,7 +275,7 @@ mod tests {
         write("done", "Codex Desktop", &["task_started", "task_complete"]);
         write("cli", "codex_exec", &["task_started"]);
         fs::write(day.join("rollout-bad.jsonl"), "{\"type\":").unwrap();
-        let now = Time::from(SystemTime::now());
+        let now = crate::clock::now();
         let rows = Reader::new(&home).read(None, now);
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0].id, "open");
@@ -291,16 +293,10 @@ mod tests {
         fs::remove_dir_all(home).unwrap();
     }
 
-    struct Home(PathBuf);
-    impl Drop for Home {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    struct Home(crate::scratch::Scratch);
     impl Home {
         fn new(name: &str) -> Self {
-            let home = std::env::temp_dir().join(format!("aeon-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&home);
+            let home = crate::scratch::test_dir(name);
             fs::create_dir_all(home.join("sessions")).unwrap();
             Self(home)
         }
@@ -338,7 +334,7 @@ mod tests {
         };
         let turn = |rows: &[String]| {
             home.write("a", "\"originator\":\"Codex Desktop\"", rows);
-            let now = Time::from(SystemTime::now());
+            let now = crate::clock::now();
             let rows = Reader::new(&home.0).read(None, now);
             assert!(!format!("{rows:?}").contains("SECRET"));
             rows[0].turn
@@ -376,7 +372,7 @@ mod tests {
         ] {
             rows.extend(more);
             home.write("a", "\"originator\":\"Codex Desktop\"", &rows);
-            let seen = view.read(None, Time::from(SystemTime::now()));
+            let seen = view.read(None, crate::clock::now());
             assert_eq!(seen[0].turn, now_is, "{} rows", rows.len());
         }
         // Only the tail of a long log is read, and it shows no start.
@@ -418,7 +414,7 @@ mod tests {
             cwd: cwd.into(),
             began: format!("2026-12-20T{began}Z").parse().unwrap(),
         };
-        let now = Time::from(SystemTime::now());
+        let now = crate::clock::now();
         let found = |clis: &[Cli]| -> Vec<_> {
             let (app, own) = Reader::new(&home.0).sessions(None, clis, now);
             assert!(app.is_empty(), "no app server runs");

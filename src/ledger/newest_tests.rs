@@ -2,15 +2,13 @@
 use super::*;
 use crate::ledger::quota::read_at;
 use std::fs;
-use std::path::PathBuf;
 
 const RESET: &str = "2026-12-26T21:58:26Z";
 
-struct State(PathBuf);
+struct State(crate::scratch::Scratch);
 impl State {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("aeon-newest-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let dir = crate::scratch::test_dir(&format!("newest-{name}"));
         fs::create_dir_all(crate::store::ledger_dir(&dir)).unwrap();
         Self(dir)
     }
@@ -43,11 +41,6 @@ impl State {
         crate::store::readings(&self.0, now())
             .remove(agent)?
             .note(now())
-    }
-}
-impl Drop for State {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -177,18 +170,27 @@ fn a_newer_failed_probe_of_either_store_marks_the_balance_and_hides_nothing() {
     s.db(&[codex(EARLY, 24.), miss("Codex", "primary", after)]);
     assert_eq!(s.balance("Codex").0, Some(64.));
     assert!(s.note("Codex").unwrap().ends_with("probe failed"));
-    // A newer good reading clears an older failure.
+    // A newer good reading clears an older failure; its age stays.
+    // The event is one from Codex's own session file.
+    let own = Some("last run 23m ago".to_owned());
+    let aged = Some("read 23m ago".to_owned());
     s.db(&[codex(EARLY, 24.), miss("Codex", "primary", EARLY)]);
-    assert_eq!((s.balance("Codex").0, s.note("Codex")), (Some(64.), None));
+    assert_eq!((s.balance("Codex").0, s.note("Codex")), (Some(64.), own));
     assert!(read_at(&s.0, now())[0].probe_failed_at.is_none());
     // The second position, which this plan does not have, fails every time.
     s.events(&[]);
     s.db(&[codex(LATE, 36.), miss("Codex", "secondary", after)]);
-    assert_eq!((s.balance("Codex").0, s.note("Codex")), (Some(64.), None));
+    assert_eq!(
+        (s.balance("Codex").0, s.note("Codex")),
+        (Some(64.), aged.clone())
+    );
     // Also when the week was in the second position under an earlier plan.
     let old = row("Codex", "secondary", EARLY, 9., RESET);
     s.db(&[old, codex(LATE, 36.), miss("Codex", "secondary", after)]);
-    assert_eq!((s.balance("Codex").0, s.note("Codex")), (Some(64.), None));
+    assert_eq!(
+        (s.balance("Codex").0, s.note("Codex")),
+        (Some(64.), aged.clone())
+    );
 }
 
 #[test]
@@ -336,7 +338,8 @@ fn dollars_follow_the_same_rules() {
     let again = usd("OpenRouter", "2026-12-22T03:00:00Z", 41., "");
     s.events(&[opening, newest, refused, again]);
     let row = router();
-    assert_eq!((row.balance(), row.note(now())), ("$41.00".into(), None));
+    let note = Some("read 24m ago".to_owned());
+    assert_eq!((row.balance(), row.note(now())), ("$41.00".into(), note));
     assert!(row.probe_failed_at.is_none());
 }
 
@@ -381,7 +384,7 @@ fn every_command_reads_both_stores() {
     let report = GeminiAg.scan(&s.0, None).unwrap();
     assert_eq!(report.probes["Gemini-AG"].len(), 2);
     // Reports and the tuning schedule.
-    let records = crate::report::hourly::read_records(&s.0).unwrap();
+    let records = crate::report::hourly::read_records(&s.0).unwrap().unwrap();
     assert_eq!(
         crate::prompt::tune::quota_used(&records, "Codex", now()),
         Some(36.)
@@ -399,7 +402,7 @@ fn every_command_reads_both_stores() {
     assert_eq!(id("Gemini-AG"), None);
     // A state dir that holds only the database.
     fs::remove_dir_all(crate::store::ledger_dir(&s.0)).unwrap();
-    assert!(crate::report::hourly::read_records(&s.0).is_some());
+    assert!(crate::report::hourly::read_records(&s.0).unwrap().is_some());
     fs::remove_file(crate::store::ledger_db(&s.0)).unwrap();
-    assert!(crate::report::hourly::read_records(&s.0).is_none());
+    assert!(crate::report::hourly::read_records(&s.0).unwrap().is_none());
 }

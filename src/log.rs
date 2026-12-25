@@ -95,13 +95,9 @@ thread_local! {
     static LOG: RefCell<Option<Log>> = const { RefCell::new(None) };
 }
 
-fn machine() -> chrono::DateTime<chrono::Utc> {
-    std::time::SystemTime::now().into()
-}
-
 /// From here on this thread's lines up to `level` go to stderr.
 pub fn start(level: Level) {
-    set(level, Box::new(io::stderr()), machine);
+    set(level, Box::new(io::stderr()), crate::clock::now);
 }
 
 fn set(level: Level, out: Box<dyn Write>, now: fn() -> chrono::DateTime<chrono::Utc>) {
@@ -242,7 +238,8 @@ fn safe(text: &str) -> String {
             }
         })
         .collect();
-    plain(&words.join(" "))
+    // Then by the one list of what a secret is.
+    plain(&crate::secrets::blank(&words.join(" ")))
 }
 
 /// Runs `f` and returns what it printed at `level`, all at one fixed time.
@@ -345,6 +342,8 @@ mod tests {
             ("password: hunter2 refused", "password: [redacted] refused"),
             ("bad (sk-or-v1-9f8e)", "bad [redacted]"),
             ("bad 0123456789abcdef0123", "bad [redacted]"),
+            // What only the list of all secrets knows.
+            ("at https://me:pw@host", "at https://[redacted]@host"),
             ("first\nsecond", "first"),
             ("a\tb\u{1b}[2Jc", "a b [2Jc"),
         ] {
@@ -364,7 +363,7 @@ mod tests {
                 Err(io::ErrorKind::BrokenPipe.into())
             }
         }
-        set(Level::Trace, Box::new(Closed), machine);
+        set(Level::Trace, Box::new(Closed), crate::clock::now);
         say(Level::Error, "cli", || "exit code 1".into());
         LOG.with(|l| *l.borrow_mut() = None);
         // Without a log nothing is printed either.

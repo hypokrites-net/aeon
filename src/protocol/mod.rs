@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Aeon's orchestration protocol (T1464): A2A tasks and events, CDEvents
+//! Aeon's orchestration protocol: A2A tasks and events, CDEvents
 //! stages, all in CloudEvents envelopes. docs/PROTOCOL.md is the profile Aeon
-//! keeps of its own; nothing here reads planning.
+//! keeps of its own.
 //!
 //! - [`a2a`]: the dispatch task (`aeon run --a2a`, MCP `dispatch`), its
 //!   states, TaskStatusUpdateEvent and TaskArtifactUpdateEvent.
@@ -9,6 +9,7 @@
 //! - [`cloudevent`]: the envelope and its `lm*` extension attributes.
 //! - [`bus`]: where events go: Aeon's event log and liminal-net.
 //! - [`emit`]: one run's events, in order.
+//! - [`project`]: the name of a task's project, and the user's list of them.
 //! - [`recognise`]: what the monitor may show; the rest is stored only.
 use serde_json::{Value, json};
 
@@ -18,6 +19,7 @@ pub mod cdevents;
 pub mod cloudevent;
 pub mod dispatch;
 pub mod emit;
+pub mod project;
 pub mod recognise;
 
 /// The `liminal.*` fields as one A2A extension (AgentExtension.uri).
@@ -43,9 +45,12 @@ pub const TASK_METADATA: &[&str] = &[
     "liminal.model",
     "liminal.run",
     "liminal.command",
+    "liminal.orchestrator",
+    "liminal.for",
+    "liminal.title",
 ];
 
-/// Usage names (OpenTelemetry GenAI) and Aeon's own cost and remarks fields.
+/// Usage names (OpenTelemetry GenAI) and Aeon's own fields beside them.
 pub const USAGE_FIELDS: &[&str] = &[
     "gen_ai.request.model",
     "gen_ai.usage.input_tokens",
@@ -58,38 +63,14 @@ pub const USAGE_FIELDS: &[&str] = &[
     "liminal.remarks",
     "liminal.reason",
     "liminal.exit",
+    "liminal.reviewer",
+    "liminal.at",
 ];
-
-/// D102 projects; a sub-project may follow after a dot ("AI M&C.Aeon").
-pub const PROJECTS: &[&str] = &[
-    "Xiu",
-    "AI M&C",
-    "LIMINAL-NET",
-    "Charts",
-    "Integrator",
-    "Platform",
-    "Zeta",
-    "Skillz",
-    "linux-utilities",
-    "planning",
-];
-
-/// A D102 project name, or one of its sub-projects.
-pub fn valid_project(name: &str) -> bool {
-    let (root, sub) = match name.split_once('.') {
-        Some((r, s)) => (r, Some(s)),
-        None => (name, None),
-    };
-    PROJECTS.contains(&root)
-        && sub.is_none_or(|s| {
-            !s.is_empty() && s.len() <= 64 && !s.contains("::") && !s.chars().any(char::is_control)
-        })
-}
 
 /// `liminal.cost.kind` values.
 pub const COST_KINDS: &[&str] = &["exact", "plan-share", "api-estimate"];
 
-/// CloudEvents extension attributes (routing only).
+/// CloudEvents extension attributes: routing, and the name of the run.
 pub const EXTENSIONS: &[&str] = &[
     "lmtask",
     "lmproject",
@@ -98,6 +79,7 @@ pub const EXTENSIONS: &[&str] = &[
     "lmeffort",
     "lmrun",
     "lmpid",
+    "lmtitle",
 ];
 
 /// `aeon protocols`: the standards, versions and types Aeon understands.

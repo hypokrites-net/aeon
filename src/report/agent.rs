@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The `agent` report (A1-REPORTS): one agent's Pacific week through DAY
+//! The `agent` report: one agent's week (UTC) through DAY
 //! and DAY alone, with each run's verdict, outcome, landed lines and cost, the
-//! totals, and the A1-PROFILE work layer (roles, strongest and weakest
+//! totals, and the work layer (roles, strongest and weakest
 //! skills, failure modes) from [`crate::profile::build`].
 //!
 //! The agent rides in the report name: `aeon report agent --agent NAME`
@@ -9,7 +9,13 @@
 //! built files go to reports/agent@NAME/.
 
 use super::Report;
-use super::hourly::{agent_name, end_of_day, read_records, when};
+use super::hourly::{read_records, when};
+use super::page::{cell, esc, head, table};
+use super::records::charges;
+use crate::clock::end_of_day;
+use crate::history::ratio;
+use crate::names::agent_name;
+use crate::strike::{Left, Strikes};
 use chrono::NaiveDate;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,7 +39,7 @@ impl Report for AgentReport {
             .0
             .as_deref()
             .ok_or("report agent needs --agent NAME (or the name agent@NAME)")?;
-        let day = day.unwrap_or_else(|| crate::brief::pacific(std::time::SystemTime::now().into()));
+        let day = day.unwrap_or_else(crate::clock::today);
         document(root, who, day)
     }
     fn needs_args(&self) -> bool {
@@ -57,7 +63,7 @@ pub fn agents(records: &[Value]) -> BTreeSet<String> {
 /// WHO's current name when the ledger under ROOT knows it, else the error
 /// naming the agents it does know.
 pub fn resolve(root: &Path, who: &str) -> Result<String, String> {
-    let known = agents(&read_records(root).unwrap_or_default());
+    let known = agents(&read_records(root)?.unwrap_or_default());
     let name = agent_name(who);
     if known.contains(&name) {
         return Ok(name);
@@ -72,10 +78,6 @@ pub fn resolve(root: &Path, who: &str) -> Result<String, String> {
             list.join(", ")
         }
     ))
-}
-
-fn ratio(a: Option<f64>, b: f64) -> Option<f64> {
-    a.filter(|_| b != 0.0).map(|a| a / b)
 }
 
 // Match profile's failure signals, but count them within the report window.
@@ -109,7 +111,7 @@ fn stalled(event: &Value) -> bool {
     })
 }
 
-fn totals(rows: &[Value]) -> Value {
+fn totals(rows: &[Value], left: &Left) -> Value {
     let (mut landed, mut failed) = (0u64, 0u64);
     let (mut rework, mut stalls) = (0u64, 0u64);
     let (mut lines, mut usd) = (None::<f64>, None::<f64>);
@@ -132,23 +134,35 @@ fn totals(rows: &[Value]) -> Value {
             usd = Some(usd.unwrap_or(0.0) + c);
         }
     }
-    json!({
+    let mut doc = json!({
         "runs": rows.len(), "landed": landed, "failed": failed,
         "landed_rate": ratio(Some(landed as f64), rows.len() as f64),
         "rework_rounds": rework, "stalls": stalls,
         "verdicts": verdicts, "lines": lines, "usd": usd,
         "usd_per_task": ratio(usd, landed as f64),
         "usd_per_line": ratio(usd, lines.unwrap_or(0.0)),
-    })
+    });
+    left.note(&mut doc);
+    if rows.is_empty() && left.n > 0 {
+        doc["note"] = json!("not measured");
+    }
+    doc
 }
 
-/// Group by Pacific start date (first observed event for a missing start).
+/// Group by the UTC date of the start (first observed event for a missing start).
 /// Keep later evidence for that run through the end of DAY.
 pub fn document(root: &Path, who: &str, day: NaiveDate) -> Result<Value, String> {
     let who = resolve(root, who)?;
     let monday = super::weekly::monday(day);
     let until = end_of_day(day);
-    let records = read_records(root).unwrap_or_default();
+    let records = Strikes::load(root)?.keep(read_records(root)?.unwrap_or_default());
+    let left = |from: NaiveDate| {
+        Left::when(&records, |e| {
+            let at = e["at"].as_str().and_then(super::hourly::parse_time);
+            e["agent"].as_str().map(agent_name).as_deref() == Some(who.as_str())
+                && at.is_some_and(|t| t < until && t.date_naive() >= from)
+        })
+    };
     let agent_of: BTreeMap<&str, &str> = records
         .iter()
         .filter_map(|r| Some((r.get("run_id")?.as_str()?, r.get("agent")?.as_str()?)))
@@ -170,7 +184,7 @@ pub fn document(root: &Path, who: &str, day: NaiveDate) -> Result<Value, String>
         if owner != Some(who.as_str()) {
             continue;
         }
-        let date = crate::brief::pacific(ts);
+        let date = ts.date_naive();
         if r["event"] == "start" {
             dates.insert(id, date);
         } else {
@@ -212,19 +226,15 @@ pub fn document(root: &Path, who: &str, day: NaiveDate) -> Result<Value, String>
         match event {
             Some("start") => {
                 row.insert("start".into(), r["ts"].clone());
-                let role = match r.get("role").and_then(Value::as_str) {
-                    Some("test" | "tester") => "tester",
-                    Some("review" | "audit" | "auditor") => "auditor",
-                    Some("docs" | "ui" | "ui-docs") => "ui-docs",
-                    _ => "coder",
-                };
+                let role = crate::profile::role_name(r["role"].as_str());
                 row.insert("role".into(), json!(role));
             }
             Some("end") => {
                 row.insert("end".into(), r["ts"].clone());
-                for k in ["exit", "wall_s"] {
-                    if let Some(v) = get(k) {
-                        row.insert(k.into(), v);
+                let took = crate::profile::runs::seconds_field(r);
+                for (k, v) in [("exit", &r["exit"]), ("wall_s", took)] {
+                    if !v.is_null() {
+                        row.insert(k.into(), v.clone());
                     }
                 }
             }
@@ -250,9 +260,12 @@ pub fn document(root: &Path, who: &str, day: NaiveDate) -> Result<Value, String>
             }
             _ => {}
         }
-        if let Some(c) = r.get("cost_usd").and_then(Value::as_f64) {
-            let prev = row["usd"].as_f64().unwrap_or(0.0);
-            row.insert("usd".into(), json!(prev + c));
+    }
+    for c in charges(&records) {
+        if let Some(row) = c.run.and_then(|id| runs.get_mut(id))
+            && c.at < until
+        {
+            row.insert("usd".into(), json!(c.usd));
         }
     }
     let mut rows = Vec::new();
@@ -270,7 +283,6 @@ pub fn document(root: &Path, who: &str, day: NaiveDate) -> Result<Value, String>
     let inp = crate::profile::Inputs {
         ledger: crate::store::ledger_dir(root),
         benchmarks: crate::store::benchmarks(root),
-        bench: crate::store::bench(root),
     };
     let profile: Vec<Value> = crate::profile::build(&inp, Some(&who))
         .map_err(|e| format!("profile: {e}"))?["profiles"]
@@ -279,9 +291,13 @@ pub fn document(root: &Path, who: &str, day: NaiveDate) -> Result<Value, String>
         .flatten()
         .map(|p| {
             let w = &p["work"];
-            json!({"agent": p["agent"], "model": p["model"], "overall": w["overall"], "roles": w["roles"],
+            let mut row = json!({"agent": p["agent"], "model": p["model"], "overall": w["overall"], "roles": w["roles"],
                    "strongest": w["strongest"], "weakest": w["weakest"],
-                   "failure_modes": w["failure_modes"]})
+                   "failure_modes": w["failure_modes"]});
+            if let Some(out) = p.get("left_out") {
+                row["left_out"] = out.clone();
+            }
+            row
         })
         .collect();
 
@@ -290,57 +306,24 @@ pub fn document(root: &Path, who: &str, day: NaiveDate) -> Result<Value, String>
         "report": "agent",
         "agent": who,
         "date": day.to_string(),
-        "until": until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "until": crate::clock::seconds(until),
         "runs": rows,
         "week_start": monday.to_string(),
-        "totals": totals(&rows),
-        "day": {"runs": daily, "totals": totals(&daily)},
+        "totals": totals(&rows, &left(monday)),
+        "day": {"runs": daily, "totals": totals(&daily, &left(day))},
         "profile_scope": "all ledger records",
         "profile": profile,
     }))
 }
 
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
-fn cell(v: &Value) -> String {
-    match v {
-        Value::Null => "&ndash;".into(),
-        Value::Number(n) => match n.as_f64() {
-            Some(x) if x.fract() != 0.0 => format!("{x:.2}"),
-            _ => n.to_string(),
-        },
-        Value::String(s) => esc(s),
-        other => esc(&other.to_string()),
-    }
-}
-
-fn table(rows: &[Value], cols: &[&str]) -> String {
-    let mut h = String::from("<table><tr>");
-    for c in cols {
-        h += &format!("<th>{c}</th>");
-    }
-    h += "</tr>";
-    for r in rows {
-        h += "<tr>";
-        for c in cols {
-            h += &format!("<td>{}</td>", cell(&r[*c]));
-        }
-        h += "</tr>";
-    }
-    h + "</table>"
-}
-
 /// A static page (no JavaScript) of an agent data document.
 pub fn html(d: &Value) -> String {
     let who = cell(&d["agent"]);
-    let mut h = format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Agent {who}</title></head><body><h1>{who} ({}, Pacific)</h1>",
-        cell(&d["date"])
-    );
+    let mut h = head(&format!(
+        "Agent {}",
+        d["agent"].as_str().unwrap_or_default()
+    ));
+    h += &format!("<h1>{who} ({}, UTC)</h1>", cell(&d["date"]));
     for (label, t) in [
         (
             format!("Week from {}", cell(&d["week_start"])),
@@ -350,7 +333,7 @@ pub fn html(d: &Value) -> String {
     ] {
         h += &format!("<h2>{label}</h2>");
         h += &table(
-            std::slice::from_ref(t),
+            [t],
             &[
                 "runs",
                 "landed",
@@ -364,10 +347,16 @@ pub fn html(d: &Value) -> String {
                 "usd_per_line",
             ],
         );
+        for line in [
+            t["note"].as_str().map(str::to_owned),
+            crate::strike::line(&t["left_out"]),
+        ] {
+            h += &line.map_or(String::new(), |l| format!("<p>{}</p>", esc(&l)));
+        }
     }
     h += "<h2>Week-to-date runs</h2>";
     h += &table(
-        d["runs"].as_array().map_or(&[][..], Vec::as_slice),
+        d["runs"].as_array().into_iter().flatten(),
         &[
             "run_id",
             "task",
@@ -395,6 +384,9 @@ pub fn html(d: &Value) -> String {
             },
             cell(&p["weakest"])
         );
+        if let Some(line) = crate::strike::line(&p["left_out"]) {
+            h += &format!("<p>{}</p>", esc(&line));
+        }
         let roles: Vec<Value> = p["roles"]
             .as_object()
             .into_iter()
@@ -414,14 +406,14 @@ pub fn html(d: &Value) -> String {
     }
     h + "</body></html>\n"
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
 
     fn from_ledger(who: &str, ledger: &str) -> Result<Value, String> {
-        let root = std::env::temp_dir().join(format!("aeon-agent-{}-{who}", std::process::id()));
-        fs::create_dir(&root).unwrap();
+        let root = crate::scratch::test_dir(&format!("agent-{who}"));
         fs::create_dir(crate::store::ledger_dir(&root)).unwrap();
         fs::write(crate::store::ledger_dir(&root).join("a.jsonl"), ledger).unwrap();
         let result = AgentReport(Some(who.into())).data(&root, Some("2026-12-17".parse().unwrap()));
@@ -432,15 +424,15 @@ mod tests {
     fn fixture(who: &str) -> Result<Value, String> {
         from_ledger(
             who,
-            r#"{"ts":"2026-12-14T07:59:59Z","event":"start","run_id":"old","agent":"Grok"}
-{"ts":"2026-12-14T08:00:00Z","event":"start","run_id":"a","agent":"Grok CLI","model":"x"}
+            r#"{"ts":"2026-12-13T23:59:59Z","event":"start","run_id":"old","agent":"Grok"}
+{"ts":"2026-12-14T00:00:00Z","event":"start","run_id":"a","agent":"Grok CLI","model":"x"}
 {"ts":"2026-12-14T09:00:00Z","event":"end","run_id":"a","cost_usd":3}
 {"ts":"2026-12-14T10:00:00Z","event":"outcome","run_id":"a","result":"landed"}
-{"ts":"2026-12-17T08:00:00Z","event":"start","run_id":"b","agent":"Grok","model":"x","task":"<script>"}
-{"ts":"2026-12-17T09:00:00Z","event":"end","run_id":"b","cost_usd":1,"reason":"timeout"}
+{"ts":"2026-12-17T00:00:00Z","event":"start","run_id":"b","agent":"Grok","model":"x","task":"<script>"}
+{"ts":"2026-12-17T09:00:00Z","event":"end","run_id":"b","duration_s":60,"cost_usd":1,"reason":"timeout"}
 {"ts":"2026-12-17T10:00:00Z","event":"verdict","run_id":"b","rework_rounds":2}
 {"ts":"2026-12-17T11:00:00Z","event":"outcome","run_id":"b","result":"failed","rework_rounds":1,"reasons":["no progress"]}
-{"ts":"2026-12-18T08:00:00Z","event":"start","run_id":"future","agent":"Grok"}
+{"ts":"2026-12-18T00:00:00Z","event":"start","run_id":"future","agent":"Grok"}
 "#,
         )
     }
@@ -498,6 +490,7 @@ mod tests {
         assert_eq!(t["rework_rounds"], 2);
         assert_eq!(t["stalls"], 1);
         assert_eq!(d["day"]["runs"][0]["run_id"], "b");
+        assert_eq!(d["day"]["runs"][0]["wall_s"], 60);
         assert_eq!(d["day"]["totals"]["runs"], 1);
         assert_eq!(d["day"]["totals"]["landed_rate"], 0.0);
         assert!(d["day"]["totals"]["usd_per_task"].is_null());

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The `ledger` report: the A1-LEDGER L/10¢ document of
+//! The `ledger` report: the document of
 //! [`crate::ledger::report::report`], unchanged. `aeon ledger report` is its alias.
 
 use super::Report;
@@ -59,8 +59,7 @@ mod tests {
     /// The stored database is reported as it is, whatever day is asked for.
     #[test]
     fn data_is_the_ledger_document_for_any_day() {
-        let root = std::env::temp_dir().join(format!("aeon-report-ledger-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::scratch::test_dir("report-ledger");
         let ledger = crate::store::ledger_dir(&root);
         std::fs::create_dir_all(&ledger).unwrap();
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ledger-cost");

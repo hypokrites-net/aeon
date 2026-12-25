@@ -1,21 +1,17 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Manifest layouts for Microsoft-Windows-{Kernel-Process,Kernel-File,TCPIP}.
 //! Only decode known versions. Never infer a writer from a file name alone.
-use super::super::{
-    Collector, EtwRecord, Loss, Observation, ProcessScope, Record, Replay, Transfer,
-};
+use super::super::ProcessScope;
 use super::Event;
 use std::{
     collections::HashMap,
-    io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddrV6},
 };
 
 pub(super) const PROCESS: u128 = 0x22fb2cd6_0e7b_422b_a0c7_2fad1fd0e716;
 pub(super) const FILE: u128 = 0xedd08927_9cc4_4e65_b970_c2560fb5c289;
 pub(super) const TCP: u128 = 0x2f07e2ee_15db_40f1_90ef_9d7ba282188a;
 pub(super) const DNS: u128 = 0x1c95126e_7eea_49a9_a3fe_a378b03ddb4d;
-const CLASSIC_TCP: u128 = 0x9a280ac0_c8e0_11d1_84e2_00c04fb998a2;
 
 #[derive(Default)]
 pub(super) struct Decoder {
@@ -99,12 +95,22 @@ pub(super) fn system(
     }
 }
 
+impl ProcessScope {
+    fn fork(&mut self, pid: u32, parent: u32) {
+        if matches!(pid, 0 | u32::MAX) || pid == parent {
+            return;
+        }
+        // A start replaces any previously tracked generation of this PID.
+        self.exit(pid);
+        if self.contains(parent) && self.children.len() < 4096 {
+            self.retired.remove(&pid);
+            self.children.insert(pid);
+        }
+    }
+}
+
 impl Decoder {
     pub(super) fn scope(&mut self, pids: Vec<u32>) {
-        self.update_scope(pids);
-    }
-
-    fn update_scope(&mut self, pids: impl IntoIterator<Item = u32>) {
         self.scope.update(pids);
         self.paths.retain(|_, (pid, _)| self.scope.contains(*pid));
     }
@@ -196,139 +202,4 @@ impl Decoder {
             _ => None,
         }
     }
-
-    fn transfer(&self, opcode: u16, version: u8, width: usize, data: &[u8]) -> Option<Transfer> {
-        let (sending, address_len) = match (version, opcode) {
-            (2, 10) => (true, 4),
-            (2, 11) => (false, 4),
-            (2, 26) => (true, 16),
-            (2, 27) => (false, 16),
-            _ => return None,
-        };
-        let port_offset = 8 + 2 * address_len;
-        let send_timestamps = if sending { 8 } else { 0 };
-        if !matches!(width, 4 | 8) || data.len() != port_offset + 8 + send_timestamps + width {
-            return None;
-        }
-        let pid = word(data, 0)?;
-        let bytes = u64::from(word(data, 4)?);
-        if !self.scope.contains(pid) || bytes == 0 {
-            return None;
-        }
-        let (addr_offset, port_offset) = if sending {
-            (8, port_offset)
-        } else {
-            (8 + address_len, port_offset + 2)
-        };
-        let addr = &data[addr_offset..addr_offset + address_len];
-        let ip = if address_len == 4 {
-            IpAddr::from(<[u8; 4]>::try_from(addr).ok()?)
-        } else {
-            IpAddr::from(<[u8; 16]>::try_from(addr).ok()?)
-        };
-        let port = u16::from_be_bytes(data[port_offset..port_offset + 2].try_into().ok()?);
-        Some(Transfer {
-            pid,
-            proto: "tcp",
-            remote: SocketAddr::new(ip, port).to_string(),
-            sending,
-            bytes,
-        })
-    }
-}
-
-struct EtwReplay<I> {
-    entries: I,
-    decoder: Decoder,
-    counters: Loss,
-    new_sample: bool,
-}
-
-impl<'a, I: Iterator<Item = EtwRecord<'a>>> Replay<I> {
-    /// Decode provider payloads and trace statistics from a recording.
-    /// Neither construction nor polling opens a live ETW session.
-    pub fn etw(entries: I) -> impl Collector {
-        EtwReplay {
-            entries,
-            decoder: Decoder::default(),
-            counters: Loss::default(),
-            new_sample: true,
-        }
-    }
-}
-
-impl<'a, I: Iterator<Item = EtwRecord<'a>>> Collector for EtwReplay<I> {
-    fn start(&mut self, _: &Observation) -> io::Result<()> {
-        Ok(())
-    }
-
-    fn poll_record(&mut self, tree: &Observation) -> io::Result<Option<Record>> {
-        if self.new_sample {
-            self.decoder
-                .update_scope(tree.processes.iter().map(|p| p.pid));
-            self.new_sample = false;
-        }
-        let Some(entry) = self.entries.next() else {
-            return Ok(None);
-        };
-        let record = match entry {
-            EtwRecord::EndSample => {
-                self.new_sample = true;
-                return Ok(None);
-            }
-            EtwRecord::Loss {
-                events_lost,
-                realtime_buffers_lost,
-            } => {
-                let dropped_events = u64::from(events_lost);
-                let lost_buffers = u64::from(realtime_buffers_lost);
-                let decreasing =
-                    || io::Error::new(io::ErrorKind::InvalidData, "ETW loss counter decreased");
-                let delta = Loss {
-                    dropped_events: dropped_events
-                        .checked_sub(self.counters.dropped_events)
-                        .ok_or_else(decreasing)?,
-                    lost_buffers: lost_buffers
-                        .checked_sub(self.counters.lost_buffers)
-                        .ok_or_else(decreasing)?,
-                };
-                self.counters = Loss {
-                    dropped_events,
-                    lost_buffers,
-                };
-                if delta != Loss::default() {
-                    self.decoder.paths.clear();
-                    self.decoder.scope.children.clear();
-                }
-                Record::Loss(delta)
-            }
-            EtwRecord::Provider {
-                provider: CLASSIC_TCP,
-                id,
-                version,
-                width,
-                data,
-                ..
-            } => self
-                .decoder
-                .transfer(id, version, width, data)
-                .map_or(Record::Ignored, |transfer| {
-                    Record::Attributed(transfer.action())
-                }),
-            EtwRecord::Provider {
-                provider,
-                id,
-                version,
-                pid,
-                width,
-                data,
-            } => self
-                .decoder
-                .decode(provider, id, version, pid, width, data)
-                .map_or(Record::Ignored, |event| Record::Attributed(event.action())),
-        };
-        Ok(Some(record))
-    }
-
-    fn stop(&mut self) {}
 }

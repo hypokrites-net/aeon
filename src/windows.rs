@@ -1,28 +1,30 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Windows baseline. The source supplies a bounded, coherent view of one poll.
+use crate::recognition::unless_a_tool;
 use crate::{CpuTicks, HostSample, Pid, ProcessSample, Protocol, Snapshot, SocketRow, recognize};
+use std::collections::BTreeMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::time::Duration;
 
+#[derive(Clone, Default)]
 pub struct Process {
     pub pid: Pid,
     pub parent: Pid,
     pub image: String,
-    /// Parsed arguments after argv[0], if accessible (only two are needed).
-    pub args: Vec<String>,
     /// Full command data for candidate images (see `crate::candidate`).
     pub command: Option<crate::Command>,
     /// The same for a shell (`ProcessSample::shell`).
     pub shell: Option<crate::Command>,
-}
-
-/// All times are unsigned FILETIME values in 100 ns units.
-#[derive(Clone, Copy)]
-pub struct ProcessTimes {
-    pub creation: u64,
-    /// Both counters must be readable to contribute a CPU delta.
-    pub cpu: Option<CpuTicks>,
+    /// The start and the processor times in FILETIME units of 100 ns.
+    pub start: u64,
+    pub cpu: CpuTicks,
+    /// The working set, in bytes.
+    pub memory: u64,
+    pub handles: u32,
+    pub threads: u64,
+    /// Whether any thread is running, ready or standby.
+    pub runnable: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -97,27 +99,29 @@ impl OwnerRow {
     }
 }
 
-/// Bound enumeration and metadata at the source. Bind per-process reads to
-/// the snapshot lifetime and report denial, exit or truncation as errors.
+/// What Windows shows, read without opening a process where that is possible.
 pub trait WindowsSource {
     fn processes(&self) -> io::Result<Vec<Process>>;
-    fn times(&self, pid: Pid) -> io::Result<ProcessTimes>;
-    fn working_set_bytes(&self, pid: Pid) -> io::Result<u64>;
-    fn handle_count(&self, pid: Pid) -> io::Result<u32>;
+    /// When each process started that runs now.
+    fn starts(&self) -> io::Result<BTreeMap<Pid, u64>>;
     fn system_times(&self) -> io::Result<SystemTimes>;
     fn owners(&self, table: Table) -> io::Result<Vec<OwnerRow>>;
-    /// Per process: whether any thread is running, ready or standby, and
-    /// its thread count. A source that cannot read thread states leaves it empty.
-    fn runnable(&self) -> io::Result<std::collections::BTreeMap<Pid, (bool, u64)>> {
-        Ok(Default::default())
-    }
 }
 
-#[derive(Debug, Default)]
-pub struct Collection {
-    pub snapshot: Snapshot,
-    /// Toolhelp PIDs without a verifiable creation time.
-    pub skipped: Vec<Pid>,
+pub(crate) fn host(times: Option<SystemTimes>, logical_cpus: u32) -> HostSample {
+    let mut host = HostSample {
+        logical_cpus,
+        ..Default::default()
+    };
+    if let Some(t) = times {
+        // GetSystemTimes includes idle time in kernel time.
+        host.total = t.kernel.checked_add(t.user);
+        host.non_idle = t
+            .kernel
+            .checked_sub(t.idle)
+            .and_then(|k| k.checked_add(t.user));
+    }
+    host
 }
 
 /// A failed process listing is a gap. Reset the reducer before resuming.
@@ -126,20 +130,9 @@ pub fn collect(
     boot: u128,
     monotonic: Duration,
     logical_cpus: u32,
-) -> io::Result<Collection> {
+) -> io::Result<Snapshot> {
     let processes = source.processes()?;
-    let mut host = HostSample {
-        logical_cpus,
-        ..Default::default()
-    };
-    if let Ok(t) = source.system_times() {
-        // GetSystemTimes includes idle time in kernel time.
-        host.total = t.kernel.checked_add(t.user);
-        host.non_idle = t
-            .kernel
-            .checked_sub(t.idle)
-            .and_then(|k| k.checked_add(t.user));
-    }
+    let host = host(source.system_times().ok(), logical_cpus);
     let mut snapshot = Snapshot {
         boot,
         monotonic,
@@ -147,32 +140,26 @@ pub fn collect(
         host,
         ..Default::default()
     };
-    let runnable = source.runnable().unwrap_or_default();
-    let mut skipped = Vec::new();
     for p in processes {
-        if p.pid == 0 {
-            continue;
-        }
-        let Ok(times) = source.times(p.pid) else {
-            skipped.push(p.pid);
-            continue;
-        };
-        let args: Vec<_> = p.args.iter().take(2).map(String::as_str).collect();
+        let argv = p.command.iter().flat_map(|c| &c.argv);
+        let args: Vec<_> = argv.take(2).map(String::as_str).collect();
         snapshot.processes.insert(
             p.pid,
             ProcessSample {
                 parent: Some(p.parent),
-                start: times.creation,
+                start: p.start,
                 // Some programs are told apart only by their folder.
-                entry: recognize(&p.image, &args)
-                    .or_else(|| recognize(&p.command.as_ref()?.image, &args)),
-                cpu: times.cpu,
-                resident_bytes: source.working_set_bytes(p.pid).ok(),
-                open_resources: source.handle_count(p.pid).ok().map(u64::from),
+                entry: unless_a_tool(p.command.as_ref(), || {
+                    recognize(&p.image, &args)
+                        .or_else(|| recognize(&p.command.as_ref()?.image, &args))
+                }),
+                cpu: Some(p.cpu),
+                resident_bytes: Some(p.memory),
+                open_resources: Some(p.handles.into()),
                 command: p.command,
                 shell: p.shell,
-                runnable: runnable.get(&p.pid).map(|r| r.0),
-                threads: runnable.get(&p.pid).map(|r| r.1),
+                runnable: Some(p.runnable),
+                threads: Some(p.threads),
                 ..Default::default()
             },
         );
@@ -193,13 +180,11 @@ pub fn collect(
             }
         }
     }
-    snapshot.processes.retain(|&pid, process| {
-        // PID-only owner rows are unsafe to attach across a lifetime change.
-        if !source
-            .times(pid)
-            .is_ok_and(|end| end.creation == process.start)
-        {
-            skipped.push(pid);
+    // The rows of the tables name a process only by its number, which may have
+    // gone to another one meanwhile.
+    let starts = source.starts()?;
+    snapshot.processes.retain(|pid, process| {
+        if starts.get(pid) != Some(&process.start) {
             return false;
         }
         process.sockets_incomplete |= !complete;
@@ -208,7 +193,7 @@ pub fn collect(
         }
         true
     });
-    Ok(Collection { snapshot, skipped })
+    Ok(snapshot)
 }
 
 #[cfg(test)]

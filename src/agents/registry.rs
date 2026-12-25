@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Aeon's own agent registry (T1449): `agents.json` in Aeon's home
-//! (AEON_HOME, else the platform's config directory, overridden by
+//! Aeon's own agent registry: `agents.json` in Aeon's home
+//! (AEON_HOME, else the settings, else the platform's config directory, overridden by
 //! `--root`). Agents arrive built in, enrolled through the CLI or MCP, or
-//! discovered by watching the machine ([`observe`]). No entry leaves the
+//! discovered by watching the machine ([`Book::observe`]). No entry leaves the
 //! registry because its agent is not running; only `remove` takes one out.
-use chrono::{SecondsFormat, Utc};
+use crate::clock::{now, seconds};
+use crate::wrong_line;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    env,
     ffi::OsString,
-    fs::{self, File},
+    fs::File,
     io::{self, Read},
     path::{Path, PathBuf},
 };
@@ -54,6 +54,9 @@ pub struct Entry {
     /// The model·effort pairs that had a recorded instance ("?" = no effort).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub seen: BTreeMap<String, Vec<String>>,
+    /// No longer used: reports and profiles leave it out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub retired: bool,
 }
 
 impl Entry {
@@ -92,11 +95,6 @@ fn invalid(msg: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg.into())
 }
 
-fn now() -> String {
-    chrono::DateTime::<Utc>::from(std::time::SystemTime::now())
-        .to_rfc3339_opts(SecondsFormat::Secs, true)
-}
-
 pub fn valid_name(name: &str) -> io::Result<()> {
     if name.is_empty()
         || name.len() > 256
@@ -118,16 +116,23 @@ fn valid_host(host: &str) -> io::Result<()> {
     }
 }
 
-/// Aeon's home: AEON_HOME, else the platform's config dir for aeon.
+/// Aeon's home: AEON_HOME, else the folder that the settings name, else the
+/// platform's config dir for aeon.
 pub fn home() -> PathBuf {
-    home_with(|k| env::var_os(k))
+    let named = crate::settings::here().path("providers.registry");
+    home_with(crate::settings::var, named)
 }
 
-fn home_with(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+fn home_with(get: impl Fn(&str) -> Option<std::ffi::OsString>, named: Option<PathBuf>) -> PathBuf {
+    let var = get("AEON_HOME").filter(|v| !v.is_empty());
+    var.map(PathBuf::from)
+        .or(named)
+        .unwrap_or_else(|| usual(&get))
+}
+
+/// The platform's config dir for aeon.
+pub(crate) fn usual(get: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
     let var = |k: &str| get(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    if let Some(dir) = var("AEON_HOME") {
-        return dir;
-    }
     let base = if cfg!(windows) {
         var("APPDATA")
     } else if cfg!(target_os = "macos") {
@@ -169,7 +174,7 @@ fn read_map(path: &Path) -> io::Result<BTreeMap<String, Value>> {
         ));
     }
     let mut map: BTreeMap<String, Value> =
-        serde_json::from_slice(&bytes).map_err(|e| crate::store::at(path, e.into()))?;
+        serde_json::from_slice(&bytes).map_err(|e| crate::files::at(path, e.into()))?;
     if map.len() > MAX_AGENTS {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -180,10 +185,9 @@ fn read_map(path: &Path) -> io::Result<BTreeMap<String, Value>> {
     Ok(map)
 }
 
-/// The registry file of one home.
+/// The registry of one home.
 #[derive(Debug)]
 pub struct Book {
-    path: PathBuf,
     pub agents: BTreeMap<String, Entry>,
 }
 
@@ -202,16 +206,21 @@ impl Book {
         } else {
             builtins()
         };
-        Ok(Self { path, agents })
+        Ok(Self { agents })
     }
 
-    pub fn save(&self) -> io::Result<()> {
-        if let Some(dir) = self.path.parent() {
-            fs::create_dir_all(dir)?;
+    /// Change the registry of `home` and store it when that made a
+    /// difference. Whoever else changes it waits, so no entry gets lost.
+    pub fn change<T>(home: &Path, act: impl FnOnce(&mut Self) -> io::Result<T>) -> io::Result<T> {
+        let path = home.join(FILE);
+        let _one = crate::files::change(&path)?;
+        let mut book = Self::open(home)?;
+        let before = book.agents.clone();
+        let done = act(&mut book)?;
+        if book.agents != before {
+            crate::files::replace(&path, &crate::canonical::to_vec_pretty(&book.agents)?)?;
         }
-        let tmp = self.path.with_extension("json.tmp");
-        fs::write(&tmp, crate::canonical::to_vec_pretty(&self.agents)?)?;
-        fs::rename(&tmp, &self.path)
+        Ok(done)
     }
 
     pub fn add(&mut self, name: &str, mut entry: Entry) -> io::Result<()> {
@@ -221,7 +230,7 @@ impl Book {
             return Err(invalid(format!("{name} is already enrolled; use set")));
         }
         entry.source = Source::Enrolled;
-        entry.first_seen.get_or_insert_with(now);
+        entry.first_seen.get_or_insert_with(|| seconds(now()));
         self.agents.insert(name.into(), entry);
         Ok(())
     }
@@ -249,8 +258,7 @@ impl Book {
         Ok(self.agents.remove(&key).unwrap())
     }
 
-    /// Enrol every agent of a roster file the user names (planning's
-    /// models.json shape): new agents are added, known ones gain models.
+    /// Enrol every agent of a roster file the user names: new agents are added, known ones gain models.
     pub fn import(&mut self, file: &Path) -> io::Result<usize> {
         let mut count = 0;
         for (name, v) in read_map(file)? {
@@ -292,7 +300,7 @@ impl Book {
     ) -> io::Result<()> {
         valid_name(name)?;
         valid_host(host)?;
-        let at = now();
+        let at = seconds(now());
         let key = self.key(name).unwrap_or_else(|_| name.to_owned());
         let entry = self.agents.entry(key).or_insert_with(|| Entry {
             host: host.into(),
@@ -323,120 +331,6 @@ impl Book {
     }
 }
 
-/// Discovery's entry point: record a sighting in `home`'s registry.
-pub fn observe(
-    home: &Path,
-    name: &str,
-    host: &str,
-    model: Option<&str>,
-    effort: Option<&str>,
-    evidence: &str,
-) -> io::Result<()> {
-    let mut book = Book::open(home)?;
-    book.observe(name, host, model, effort, evidence)?;
-    book.save()
-}
-
-/// The model and effort an agent CLI was launched with, read from its argv.
-pub fn launch_pair(args: &[OsString]) -> (Option<String>, Option<String>) {
-    let args: Vec<_> = args
-        .iter()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-    let (mut model, mut effort) = (None, None);
-    for (i, a) in args.iter().enumerate() {
-        let next = || args.get(i + 1).cloned();
-        let (key, inline) = match a.split_once('=') {
-            Some((k, v)) if k.starts_with('-') => (k, Some(v.to_owned())),
-            _ => (a.as_str(), None),
-        };
-        match key {
-            "--model" | "-m" => model = inline.or_else(next),
-            "--effort" | "--reasoning-effort" => effort = inline.or_else(next),
-            "-c" | "--config" => {
-                if let Some(v) = next().and_then(|kv| {
-                    kv.strip_prefix("model_reasoning_effort=")
-                        .map(str::to_owned)
-                }) {
-                    effort = Some(v.trim_matches('"').to_owned());
-                }
-            }
-            _ => {}
-        }
-    }
-    (model, effort)
-}
-
-/// One OS event about a process: what the collector (ETW/WMI, eBPF or
-/// /proc; a later task) sees. Nothing here comes from a ledger.
-#[derive(Debug, Default, Clone)]
-pub struct ProcessEvent {
-    pub agent: String,
-    pub host: String,
-    pub pid: u32,
-    pub argv: Vec<OsString>,
-    pub cwd: Option<PathBuf>,
-    pub title: Option<String>,
-}
-
-/// A T#### task id from OS-visible process data: argv, then cwd, then title.
-pub fn task_from(event: &ProcessEvent) -> Option<String> {
-    fn find(text: &str) -> Option<String> {
-        let b = text.as_bytes();
-        (0..b.len()).find_map(|i| {
-            let start = b[i] == b'T' && (i == 0 || !b[i - 1].is_ascii_alphanumeric());
-            let digits = b[i + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
-            (start && (3..=6).contains(&digits)).then(|| {
-                let end = i + 1 + digits;
-                let tail = b[end..]
-                    .iter()
-                    .take_while(|c| c.is_ascii_lowercase())
-                    .count();
-                text[i..end + tail].to_owned()
-            })
-        })
-    }
-    event
-        .argv
-        .iter()
-        .find_map(|a| find(&a.to_string_lossy()))
-        .or_else(|| find(&event.cwd.as_ref()?.to_string_lossy()))
-        .or_else(|| find(event.title.as_deref()?))
-}
-
-impl Book {
-    /// Record an instance from an OS process event: model·effort from argv.
-    pub fn observe_process(&mut self, event: &ProcessEvent) -> io::Result<Option<String>> {
-        let (model, effort) = launch_pair(&event.argv);
-        let task = task_from(event);
-        let evidence = format!(
-            "pid {}{}",
-            event.pid,
-            task.as_deref()
-                .map(|t| format!(" task {t}"))
-                .unwrap_or_default()
-        );
-        self.observe(
-            &event.agent,
-            &event.host,
-            model.as_deref(),
-            effort.as_deref(),
-            &evidence,
-        )?;
-        Ok(task)
-    }
-}
-
-/// Agents with a recorded instance, for the view: name, host and the
-/// model·effort pairs that ran. Never-seen agents are left out.
-pub fn visible(agents: &BTreeMap<String, Entry>) -> Vec<(&str, &Entry)> {
-    agents
-        .iter()
-        .filter(|(_, e)| e.last_seen.is_some())
-        .map(|(n, e)| (n.as_str(), e))
-        .collect()
-}
-
 /// Fields `add` and `set` take; `None` leaves a field as it is.
 #[derive(Debug, Default, Clone)]
 pub struct Patch {
@@ -446,6 +340,7 @@ pub struct Patch {
     pub pairs: Vec<(String, Vec<String>)>,
     pub default: Option<String>,
     pub default_effort: Option<String>,
+    pub retired: Option<bool>,
 }
 
 impl Patch {
@@ -470,6 +365,7 @@ impl Patch {
         if let Some(e) = &self.default_effort {
             entry.default_effort = Some(e.clone());
         }
+        entry.retired = self.retired.unwrap_or(entry.retired);
     }
 
     pub fn entry(&self) -> Entry {
@@ -502,6 +398,7 @@ impl Patch {
             cli: s("cli"),
             default: s("default"),
             default_effort: s("default_effort"),
+            retired: args.get("retired").and_then(Value::as_bool),
             ..Self::default()
         };
         if let Some(models) = args.get("models") {
@@ -518,49 +415,35 @@ impl Patch {
 }
 
 fn line(name: &str, e: &Entry) -> String {
-    let pairs = e
-        .pair_list()
-        .into_iter()
-        .map(|(m, eff)| match eff {
-            Some(eff) => format!("{m}·{eff}"),
-            None => m,
-        })
-        .collect::<Vec<_>>();
-    format!(
-        "{name}  {}  {:?}  {}  last seen {}",
-        e.host,
-        e.source,
-        if pairs.is_empty() {
-            "–".into()
-        } else {
-            pairs.join(", ")
-        },
-        e.last_seen.as_deref().unwrap_or("–"),
-    )
-    .replace("Builtin", "builtin")
-    .replace("Enrolled", "enrolled")
-    .replace("Discovered", "discovered")
+    let pairs = e.pair_list().into_iter().map(|(m, effort)| match effort {
+        Some(effort) => format!("{m}·{effort}"),
+        None => m,
+    });
+    let mut pairs = pairs.collect::<Vec<_>>().join(", ");
+    if pairs.is_empty() {
+        pairs = "–".into();
+    }
+    let source = format!("{:?}", e.source).to_lowercase();
+    let retired = if e.retired { "  retired" } else { "" };
+    let seen = e.last_seen.as_deref().unwrap_or("–");
+    let host = &e.host;
+    format!("{name}  {host}  {source}  {pairs}  last seen {seen}{retired}")
 }
 
 /// `aeon agents add|set|remove|list|import ...`
 pub fn execute(args: Vec<OsString>) -> io::Result<String> {
-    let bad = || {
-        invalid(
-            "expected agents list [--json] | add NAME --host H [--cli C] [--model M]... [--pair MODEL=E1,E2]... [--default M] [--effort E] | set NAME [same flags] | remove NAME | import FILE  [--root DIR]",
-        )
-    };
     let mut words = Vec::new();
     for a in args {
-        words.push(a.into_string().map_err(|_| bad())?);
+        words.push(a.into_string().map_err(|_| wrong_line())?);
     }
     let mut it = words.into_iter();
-    let action = it.next().ok_or_else(bad)?;
+    let action = it.next().ok_or_else(wrong_line)?;
     let mut root = None;
     let mut json_out = false;
     let mut patch = Patch::default();
     let mut positional = Vec::new();
     while let Some(w) = it.next() {
-        let mut value = || it.next().ok_or_else(bad);
+        let mut value = || it.next().ok_or_else(wrong_line);
         match w.as_str() {
             "--root" => root = Some(PathBuf::from(value()?)),
             "--json" => json_out = true,
@@ -570,75 +453,58 @@ pub fn execute(args: Vec<OsString>) -> io::Result<String> {
             "--pair" => patch.pairs.push(Patch::pair(&value()?)?),
             "--default" => patch.default = Some(value()?),
             "--effort" => patch.default_effort = Some(value()?),
-            s if s.starts_with("--") => return Err(bad()),
+            "--retired" => {
+                patch.retired = Some(match value()?.as_str() {
+                    "yes" => true,
+                    "no" => false,
+                    _ => return Err(wrong_line()),
+                })
+            }
+            s if s.starts_with("--") => return Err(wrong_line()),
             _ => positional.push(w),
         }
     }
     let home = root.unwrap_or_else(home);
-    let mut book = Book::open(&home)?;
-    let one = |p: &[String]| match p {
-        [n] => Ok(n.clone()),
-        _ => Err(bad()),
+    if action == "list" && positional.is_empty() {
+        let book = Book::open(&home)?;
+        let lines: Vec<_> = book.agents.iter().map(|(n, e)| line(n, e)).collect();
+        return Ok(match json_out {
+            true => book.to_json().to_string(),
+            false => lines.join("\n"),
+        });
+    }
+    let [name] = positional.as_slice() else {
+        return Err(wrong_line());
     };
-    let done = match action.as_str() {
-        "list" if positional.is_empty() => {
-            return Ok(if json_out {
-                book.to_json().to_string()
-            } else {
-                book.agents
-                    .iter()
-                    .map(|(n, e)| line(n, e))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            });
-        }
-        "add" => {
-            let name = one(&positional)?;
-            book.add(&name, patch.entry())?;
-            format!("enrolled {name}")
-        }
-        "set" => {
-            let name = one(&positional)?;
-            book.set(&name, &patch)?;
-            format!("updated {name}")
-        }
-        "remove" => {
-            let name = one(&positional)?;
-            book.remove(&name)?;
-            format!("removed {name}")
-        }
-        "import" => {
-            let file = one(&positional)?;
-            format!("imported {} agents", book.import(Path::new(&file))?)
-        }
-        _ => return Err(bad()),
-    };
-    book.save()?;
-    Ok(done)
+    Book::change(&home, |book| {
+        Ok(match action.as_str() {
+            "add" => {
+                book.add(name, patch.entry())?;
+                format!("enrolled {name}")
+            }
+            "set" => {
+                book.set(name, &patch)?;
+                format!("updated {name}")
+            }
+            "remove" => {
+                book.remove(name)?;
+                format!("removed {name}")
+            }
+            "import" => format!("imported {} agents", book.import(Path::new(name))?),
+            _ => return Err(wrong_line()),
+        })
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
-    struct Temp(PathBuf);
+    struct Temp(crate::scratch::Scratch);
     impl Temp {
         fn new(tag: &str) -> Self {
-            let d = env::temp_dir().join(
-                format!(
-                    "aeon-registry-{tag}-{}-{:?}",
-                    std::process::id(),
-                    std::time::SystemTime::now()
-                )
-                .replace([':', ' ', '{', '}', ','], "_"),
-            );
-            fs::create_dir_all(&d).unwrap();
-            Self(d)
-        }
-    }
-    impl Drop for Temp {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            Self(crate::scratch::test_dir(&format!("registry-{tag}")))
         }
     }
     #[test]
@@ -649,77 +515,30 @@ mod tests {
         } else {
             t.0.clone()
         };
-        let home = |named: Option<&str>| {
-            home_with(|k| match k {
-                "AEON_HOME" => named.map(OsString::from),
-                "APPDATA" | "HOME" | "XDG_CONFIG_HOME" => Some(t.0.clone().into_os_string()),
-                _ => None,
-            })
+        let home = |named: Option<&str>, file: Option<&str>| {
+            home_with(
+                |k| match k {
+                    "AEON_HOME" => named.map(OsString::from),
+                    "APPDATA" | "HOME" | "XDG_CONFIG_HOME" => Some(t.0.clone().into_os_string()),
+                    _ => None,
+                },
+                file.map(PathBuf::from),
+            )
         };
-        assert_eq!(home(Some("new")), Path::new("new"));
+        assert_eq!(home(Some("new"), None), Path::new("new"));
+        assert_eq!(home(Some("new"), Some("file")), Path::new("new"));
         // An empty value counts as unset.
-        assert_eq!(home(Some("")), base.join("aeon"));
-        assert_eq!(home(None), base.join("aeon"));
+        assert_eq!(home(Some(""), Some("file")), Path::new("file"));
+        assert_eq!(home(Some(""), None), base.join("aeon"));
+        assert_eq!(home(None, None), base.join("aeon"));
         assert!(!base.join("aeon").exists());
     }
 
-    fn event(agent: &str, argv: &[&str], cwd: &str) -> ProcessEvent {
-        ProcessEvent {
-            agent: agent.into(),
-            host: "subscription".into(),
-            pid: 7,
-            argv: argv.iter().map(OsString::from).collect(),
-            cwd: Some(cwd.into()),
-            title: None,
-        }
-    }
-
     #[test]
-    fn never_seen_agents_are_hidden_and_seen_ones_stay() {
-        let t = Temp::new("visible");
-        let mut book = Book::open(&t.0).unwrap();
-        book.add(
-            "Nemotron-OR",
-            Patch {
-                host: Some("openrouter".into()),
-                ..Patch::default()
-            }
-            .entry(),
-        )
-        .unwrap();
-        assert!(visible(&book.agents).is_empty());
-        let codex = event(
-            "Codex",
-            &[
-                "codex",
-                "exec",
-                "-m",
-                "gpt-x",
-                "-c",
-                "model_reasoning_effort=\"high\"",
-            ],
-            "/w/wt-claude-T1449b",
-        );
-        assert_eq!(
-            book.observe_process(&codex).unwrap().as_deref(),
-            Some("T1449b")
-        );
-        book.save().unwrap();
-        // The process has exited; a reload still shows the agent and its pair.
-        let book = Book::open(&t.0).unwrap();
-        let shown = visible(&book.agents);
-        assert_eq!(shown.iter().map(|v| v.0).collect::<Vec<_>>(), ["Codex"]);
-        assert_eq!(shown[0].1.seen["gpt-x"], ["high"]);
-        assert_eq!(book.agents["Codex"].evidence, ["pid 7 task T1449b"]);
-        let grok: Vec<OsString> = ["--model=grok-4.7", "--effort", "xhigh"]
-            .iter()
-            .map(OsString::from)
-            .collect();
-        assert_eq!(
-            launch_pair(&grok),
-            (Some("grok-4.7".into()), Some("xhigh".into()))
-        );
-        assert_eq!(task_from(&event("X", &["x"], "/home/u")), None);
+    fn the_settings_name_the_folder_of_the_registry() {
+        let t = Temp::new("home-settings");
+        let _trial = crate::settings::tests::trial(&t.0, "[providers]\nregistry = ~/list");
+        assert_eq!(super::home(), t.0.join("list"));
     }
 
     fn run(home: &Path, args: &[&str]) -> io::Result<String> {
@@ -809,8 +628,14 @@ mod tests {
     #[test]
     fn observed_agent_persists_across_reload() {
         let t = Temp::new("observe");
-        observe(&t.0, "Seen", "local", Some("m1"), Some("high"), "pid 7").unwrap();
-        observe(&t.0, "Seen", "local", Some("m1"), Some("low"), "pid 7").unwrap();
+        let observe = |name: &str, host: &str, model, effort, evidence: &str| {
+            Book::change(&t.0, |book| {
+                book.observe(name, host, model, effort, evidence)
+            })
+            .unwrap()
+        };
+        observe("Seen", "local", Some("m1"), Some("high"), "pid 7");
+        observe("Seen", "local", Some("m1"), Some("low"), "pid 7");
         let book = Book::open(&t.0).unwrap();
         let seen = &book.agents["Seen"];
         assert_eq!(seen.source, Source::Discovered);
@@ -819,10 +644,65 @@ mod tests {
         assert_eq!(seen.evidence, ["pid 7"]);
         // Built-ins stay alongside and a known agent keeps its source.
         assert!(book.agents.contains_key("Claude"));
-        observe(&t.0, "claude", "subscription", None, None, "").unwrap();
+        observe("claude", "subscription", None, None, "");
         let book = Book::open(&t.0).unwrap();
         assert_eq!(book.agents["Claude"].source, Source::Builtin);
         assert!(book.agents["Claude"].last_seen.is_some());
         assert!(!book.agents.contains_key("claude"));
+    }
+
+    #[test]
+    fn those_who_change_it_at_once_lose_nothing() {
+        let t = Temp::new("at-once");
+        std::thread::scope(|s| {
+            for n in 0..8 {
+                let home = &t.0;
+                s.spawn(move || {
+                    let name = format!("A{n}");
+                    run(home, &["add", &name, "--host", "local"]).unwrap()
+                });
+            }
+        });
+        let book = Book::open(&t.0).unwrap();
+        assert!((0..8).all(|n| book.agents.contains_key(&format!("A{n}"))));
+        let here = || {
+            let mut names: Vec<_> = fs::read_dir(&t.0)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(here(), [FILE, "agents.json.lock"]);
+        // A file that cannot be read is no empty registry.
+        fs::write(t.0.join(FILE), "{").unwrap();
+        assert!(run(&t.0, &["add", "B", "--host", "local"]).is_err());
+        assert_eq!(fs::read(t.0.join(FILE)).unwrap(), b"{");
+    }
+
+    #[test]
+    fn an_agent_is_retired_and_taken_back() {
+        let t = Temp::new("retired");
+        let retired = || {
+            super::super::Registry::load(&t.0)
+                .unwrap()
+                .retired()
+                .join(" ")
+        };
+        run(&t.0, &["set", "grok", "--retired", "yes"]).unwrap();
+        assert_eq!(retired(), "Grok");
+        run(&t.0, &["set", "Grok", "--effort", "high"]).unwrap();
+        assert!(run(&t.0, &["list"]).unwrap().contains("  retired"));
+        assert!(run(&t.0, &["set", "Grok", "--retired", "maybe"]).is_err());
+        run(&t.0, &["set", "Grok", "--retired", "no"]).unwrap();
+        assert_eq!(retired(), "");
+        let asked = serde_json::json!({"name": "Grok", "retired": true});
+        let patch = Patch::from_json(asked.as_object().unwrap()).unwrap();
+        assert_eq!(patch.retired, Some(true));
+        assert!(
+            !fs::read_to_string(t.0.join(FILE))
+                .unwrap()
+                .contains("retired")
+        );
     }
 }

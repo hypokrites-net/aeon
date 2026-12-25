@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-ARCHIVE: keep live logs small without losing anything.
+//! Keep live logs small without losing anything.
 //!
 //! `ledger archive` packs closed records/*.jsonl files whose every record is
 //! confirmed in records.db (a `src` or `skip` row by file and line) into
@@ -11,6 +11,7 @@
 //! its count and sha256 match the original.
 
 use crate::bounded::{JSONL_MAX, STATE_MAX, read_text};
+pub use crate::chain::sha256;
 use chrono::{Datelike, NaiveDate};
 use flate2::{Compression, GzBuilder, bufread::GzDecoder};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -64,72 +65,6 @@ impl Report {
     }
 }
 
-// ---------------------------------------------------------------- sha256
-
-const K: [u32; 64] = [
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-];
-
-/// SHA-256 of `data` as lowercase hex (FIPS 180-4; no extra dependency).
-pub fn sha256(data: &[u8]) -> String {
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
-    }
-    msg.extend_from_slice(&((data.len() as u64).wrapping_mul(8)).to_be_bytes());
-    for block in msg.chunks(64) {
-        let mut w = [0u32; 64];
-        for t in 0..16 {
-            w[t] = u32::from_be_bytes(block[t * 4..t * 4 + 4].try_into().unwrap());
-        }
-        for t in 16..64 {
-            let s0 = w[t - 15].rotate_right(7) ^ w[t - 15].rotate_right(18) ^ (w[t - 15] >> 3);
-            let s1 = w[t - 2].rotate_right(17) ^ w[t - 2].rotate_right(19) ^ (w[t - 2] >> 10);
-            w[t] = w[t - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[t - 7])
-                .wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for t in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ (!e & g);
-            let t1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[t])
-                .wrapping_add(w[t]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
-        }
-        for (x, y) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
-            *x = x.wrapping_add(y);
-        }
-    }
-    h.iter().map(|x| format!("{x:08x}")).collect()
-}
-
 // ---------------------------------------------------------------- ledger
 
 /// Records in a file the way `db::import` counts them: non-empty lines.
@@ -146,7 +81,7 @@ pub const ARCHIVE_MAX: u64 = 4 * JSONL_MAX;
 
 /// Every gzip member of an archive as (file name from the header, bytes).
 /// A member that expands past [`JSONL_MAX`], or members past
-/// [`ARCHIVE_MAX`] together, are refused, never truncated (T1325).
+/// [`ARCHIVE_MAX`] together, are refused, never truncated.
 pub fn members(path: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     members_within(path, JSONL_MAX, ARCHIVE_MAX)
 }
@@ -204,42 +139,102 @@ fn members_within(
 /// may extend an archived copy after an interruption. Refuse divergent
 /// copies instead of silently discarding records from either one.
 pub fn sources(dir: &Path) -> Result<Vec<(String, String)>, String> {
-    sources_within(dir, JSONL_MAX, ARCHIVE_MAX)
+    gather(dir, JSONL_MAX, ARCHIVE_MAX, Err)
 }
 
-/// Bounded text read; a refusal already names the path.
-fn bounded(path: &Path, max: u64) -> Result<String, String> {
-    read_text(path, max).map_err(|e| match e.kind() {
-        io::ErrorKind::InvalidData => e.to_string(),
-        _ => format!("{}: {e}", path.display()),
+/// Why the ledger cannot be read. Without all of it nobody can say which runs
+/// count, so this stops a command; it is never taken for an empty ledger.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unread(pub String);
+
+impl From<Unread> for String {
+    fn from(why: Unread) -> Self {
+        why.0
+    }
+}
+
+impl From<Unread> for io::Error {
+    fn from(why: Unread) -> Self {
+        Self::other(why.0)
+    }
+}
+
+/// The records in DIR, a state dir's `records` folder: file names and texts,
+/// packed files like live ones. None while there is no such folder; a file
+/// that cannot be read is an error, never a gap.
+pub fn records(dir: &Path) -> Result<Vec<(String, String)>, Unread> {
+    match dir.try_exists() {
+        Ok(false) => Ok(Vec::new()),
+        _ => sources(dir).map_err(Unread),
+    }
+}
+
+/// [`records`] without the files that cannot be read, for a view of the
+/// newest readings: one bad file must not hide the others.
+pub(crate) fn readable(dir: &Path) -> Vec<(String, String)> {
+    gather(dir, JSONL_MAX, ARCHIVE_MAX, |_| Ok(())).unwrap_or_default()
+}
+
+/// A log of the ledger, whatever its size: it only grows, and what was
+/// written must stay readable.
+pub(crate) fn read_log(path: &Path) -> io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(decode(bytes))
+}
+
+/// Bytes that are not UTF-8 become as many that JSON does not allow: their
+/// line is no record, and every other line stays one and keeps its place.
+fn decode(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap_or_else(|e| {
+        let mut text = String::new();
+        for part in e.as_bytes().utf8_chunks() {
+            text += part.valid();
+            text.extend(part.invalid().iter().map(|_| '\u{1}'));
+        }
+        text
     })
 }
 
-fn sources_within(
+/// `failed` says whether to go on without a file that cannot be read.
+fn gather(
     dir: &Path,
-    file_max: u64,
+    member_max: u64,
     archive_max: u64,
+    failed: impl Fn(String) -> Result<(), String>,
 ) -> Result<Vec<(String, String)>, String> {
     let mut out: BTreeMap<String, String> = BTreeMap::new();
     // Read live first: a concurrent rollover publishes before unlinking.
     for path in list(dir, ".jsonl")? {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        let text = bounded(&path, file_max)?;
-        out.insert(name, text);
+        match read_log(&path) {
+            Ok(text) => drop(out.insert(name, text)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {} // just packed
+            Err(e) => failed(format!("{}: {e}", path.display()))?,
+        }
     }
     let arch = dir.join("archive");
-    if arch.try_exists().map_err(|e| e.to_string())? {
-        for path in list(&arch, ".jsonl.gz")? {
-            for (name, bytes) in members_within(&path, file_max, archive_max)? {
-                let text = String::from_utf8(bytes)
-                    .map_err(|_| format!("{}: {name} is not UTF-8", path.display()))?;
-                if let Some(live) = out.get(&name) {
-                    if !live.starts_with(&text) {
-                        return Err(format!("{}: conflicting copies of {name}", path.display()));
-                    }
-                } else {
-                    out.insert(name, text);
-                }
+    if !arch.try_exists().map_err(|e| e.to_string())? {
+        return Ok(out.into_iter().collect());
+    }
+    for path in list(&arch, ".jsonl.gz")? {
+        let members = match members_within(&path, member_max, archive_max) {
+            Ok(members) => members,
+            Err(why) => {
+                failed(why)?;
+                continue;
+            }
+        };
+        for (name, bytes) in members {
+            let text = decode(bytes);
+            match out.get(&name) {
+                Some(live) if live.starts_with(&text) => {}
+                Some(_) => failed(format!("{}: conflicting copies of {name}", path.display()))?,
+                None => drop(out.insert(name, text)),
             }
         }
     }
@@ -251,9 +246,7 @@ fn list(dir: &Path, suffix: &str) -> Result<Vec<PathBuf>, String> {
     let mut v = Vec::new();
     for entry in fs::read_dir(dir).map_err(err)? {
         let entry = entry.map_err(err)?;
-        if entry.file_name().to_string_lossy().ends_with(suffix)
-            && entry.file_type().map_err(err)?.is_file()
-        {
+        if entry.file_name().to_string_lossy().ends_with(suffix) {
             v.push(entry.path());
         }
     }
@@ -284,9 +277,7 @@ fn read_manifest(path: &Path) -> Result<Value, String> {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    crate::files::replace(path, bytes).map_err(|e| e.to_string())
 }
 
 /// Is every record of `name` (lines `lines`) a `src` or `skip` row? Returns
@@ -322,6 +313,7 @@ fn ledger(root: &Path, o: &Options, rep: &mut Report) -> Result<(), String> {
     }
     let mut files: Vec<(String, NaiveDate)> = list(&dir, ".jsonl")?
         .iter()
+        .filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()))
         .filter_map(|p| {
             let n = p.file_name()?.to_string_lossy().into_owned();
             dated(&n).map(|d| (n, d))
@@ -379,10 +371,13 @@ fn ledger(root: &Path, o: &Options, rep: &mut Report) -> Result<(), String> {
                 continue;
             }
         };
+        let err = |e: io::Error| format!("{}: {e}", path.display());
+        if source.metadata().map_err(err)?.len() > JSONL_MAX {
+            rep.kept.push(format!("records/{name}: too large to pack"));
+            continue;
+        }
         let mut bytes = Vec::new();
-        source
-            .read_to_end(&mut bytes)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        source.read_to_end(&mut bytes).map_err(err)?;
         if !bytes.is_empty() && !bytes.ends_with(b"\n") {
             rep.kept.push(format!("records/{name}: unfinished line"));
             continue;
@@ -459,7 +454,8 @@ fn ledger(root: &Path, o: &Options, rep: &mut Report) -> Result<(), String> {
                 if members(&tmp)? != before {
                     return Err(format!("{}: archive check failed", tmp.display()));
                 }
-                fs::rename(&tmp, &target).map_err(|e| format!("{}: {e}", target.display()))?;
+                crate::files::while_held(|| fs::rename(&tmp, &target))
+                    .map_err(|e| format!("{}: {e}", target.display()))?;
             }
         }
         let entry = json!({
@@ -673,7 +669,17 @@ fn prune(dir: &Path) {
 /// `ledger archive`: pack the ledger files and the log days that qualify.
 pub fn run(root: &Path, o: &Options) -> Result<Report, String> {
     let mut rep = Report::default();
-    ledger(root, o, &mut rep)?;
+    // A line that waits for its seal gets it here: no writer looks for new
+    // ones in an archive.
+    match o.dry_run {
+        true => ledger(root, o, &mut rep)?,
+        false => match crate::chain::seal(root) {
+            Ok(()) => ledger(root, o, &mut rep)?,
+            Err(why) => rep
+                .kept
+                .push(format!("records: lines are not sealed: {why}")),
+        },
+    }
     logs(root, o, &mut rep)?;
     Ok(rep)
 }
@@ -729,14 +735,7 @@ mod tests {
     const GZ: &str = "records/archive/2026-11.jsonl.gz";
 
     fn fixture(label: &str, test: impl FnOnce(&Path, &Options)) {
-        let root = std::env::temp_dir().join(format!(
-            "t816-{label}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::scratch::test_dir(&format!("t816-{label}"));
         let dir = crate::store::ledger_dir(&root);
         fs::create_dir_all(dir.join("archive")).unwrap();
         fs::write(dir.join(OLD), BODY).unwrap();
@@ -844,7 +843,7 @@ mod tests {
         });
     }
 
-    // T1325: bounded reads and capped decompression.
+    // Bounded reads and capped decompression.
     fn gz(members: &[(&str, &[u8])]) -> Vec<u8> {
         members
             .iter()
@@ -853,24 +852,69 @@ mod tests {
     }
 
     #[test]
-    fn oversize_or_non_utf8_live_files_are_refused() {
-        let dir = crate::bounded::scratch("t1325-live");
-        fs::write(dir.join("2026-12-01.jsonl"), "{\"a\":1}\n").unwrap();
-        assert_eq!(sources_within(&dir, 8, 64).unwrap().len(), 1);
-        let err = sources_within(&dir, 7, 64).unwrap_err();
-        assert!(
-            err.contains("2026-12-01.jsonl") && err.contains("over 7 bytes"),
-            "{err}"
-        );
-        fs::write(dir.join("2026-12-01.jsonl"), b"{\"a\":\"\xff\"}\n").unwrap();
-        let err = sources_within(&dir, 64, 64).unwrap_err();
-        assert!(err.contains("not UTF-8"), "{err}");
-        let _ = fs::remove_dir_all(dir);
+    fn a_line_that_is_not_utf8_is_no_record_and_moves_no_other() {
+        let dir = crate::bounded::scratch("records-bytes");
+        let raw = b"{\"a\":\"\xff\xc3\"}\n{\"a\":\"\xc3\xbc\"}\n";
+        fs::write(dir.join("records.jsonl"), raw).unwrap();
+        let text = records(&dir).unwrap().remove(0).1;
+        assert_eq!(text.len(), raw.len());
+        let lines: Vec<_> = text.lines().map(serde_json::from_str::<Value>).collect();
+        assert!(lines[0].is_err());
+        assert_eq!(lines[1].as_ref().unwrap()["a"], "ü");
+    }
+
+    /// The live log is never packed, so it must stay readable at any size.
+    #[test]
+    fn a_live_log_over_the_limit_of_other_files_is_read() {
+        let dir = crate::bounded::scratch("records-large");
+        let path = dir.join("records.jsonl");
+        fs::write(&path, "{\"a\":1}\n").unwrap();
+        // A hole: it takes no room on the disk.
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(JSONL_MAX + 1).unwrap();
+        let files = records(&dir).unwrap();
+        assert_eq!(files[0].1.len() as u64, JSONL_MAX + 1);
+        assert!(files[0].1.starts_with("{\"a\":1}\n"));
+    }
+
+    /// Packed, it could never be read again.
+    #[test]
+    fn a_file_past_the_limit_of_a_member_is_not_packed() {
+        let root = crate::bounded::scratch("records-too-large");
+        let dir = crate::store::ledger_dir(&root);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("2026-03-01.jsonl"), "{}\n").unwrap();
+        fs::write(dir.join("2026-01-01.jsonl"), "{}\n").unwrap();
+        super::super::db::build(&root).unwrap();
+        let old = dir.join("2026-01-01.jsonl");
+        let old = fs::OpenOptions::new().write(true).open(old).unwrap();
+        old.set_len(JSONL_MAX + 1).unwrap();
+        drop(old);
+        let options = Options {
+            older_than: 14,
+            dry_run: false,
+            today: "2026-03-02".parse().unwrap(),
+            archived_at: "now".into(),
+        };
+        let mut done = Report::default();
+        ledger(&root, &options, &mut done).unwrap();
+        assert_eq!(done.kept[0], "records/2026-01-01.jsonl: too large to pack");
+    }
+
+    #[test]
+    fn only_a_missing_folder_is_empty() {
+        let dir = crate::bounded::scratch("records-missing");
+        assert_eq!(records(&dir.join("records")).unwrap(), []);
+        fs::create_dir(dir.join("archive")).unwrap();
+        fs::write(dir.join("a.jsonl"), "{}\n").unwrap();
+        fs::write(dir.join("archive/2026-11.jsonl.gz"), "broken").unwrap();
+        assert!(records(&dir).is_err());
+        assert_eq!(readable(&dir), [("a.jsonl".into(), "{}\n".into())]);
     }
 
     #[test]
     fn a_member_expanding_past_its_limit_is_refused() {
-        let dir = crate::bounded::scratch("t1325-bomb");
+        let dir = crate::bounded::scratch("member-large");
         let path = dir.join("2026-11.jsonl.gz");
         let big = vec![b'x'; 4096];
         fs::write(&path, gz(&[("2026-11-01.jsonl", &big)])).unwrap();
@@ -881,12 +925,11 @@ mod tests {
             err.contains("member 2026-11-01.jsonl expands past 4095"),
             "{err}"
         );
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn members_together_past_the_archive_limit_are_refused() {
-        let dir = crate::bounded::scratch("t1325-total");
+        let dir = crate::bounded::scratch("members-large");
         let path = dir.join("2026-11.jsonl.gz");
         let day = vec![b'y'; 100];
         fs::write(
@@ -900,15 +943,14 @@ mod tests {
         // The archive half of sources applies the same limits.
         fs::create_dir_all(dir.join("archive")).unwrap();
         fs::rename(&path, dir.join("archive/2026-11.jsonl.gz")).unwrap();
-        assert!(sources_within(&dir, 100, 199).is_err());
-        let all = sources_within(&dir, 100, 200).unwrap();
+        assert!(gather(&dir, 100, 199, Err).is_err());
+        let all = gather(&dir, 100, 200, Err).unwrap();
         assert_eq!(all[1], ("2026-11-02.jsonl".into(), "y".repeat(100)));
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn a_manifest_must_be_a_small_regular_file() {
-        let dir = crate::bounded::scratch("t1325-manifest");
+        let dir = crate::bounded::scratch("manifest-odd");
         let path = dir.join("index.json");
         assert_eq!(read_manifest(&path).unwrap(), json!({"files": []}));
         fs::create_dir(&path).unwrap();
@@ -921,6 +963,5 @@ mod tests {
         assert!(err.contains("over"), "{err}");
         fs::write(&path, b"{\"files\":[\"\xff\"]}").unwrap();
         assert!(read_manifest(&path).unwrap_err().contains("not UTF-8"));
-        let _ = fs::remove_dir_all(dir);
     }
 }

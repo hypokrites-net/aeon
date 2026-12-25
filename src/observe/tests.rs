@@ -72,7 +72,6 @@ fn a_200ms_child_is_recorded_from_its_start_event() {
 fn unprivileged_scans_every_tick_and_says_so() {
     let mut c = Collector::new(Err(io::ErrorKind::PermissionDenied.into()), "admin");
     assert_eq!(c.status(), "Events off (needs admin): scanning every 2s");
-    assert!(!c.events_on());
     assert_eq!(c.tick(Some(&snapshot(&[codex(7)]))).len(), 1);
     // Still there: nothing new. Gone from the scan: gone from the view.
     assert!(c.tick(Some(&snapshot(&[codex(7)]))).is_empty());
@@ -138,14 +137,12 @@ fn a_closed_feed_falls_back_to_scanning() {
     let (tx, _, mut c) = feed();
     drop(tx);
     c.tick(None);
-    assert!(!c.events_on());
-    assert_eq!(c.status(), "Events off (needs admin): scanning every 2s");
+    assert_eq!(c.status(), "Events off (ETW ended): scanning every 2s");
 }
 
 #[test]
 fn recognised_agents_are_recorded_and_unknown_hosts_skipped() {
-    let home = std::env::temp_dir().join(format!("aeon-observe-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
+    let home = crate::scratch::test_dir("observe");
     let mut book = crate::agents::registry::Book::open(&home).unwrap();
     let mut c = Collector::new(Err(io::ErrorKind::PermissionDenied.into()), "admin");
     let mut found = c.tick(Some(&snapshot(&[codex(3)])));
@@ -159,14 +156,12 @@ fn recognised_agents_are_recorded_and_unknown_hosts_skipped() {
     assert!(entry.last_seen.is_some());
     assert!(entry.evidence.iter().any(|e| e == "pid 3 task T1454"));
     assert!(!book.agents.contains_key("Unknown-Agent"));
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]
 fn a_new_recognised_agent_enters_as_discovered_with_its_classified_host() {
     use crate::agents::registry::{Book, Source};
-    let home = std::env::temp_dir().join(format!("aeon-discover-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
+    let home = crate::scratch::test_dir("discover");
     let mut book = Book::open(&home).unwrap();
     book.agents.clear();
     let found = [Instance {
@@ -181,13 +176,11 @@ fn a_new_recognised_agent_enters_as_discovered_with_its_classified_host() {
     let e = &book.agents["GLM-OR"];
     assert_eq!(e.source, Source::Discovered);
     assert_eq!(e.host, "openrouter");
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]
 fn the_collector_feeds_the_instance_store_and_exits_clear_live() {
-    let dir = std::env::temp_dir().join(format!("aeon-obs-store-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::test_dir("obs-store");
     let mut st = crate::instances::Store::open(&dir).unwrap();
     let (tx, _, mut c) = feed();
     c.tick(Some(&Snapshot::default()));
@@ -204,7 +197,6 @@ fn the_collector_feeds_the_instance_store_and_exits_clear_live() {
     drop(st);
     let st = crate::instances::Store::open(&dir).unwrap();
     assert_eq!(st.agents().unwrap()[0].name, "Codex");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

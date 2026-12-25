@@ -108,12 +108,7 @@ pub fn grid(window: usize) -> Vec<Setting> {
 }
 
 pub fn default_for(tune: &Value, model: &str, row: &Value) -> Option<Setting> {
-    let role = match row["role"].as_str().unwrap_or("coder") {
-        "review" | "audit" | "auditor" => "reviewer",
-        "test" => "tester",
-        "ui" | "docs" => "ui-docs",
-        other => other,
-    };
+    let role = crate::profile::runs::role(row["role"].as_str().unwrap_or("coder"));
     serde_json::from_value::<Setting>(tune["prompt_best"][model][role].clone())
         .ok()
         .filter(|s| (1..=128_000).contains(&s.size))
@@ -126,22 +121,8 @@ pub fn dispatch(
     repo: Option<&Path>,
     window: usize,
 ) -> io::Result<Value> {
-    let repo = repo.unwrap_or(Path::new(".")).canonicalize()?;
-    let read = |name: &str| {
-        if !Path::new(name).components().all(|c| {
-            matches!(
-                c,
-                std::path::Component::Normal(_) | std::path::Component::CurDir
-            )
-        }) {
-            return Err(bad("prompt file outside repo"));
-        }
-        let path = repo.join(name).canonicalize()?;
-        if !path.starts_with(&repo) {
-            return Err(bad("prompt file outside repo"));
-        }
-        crate::bench::bounded(&path)
-    };
+    let repo = repo.unwrap_or(Path::new("."));
+    let read = |name: &str| crate::bench::bounded(&super::compile::in_repo(repo, name)?);
     let test_name = row["test"].as_str();
     let test = if setting.visible_test {
         test_name.map(read).transpose()?
@@ -406,6 +387,7 @@ mod tests {
         assert_eq!(get("coder", json!({})), Some(want));
         assert_eq!(get("coder", json!({"role":"coder"})), Some(want));
         for (alias, role) in [
+            ("code", "coder"),
             ("review", "reviewer"),
             ("audit", "reviewer"),
             ("auditor", "reviewer"),

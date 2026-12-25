@@ -2,10 +2,77 @@
 //! Persist local plan observations independently of dispatch records.
 use super::newest::{Newest, newest};
 use crate::sessions::Quota;
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use rusqlite::{Connection, params};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
+
+/// The records of what a run used of its plan, and of a plan that refused it.
+/// records.db keeps them in tables, made again from these.
+pub(crate) const EVENT: &str = "quota";
+pub(crate) const ERROR: &str = "quota-error";
+
+/// Write one of them to the ledger. The tables are filled also when that
+/// fails: a run goes on without either.
+fn log(root: &Path, event: Value) {
+    let Value::Object(event) = event else { return };
+    let fields: Map<_, _> = event.into_iter().filter(|(_, v)| !v.is_null()).collect();
+    if let Err(e) = crate::chain::append(root, crate::chain::Log::Records, fields) {
+        eprintln!("quota record: {e}");
+    }
+}
+
+/// Bring one of them into the tables. False when it is there already.
+pub(super) fn import(tx: &rusqlite::Transaction<'_>, v: &Value) -> rusqlite::Result<bool> {
+    let text = |v: &Value, k: &str| v[k].as_str().map(str::to_owned);
+    if v["event"] == ERROR {
+        return Ok(tx.execute(
+            "INSERT OR IGNORE INTO quota_error(error_id,agent,run_id,window,resets_at,matched_text)
+             VALUES(?,?,?,?,?,?)",
+            params![
+                text(v, "error_id"),
+                text(v, "agent"),
+                text(v, "run_id"),
+                text(v, "window"),
+                text(v, "resets_at"),
+                text(v, "matched_text")
+            ],
+        )? > 0);
+    }
+    let mut rows = 0;
+    for w in v["windows"].as_array().into_iter().flatten() {
+        rows += tx.execute(
+            "INSERT OR IGNORE INTO quota_dispatch(agent,window,observed_at,run_id,phase,source,missing_reason,reading_id)
+             VALUES(?,?,?,?,?,?,?,?)",
+            params![
+                text(v, "agent"),
+                text(w, "window"),
+                text(v, "ts"),
+                text(v, "run_id"),
+                text(v, "phase"),
+                text(w, "source"),
+                text(w, "missing"),
+                text(w, "reading_id")
+            ],
+        )?;
+        if let Some(used) = w["used_pct"].as_f64() {
+            tx.execute(
+                "INSERT OR IGNORE INTO quota(agent,window,observed_at,used_pct,resets_at,source)
+                 VALUES(?,?,?,?,?,?)",
+                params![
+                    text(w, "agent"),
+                    text(w, "window"),
+                    text(w, "observed_at"),
+                    used,
+                    text(w, "resets_at"),
+                    text(w, "source")
+                ],
+            )?;
+        }
+    }
+    Ok(rows > 0)
+}
 
 pub(super) fn local(root: &Path) -> Vec<Quota> {
     let mut rows = Vec::new();
@@ -69,6 +136,21 @@ impl Dispatch<'_> {
         root: &Path,
         windows: BTreeMap<&'static str, Result<Quota, &'static str>>,
     ) -> rusqlite::Result<BTreeMap<&'static str, String>> {
+        let kept: Vec<_> = windows
+            .iter()
+            .map(|(window, reading)| match reading {
+                Ok(q) => json!({"window": window, "agent": q.agent, "used_pct": q.used_pct,
+                    "resets_at": q.resets_at, "observed_at": q.observed_at, "source": q.source,
+                    "reading_id": q.reading_id()}),
+                Err(why) => json!({"window": window, "missing": why, "source": self.source,
+                    "reading_id": format!("missing:{}:{window}:{}", self.agent, self.observed_at)}),
+            })
+            .collect();
+        log(
+            root,
+            json!({"event": EVENT, "ts": self.observed_at, "agent": self.agent,
+                "run_id": self.run_id, "phase": self.phase, "windows": kept}),
+        );
         let mut conn = open(root)?;
         let tx = conn.transaction()?;
         let mut ids = BTreeMap::new();
@@ -102,10 +184,19 @@ pub(crate) fn record_error(
     root: &Path,
     error: &crate::agents::QuotaError,
 ) -> rusqlite::Result<String> {
+    let id = crate::chain::name();
+    log(
+        root,
+        json!({"event": ERROR, "error_id": id, "agent": error.agent, "run_id": error.run_id,
+            "window": error.window, "resets_at": error.resets_at,
+            "matched_text": error.matched_text,
+            "ts": crate::clock::millis(crate::clock::now())}),
+    );
     open(root)?.query_row(
-        "INSERT INTO quota_error(agent,run_id,window,resets_at,matched_text)
-         VALUES(?,?,?,?,?) RETURNING error_id",
+        "INSERT INTO quota_error(error_id,agent,run_id,window,resets_at,matched_text)
+         VALUES(?,?,?,?,?,?) RETURNING error_id",
         params![
+            id,
             error.agent,
             error.run_id,
             error.window,
@@ -120,7 +211,7 @@ pub(crate) fn record_error(
 /// never creating a database or running a scan. A row whose window is over
 /// carries `unavailable_since`, one with a later failed probe `probe_failed_at`.
 pub(crate) fn read(root: &Path) -> Vec<Quota> {
-    read_at(root, std::time::SystemTime::now().into())
+    read_at(root, crate::clock::now())
 }
 
 pub(crate) fn read_at(root: &Path, now: DateTime<Utc>) -> Vec<Quota> {
@@ -130,28 +221,24 @@ pub(crate) fn read_at(root: &Path, now: DateTime<Utc>) -> Vec<Quota> {
         .collect()
 }
 
-fn stamp(t: DateTime<Utc>) -> String {
-    t.to_rfc3339_opts(SecondsFormat::Nanos, true)
-}
-
 fn reading(agent: String, window: String, row: &Newest) -> Option<Quota> {
     let good = row.good.as_ref()?;
     Some(Quota {
         agent,
         window,
         used_pct: good.used_pct,
-        resets_at: good.reset.map(stamp),
-        observed_at: stamp(good.at),
+        resets_at: good.reset.map(crate::clock::nanos),
+        observed_at: crate::clock::nanos(good.at),
         source: good.source.clone(),
-        unavailable_since: row.unknown_since().map(stamp),
-        probe_failed_at: row.failed.map(stamp),
+        unavailable_since: row.unknown_since().map(crate::clock::nanos),
+        probe_failed_at: row.failed.map(crate::clock::nanos),
     })
 }
 
 pub fn report(root: &Path, as_json: bool) -> Result<String, String> {
     std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
     let rows = local(root);
-    refresh(root, &rows, as_json, std::time::SystemTime::now().into())
+    refresh(root, &rows, as_json, crate::clock::now())
         .map_err(|e| format!("{}: {e}", crate::store::ledger_db(root).display()))
 }
 
@@ -175,7 +262,10 @@ fn refresh(
     let ledger = crate::history::storage::read_ledger_lossy(root);
     let mut data = Vec::new();
     let mut lines = Vec::new();
+    let targets = crate::target::holding(&ledger, now);
     for ((agent, window), row) in newest(&ledger, now) {
+        // A target counts to the week, or to its own end before that.
+        let target = targets.get(&agent).filter(|_| window == "weekly");
         let Some(v) = reading(agent, window, &row) else {
             continue;
         };
@@ -197,7 +287,13 @@ fn refresh(
                 v.source
             ),
         });
+        if let (Some(target), Some(line)) = (target, lines.last_mut()) {
+            *line += &format!("; target {}", target.say(now));
+        }
         let mut json = serde_json::json!(v);
+        if let Some(target) = target {
+            json["target"] = target.json();
+        }
         let id = row.good.and_then(|g| g.id);
         json["reading_id"] = id.unwrap_or_else(|| v.reading_id()).into();
         data.push(json);
@@ -218,14 +314,7 @@ mod tests {
 
     #[test]
     fn quota_from_agent_logs_survives_rebuild() {
-        let root = std::env::temp_dir().join(format!(
-            "aeon-quota-{:?}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = crate::scratch::test_dir("quota");
         let now = "2026-12-18T03:00:00Z".parse().unwrap();
         for dir in ["logs", "sessions/2026/12/18", "records"] {
             fs::create_dir_all(root.join(dir)).unwrap();
@@ -309,10 +398,43 @@ mod tests {
     }
 
     #[test]
+    fn the_week_of_an_agent_with_a_target_names_it() {
+        let root = crate::scratch::test_dir("quota-target");
+        let records = [
+            r#"{"event":"probe","agent":"Codex","window":"weekly","used_pct":36,"resets_at":"2026-12-26T00:00:00Z","ts":"2026-12-22T03:00:00Z"}"#,
+            r#"{"event":"probe","agent":"Codex","window":"5h","used_pct":9,"resets_at":"2026-12-22T06:00:00Z","ts":"2026-12-22T03:00:00Z"}"#,
+            r#"{"event":"target","agent":"Codex","ends":"2026-12-23T00:00:00Z","use":99,"why":"pressed then","by":"planner","lmsig":"x y","ts":"2026-12-22T03:00:00Z"}"#,
+        ];
+        let file = crate::store::records_file(&root);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, records.join("\n") + "\n").unwrap();
+        let now = "2026-12-22T04:00:00Z".parse().unwrap();
+        let text = refresh(&root, &[], false, now).unwrap();
+        let of = |window: &str| {
+            text.lines()
+                .find(|l| l.contains(window))
+                .unwrap()
+                .to_owned()
+        };
+        assert!(of("weekly").contains("; target 99% until "), "{text}");
+        assert!(of("weekly").ends_with(", set by planner: pressed then"));
+        assert!(!of("5h").contains("target"));
+        let rows: Value = serde_json::from_str(&refresh(&root, &[], true, now).unwrap()).unwrap();
+        let of = |window: &str| {
+            let mut rows = rows.as_array().unwrap().iter();
+            rows.find(|r| r["window"] == window).unwrap()["target"].clone()
+        };
+        assert_eq!(of("5h"), Value::Null);
+        assert_eq!(of("weekly")["ends_effective"], "2026-12-23T00:00:00Z");
+        assert_eq!(
+            (&of("weekly")["use"], &of("weekly")["by"]),
+            (&json!(99), &json!("planner"))
+        );
+    }
+
+    #[test]
     fn the_report_says_why_a_reading_is_not_current() {
-        let root = std::env::temp_dir().join(format!("aeon-quota-why-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
+        let root = crate::scratch::test_dir("quota-why");
         let row = Quota {
             agent: "Codex".into(),
             window: "primary".into(),
@@ -385,10 +507,22 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// Whoever runs them: what their own tools left is in no test's records.db.
+    #[test]
+    fn no_test_reads_the_logs_of_the_account_that_runs_it() {
+        for agent in ["Codex", "Claude", "Grok", "Gemini-CLI"] {
+            let home = crate::agents::get(agent).unwrap().home().unwrap();
+            assert_eq!(home, crate::scratch::nowhere(), "{agent}");
+            assert!(!home.exists());
+        }
+        let root = crate::scratch::test_dir("quota-nowhere");
+        crate::ledger::db::build(&root).unwrap();
+        assert_eq!(local(&root).len(), 0);
+    }
+
     #[test]
     fn a_report_before_anything_was_recorded_makes_the_state_dir() {
-        let root = std::env::temp_dir().join(format!("aeon-quota-new-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        let root = crate::scratch::test_dir("quota-new");
         report(&root.join("state"), true).unwrap();
         assert!(crate::store::ledger_db(root.join("state")).is_file());
         fs::remove_dir_all(&root).unwrap();

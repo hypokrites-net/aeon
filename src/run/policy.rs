@@ -2,10 +2,18 @@
 //! Schema-1 run policies. Paths are lexical and interpreted on the logged OS.
 //! model_call.cost_usd and spend.cost_usd are charges. spend_usd and
 //! end.cost_usd are running totals, never added to the same charges twice.
-use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use crate::names::agent_name;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, BufReader, Read, Write};
+use std::path::Path;
+use std::time::SystemTime;
 
-pub type Flag = &'static str;
+pub(super) type Flag = &'static str;
+/// When a flag was raised, and what shows it; None where the run as a whole
+/// does.
+pub(super) type Evidence = (Option<u64>, Option<Value>);
 
 #[derive(Default)]
 pub struct Policy {
@@ -17,30 +25,21 @@ pub struct Policy {
     pub quota_cap_points: Option<f64>,
 }
 
-pub(super) fn forbidden(event: &serde_json::Map<String, Value>, rules: &[String]) -> bool {
-    let cmd = event
-        .get("command")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .trim_start();
-    let exe = event
-        .get("argv")
-        .and_then(|v| v[0].as_str())
+pub(super) fn forbidden(event: &Value, rules: &[String]) -> bool {
+    let cmd = event["command"].as_str().unwrap_or_default().trim_start();
+    let exe = event["argv"][0]
+        .as_str()
         .or_else(|| cmd.strip_prefix('"')?.split_once('"').map(|(name, _)| name))
         .or_else(|| cmd.split_whitespace().next())
         .unwrap_or_default();
-    let name = exe
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+    let name = crate::words::file_name(exe).to_ascii_lowercase();
     let matches_name = |word: &str| {
         name.eq_ignore_ascii_case(word)
             || name
                 .strip_suffix(".exe")
                 .is_some_and(|s| s.eq_ignore_ascii_case(word))
     };
-    let args = event.get("argv").and_then(Value::as_array);
+    let args = event["argv"].as_array();
     rules.iter().any(|rule| {
         let mut words = rule.split_whitespace();
         let argv_match = words.next().is_some_and(matches_name)
@@ -60,7 +59,7 @@ pub(super) fn forbidden(event: &serde_json::Map<String, Value>, rules: &[String]
     })
 }
 
-fn inside(root: &str, path: &str) -> bool {
+pub(super) fn inside(root: &str, path: &str) -> bool {
     let windows = root.as_bytes().get(1) == Some(&b':') || root.starts_with("\\");
     let normalize = |s: &str| {
         if windows {
@@ -97,25 +96,7 @@ fn inside(root: &str, path: &str) -> bool {
 }
 
 fn timestamp(value: &Value) -> Option<u64> {
-    chrono::DateTime::parse_from_rfc3339(value.as_str()?)
-        .ok()?
-        .timestamp_millis()
-        .try_into()
-        .ok()
-}
-
-#[derive(Default)]
-struct Evidence {
-    id: String,
-    agent: String,
-    cwd: String,
-    start: u64,
-    last_output: u64,
-    elapsed: u64,
-    duration: Option<u64>,
-    spend: Spend,
-    flags: BTreeSet<Flag>,
-    details: BTreeMap<Flag, (Option<u64>, Value)>,
+    super::log::millis(value.as_str()?)
 }
 
 #[derive(Default)]
@@ -126,12 +107,8 @@ pub(super) struct Spend {
 }
 
 impl Spend {
-    pub(super) fn apply(&mut self, kind: &str, a: &serde_json::Map<String, Value>) {
-        let cost = a
-            .get("cost_usd")
-            .and_then(Value::as_f64)
-            .unwrap_or_default()
-            .max(0.);
+    pub(super) fn apply(&mut self, kind: &str, a: &Value) {
+        let cost = a["cost_usd"].as_f64().unwrap_or_default().max(0.);
         if matches!(kind, "model_call" | "spend") && self.charges.is_finite() {
             // Compensated summation keeps repeated fractional charges at the cap.
             let increment = cost - self.rounding;
@@ -142,142 +119,17 @@ impl Spend {
         if kind == "end" {
             self.total = self.total.max(cost);
         }
-        self.total = self.total.max(
-            a.get("spend_usd")
-                .and_then(Value::as_f64)
-                .unwrap_or_default(),
-        );
+        let total = a["spend_usd"].as_f64().unwrap_or_default();
+        self.total = self.total.max(total);
     }
 
-    pub(super) fn exceeded(&self, p: &Policy) -> bool {
-        p.spend_cap_usd
-            .is_some_and(|cap| self.total > cap || self.charges > cap + cap * f64::EPSILON)
+    /// What shows that it is over the cap.
+    pub(super) fn over(&self, p: &Policy) -> Option<Value> {
+        let cap = p.spend_cap_usd?;
+        let over = self.total > cap || self.charges > cap + cap * f64::EPSILON;
+        over.then(|| json!({"spend_usd":self.total.max(self.charges),"cap_usd":cap}))
     }
 }
-
-impl Evidence {
-    fn flag(&mut self, kind: Flag, time: Option<u64>, evidence: Value) {
-        if self.flags.insert(kind) {
-            self.details.insert(kind, (time, evidence));
-        }
-    }
-
-    fn apply(&mut self, a: &Value, p: &Policy, action: usize) {
-        let Some(kind) = a["type"].as_str() else {
-            return;
-        };
-        let Some(id) = a["run_id"].as_str() else {
-            return;
-        };
-        if kind == "start" {
-            *self = Self {
-                id: id.into(),
-                agent: a["agent"].as_str().unwrap_or_default().into(),
-                cwd: a["cwd"].as_str().unwrap_or_default().into(),
-                start: timestamp(&a["ts"]).unwrap_or_default(),
-                ..Self::default()
-            };
-            if a["probation"] == true {
-                self.flags.insert("review_required");
-            }
-        }
-        if self.id.is_empty() || self.id != id {
-            return;
-        }
-        let time = timestamp(&a["ts"]);
-        if let Some(t) = time {
-            self.elapsed = self.elapsed.max(t.saturating_sub(self.start));
-        }
-        match kind {
-            "start" | "proc_start" if forbidden(a.as_object().unwrap(), &p.forbidden_commands) => {
-                self.flag(
-                    "forbidden_command",
-                    time,
-                    json!({"line":action,"type":kind}),
-                );
-            }
-            "net" if p.no_network_agents.contains(&self.agent) => {
-                self.flag("network", time, json!({"line":action,"type":kind}));
-            }
-            "file"
-                if a["op"] == "write"
-                    && !self.cwd.is_empty()
-                    && a["path"]
-                        .as_str()
-                        .is_some_and(|path| !inside(&self.cwd, path)) =>
-            {
-                self.flag(
-                    "outside_worktree",
-                    time,
-                    json!({"line":action,"type":kind,"op":"write"}),
-                );
-            }
-            "sample" | "resources" => {
-                self.last_output = self
-                    .last_output
-                    .max(a["last_output_ms"].as_u64().unwrap_or_default())
-            }
-            "end" => {
-                self.duration = a["duration_ms"].as_u64();
-                if a["stopped"] == true {
-                    self.flags.insert("stopped");
-                }
-            }
-            _ => (),
-        }
-        self.spend.apply(kind, a.as_object().unwrap());
-        if !self.flags.contains("spend_cap") && self.spend.exceeded(p) {
-            self.flag("spend_cap",time,json!({"spend_usd":self.spend.total.max(self.spend.charges),"cap_usd":p.spend_cap_usd}));
-        }
-    }
-
-    fn finish(&mut self, p: &Policy) -> Vec<Flag> {
-        let elapsed = self.duration.unwrap_or(self.elapsed);
-        let silence = elapsed.saturating_sub(self.last_output.saturating_sub(self.start));
-        if !self.flags.contains("stopped") && p.idle_minutes.is_some_and(|n| silence / 60000 >= n) {
-            self.flag(
-                "no_output",
-                None,
-                json!({"silence_ms":silence,"idle_minutes":p.idle_minutes}),
-            );
-        }
-        if p.max_duration_minutes
-            .is_some_and(|n| elapsed > n.saturating_mul(60000))
-        {
-            self.flag(
-                "duration_cap",
-                None,
-                json!({"elapsed_ms":elapsed,"max_duration_minutes":p.max_duration_minutes}),
-            );
-        }
-        self.flags.iter().copied().collect()
-    }
-}
-
-/// Evaluate one log through its last observation, without consulting a clock.
-pub fn check(actions: &[Value], policy: &Policy) -> Vec<Flag> {
-    let mut run = Evidence::default();
-    for (i, a) in actions.iter().enumerate() {
-        run.apply(a, policy, i + 1);
-    }
-    if run.id.is_empty() {
-        Vec::new()
-    } else {
-        run.finish(policy)
-    }
-}
-
-use super::{
-    log,
-    watchdog::{Limits, State},
-};
-use serde_json::json;
-use std::{
-    fs::{self, File},
-    io::{self, BufRead, BufReader, Read, Write},
-    path::Path,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
 
 /// Probation limits from Aeon's own tuning state (`state` is the state dir);
 /// the task's files come from the task row recorded there.
@@ -292,7 +144,7 @@ pub(super) fn prepare(req: &mut super::RunRequest, cwd: &Path, root: &Path) -> i
 /// reload); an error when probation forbids the task's files.
 pub(super) fn probation(req: &super::RunRequest, cwd: &Path, root: &Path) -> io::Result<bool> {
     let state = crate::prompt::ab::load_state(root)?;
-    let agent = crate::report::hourly::agent_name(&req.agent);
+    let agent = agent_name(&req.agent);
     let tune = &state["agents"][&agent]["tune"];
     if !tune["probation"].is_object() || tune["status"].as_str().is_some_and(|s| s != "probation") {
         return Ok(false);
@@ -406,11 +258,19 @@ impl Quotas {
         Ok(())
     }
 
-    pub(super) fn exceeded(&self, id: &str, agent: &str, end: Option<u64>, cap: f64) -> bool {
-        quota_pair(&self.ledger, id, agent, end).is_some_and(|(before, after, _)| {
-            // Compare after - before > cap without subtraction noise at e.g. 40.1 - 40.
-            after > before + cap
-        })
+    /// When and how far the run went over its share of the week.
+    pub(super) fn over(
+        &self,
+        id: &str,
+        agent: &str,
+        end: Option<u64>,
+        p: &Policy,
+    ) -> Option<Evidence> {
+        let cap = p.quota_cap_points?;
+        let (before, after, seen) = quota_pair(&self.ledger, id, agent, end)?;
+        let evidence = || json!({"before_pct":before,"after_pct":after,"cap_points":cap});
+        // Compare after - before > cap without subtraction noise at e.g. 40.1 - 40.
+        (after > before + cap).then(|| (Some(seen), Some(evidence())))
     }
 }
 
@@ -422,9 +282,9 @@ fn quota_pair(
 ) -> Option<(f64, f64, u64)> {
     let stages = ledger.runs.get(id)?;
     let start = stages.get("start")?;
-    let agent = crate::report::hourly::agent_name(agent);
+    let agent = agent_name(agent);
     if agent.is_empty()
-        || crate::report::hourly::agent_name(start["agent"].as_str()?) != agent
+        || agent_name(start["agent"].as_str()?) != agent
         || (!start["window"].is_null() && start["window"] != "weekly")
     {
         return None;
@@ -452,9 +312,7 @@ fn quota_pair(
         ledger
             .probes
             .iter()
-            .filter(|(pool, _)| {
-                pool.window == "weekly" && crate::report::hourly::agent_name(&pool.agent) == agent
-            })
+            .filter(|(pool, _)| pool.window == "weekly" && agent_name(&pool.agent) == agent)
             .flat_map(|(_, readings)| readings)
             .filter_map(|r| {
                 let seen = timestamp(r.get("observed_at").unwrap_or(&r["ts"]))?;
@@ -479,269 +337,13 @@ fn quota_pair(
     Some((before, after, seen))
 }
 
-fn epoch(time: SystemTime) -> u64 {
-    time.duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
-#[derive(Default)]
-struct Snapshot {
-    run: Evidence,
-    task: String,
-    limits: Limits,
-    pids: BTreeSet<u64>,
-    progress: u64,
-    stalled: bool,
-    reviewed: bool,
-    cpu: Option<u64>,
-    peak: Option<u64>,
-    exit: Option<i64>,
-    end: Option<u64>,
-    patterns: Vec<String>,
-    stop: Option<(String, String)>,
-}
-
-impl Snapshot {
-    fn apply(&mut self, a: &Value, p: &Policy, now: u64, line: usize) {
-        self.run.apply(a, p, line);
-        if self.run.id.is_empty() || a["run_id"] != self.run.id {
-            return;
-        }
-        match a["type"].as_str() {
-            Some("start") => {
-                *self = Self {
-                    run: std::mem::take(&mut self.run),
-                    task: a["task"].as_str().unwrap_or_default().into(),
-                    limits: Limits::lookup(
-                        a["role"].as_str().unwrap_or("code"),
-                        a["size"].as_str().unwrap_or("medium"),
-                    )
-                    .unwrap_or_default(),
-                    patterns: a["error_patterns"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|v| v.as_str().map(String::from))
-                        .collect(),
-                    ..Self::default()
-                };
-                self.run.start = timestamp(&a["ts"]).unwrap_or(now);
-                self.limits.probation = a["probation"] == true;
-            }
-            Some("proc_start") => {
-                if let Some(pid) = a["pid"].as_u64() {
-                    self.pids.insert(pid);
-                }
-            }
-            Some("sample" | "resources") => {
-                let cpu = a["cpu_ms"].as_u64();
-                if let Some(t) = timestamp(&a["last_progress"]) {
-                    self.progress = t;
-                } else if !self.stalled && cpu > self.cpu && cpu != Some(0) {
-                    self.progress = timestamp(&a["ts"]).unwrap_or(self.progress);
-                }
-                self.cpu = cpu;
-                self.peak = a["peak_memory"].as_u64();
-                self.stalled |= a["state"] == "stalled";
-            }
-            Some("verdict") => self.reviewed |= a["verdict"].is_string(),
-            Some("stop") => {
-                self.stop = a["requested_by"]
-                    .as_str()
-                    .zip(a["outcome"].as_str())
-                    .map(|(by, outcome)| (by.into(), outcome.into()));
-            }
-            Some("end") => {
-                self.exit = a["exit_code"].as_i64();
-                self.end = timestamp(&a["ts"]);
-                self.stalled |= a["reason"]
-                    .as_str()
-                    .is_some_and(|s| s.starts_with("stalled:"));
-                if a["timed_out"] == true {
-                    self.run.flags.insert("timed_out");
-                }
-            }
-            _ => (),
-        }
-    }
-
-    fn row(mut self, dir: &Path, p: &Policy, now: u64) -> io::Result<Value> {
-        let run = &mut self.run;
-        run.elapsed = now.saturating_sub(run.start);
-        let elapsed = run.duration.unwrap_or(run.elapsed);
-        let last = self.progress.max(run.start).max(run.last_output);
-        let ledger = dir.join("ledger.jsonl");
-        const MAX_LEDGER: u64 = 8 * 1024 * 1024;
-        if self.exit == Some(0)
-            && !self.reviewed
-            && ledger
-                .symlink_metadata()
-                .is_ok_and(|m| m.is_file() && m.len() <= MAX_LEDGER)
-        {
-            self.reviewed =
-                crate::ledger::read(BufReader::new(File::open(ledger)?.take(MAX_LEDGER)))?
-                    .runs
-                    .get(&run.id)
-                    .is_some_and(|r| r.contains_key("verdict"));
-        }
-        let state = if self.stalled {
-            State::Stalled("stalled: recorded")
-        } else if run.duration.is_some() {
-            State::ended(
-                self.exit,
-                self.reviewed,
-                now.saturating_sub(self.end.unwrap_or(run.start.saturating_add(elapsed))),
-            )
-        } else {
-            self.limits.state(elapsed, last - run.start)
-        };
-        let mut regular = true;
-        for name in ["stdout.log", "stderr.log"] {
-            match dir.join(name).symlink_metadata() {
-                Ok(m) if m.is_file() => {
-                    if m.len() > 0
-                        && let Ok(time) = m.modified()
-                    {
-                        run.last_output = run.last_output.max(epoch(time));
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-                _ => regular = false,
-            }
-        }
-        if regular
-            && run.duration.is_some()
-            && !self.patterns.is_empty()
-            && log::output_is_only_errors(dir, &self.patterns).unwrap_or(false)
-        {
-            run.flags.insert("all_model_calls_failed");
-        }
-        let last = log::timestamp(UNIX_EPOCH + Duration::from_millis(last.min(253402300799999)));
-        let state = if run.flags.contains("stopped") && !self.stalled {
-            "stopped"
-        } else {
-            state.name()
-        };
-        let flags = run.finish(p);
-        let details: Vec<_> = flags
-            .iter()
-            .map(|&kind| {
-                let detail = run.details.get(kind);
-                let time = detail
-                    .and_then(|d| d.0)
-                    .or(self.end)
-                    .unwrap_or_else(|| run.start.saturating_add(elapsed).min(253402300799999));
-                let evidence = detail.map(|d| &d.1);
-                flag_record(&run.id, &run.agent, &self.task, time, kind, evidence)
-            })
-            .collect();
-        let mut row = json!({"schema":1,"agent":crate::agent_name(&run.agent),"task":self.task,"run_id":run.id,
-            "state":state,"elapsed_ms":elapsed,"process_count":self.pids.len(),"cpu_ms":self.cpu,
-            "peak_memory":self.peak,"exit_code":self.exit,"last_progress":last,"flags":flags,"flag_details":details});
-        if let Some((by, outcome)) = self.stop {
-            row["requested_by"] = Value::String(by);
-            row["stop_outcome"] = Value::String(outcome);
-        }
-        Ok(row)
-    }
-}
-
-fn snapshot(
-    dir: &Path,
-    p: &Policy,
-    now: u64,
-    quotas: &Quotas,
-    mut observe: impl FnMut(&Value),
-) -> io::Result<Option<Value>> {
-    let mut reader = BufReader::new(File::open(dir.join("actions.jsonl"))?);
-    let mut row = Snapshot::default();
-    let mut buf = Vec::new();
-    let mut count = 0;
-    let mut line = 0;
-    loop {
-        line += 1;
-        buf.clear();
-        reader
-            .by_ref()
-            .take(log::MAX_LINE as u64 + 1)
-            .read_until(b'\n', &mut buf)?;
-        if buf.len() > log::MAX_LINE {
-            if !buf.ends_with(b"\n") {
-                reader.skip_until(b'\n')?;
-            }
-            continue;
-        }
-        if !buf.ends_with(b"\n") {
-            break;
-        }
-        if let Ok(a) = serde_json::from_slice::<Value>(&buf)
-            && a["schema"] == 1
-            && a["type"].is_string()
-            && a["run_id"].is_string()
-        {
-            count += 1;
-            if count > 200_000 {
-                return Err(io::Error::other("too many actions"));
-            }
-            row.apply(&a, p, now, line);
-            if a["run_id"] == row.run.id {
-                observe(&a);
-            }
-        }
-    }
-    if row.run.id.is_empty() {
-        return Ok(None);
-    }
-    if let Some(cap) = p.quota_cap_points
-        && let Some((before, after, seen)) =
-            quota_pair(&quotas.ledger, &row.run.id, &row.run.agent, row.end)
-        && after > before + cap
-    {
-        row.run.flag(
-            "quota_cap",
-            Some(seen),
-            json!({"before_pct":before,"after_pct":after,"cap_points":cap}),
-        );
-    }
-    row.row(dir, p, now).map(Some)
-}
-
 const MAX_FLAGS: u64 = 8 * 1024 * 1024;
 
-fn flag_record(
-    id: &str,
-    agent: &str,
-    task: &str,
-    time: u64,
-    kind: &str,
-    evidence: Option<&Value>,
-) -> Value {
-    let ts = log::timestamp(UNIX_EPOCH + Duration::from_millis(time));
-    json!({"schema":1,"event":"flag","ts":ts,"run_id":id,
-        "agent":crate::agent_name(agent),"task":task,"flag":kind,"kind":kind,
-        "evidence":evidence.unwrap_or(&json!({"source":"actions.jsonl","run_id":id}))})
-}
-
-pub(super) fn record_flags<'a>(
-    dir: &Path,
-    id: &str,
-    agent: &str,
-    task: &str,
-    now: u64,
-    flags: impl Iterator<Item = &'a str>,
-) -> io::Result<()> {
-    let records: Vec<_> = flags
-        .map(|kind| flag_record(id, agent, task, now, kind, None))
-        .collect();
-    append_flags(dir, id, &records)
-}
-
 // Serialize the read/check/append across concurrent runs and watch processes.
-fn append_flags(dir: &Path, id: &str, records: &[Value]) -> io::Result<()> {
+pub(super) fn append_flags(dir: &Path, id: &str, records: &[&Value]) -> io::Result<()> {
     let mut pending: BTreeMap<_, _> = records
         .iter()
-        .map(|r| (r["flag"].as_str().unwrap(), r))
+        .map(|r| (r["flag"].as_str().unwrap_or_default(), *r))
         .collect();
     if pending.is_empty() {
         return Ok(());
@@ -789,7 +391,7 @@ pub(crate) fn flag_sources(root: &Path) -> io::Result<Vec<(String, String)>> {
     if !logs.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return Ok(sources);
     }
-    for dir in dirs_with(&logs, "flags.jsonl")? {
+    for dir in super::evaluate::dirs_with(&logs, "flags.jsonl", |_, e| Err(e))? {
         let path = dir.join("flags.jsonl");
         if !path
             .symlink_metadata()
@@ -812,90 +414,15 @@ pub(crate) fn flag_sources(root: &Path) -> io::Result<Vec<(String, String)>> {
     Ok(sources)
 }
 
-pub(crate) fn runs(root: &Path, config: Option<&Path>, out: impl Write) -> io::Result<()> {
-    runs_in(root, &crate::store::default_root(), config, out)
-}
-
-/// [`runs`] with quota readings from the state dir `state`.
-pub(crate) fn runs_in(
-    root: &Path,
-    state: &Path,
-    config: Option<&Path>,
-    mut out: impl Write,
-) -> io::Result<()> {
-    let p = config.map(Policy::load).transpose()?.unwrap_or_default();
-    let now = epoch(SystemTime::now());
-    let mut quotas = Quotas::default();
-    if p.quota_cap_points.is_some() {
-        quotas.refresh(state)?;
-    }
-    let mut rows = Vec::new();
-    for dir in log_dirs(root)? {
-        if let Some(row) = snapshot(&dir, &p, now, &quotas, |_| {})? {
-            append_flags(
-                &dir,
-                row["run_id"].as_str().unwrap(),
-                row["flag_details"].as_array().unwrap(),
-            )?;
-            rows.push(row);
-        }
-    }
-    crate::canonical::to_writer(&mut out, &rows)?;
-    writeln!(out)
-}
-
-pub(crate) fn inspect(dir: &Path, observe: impl FnMut(&Value)) -> io::Result<Option<Value>> {
-    snapshot(
-        dir,
-        &Policy::default(),
-        epoch(SystemTime::now()),
-        &Quotas::default(),
-        observe,
-    )
-}
-
-/// The entries of a run log folder, or an error naming it and the flag that
-/// chooses it.
-pub(super) fn read_logs(dir: &Path) -> io::Result<fs::ReadDir> {
-    fs::read_dir(dir).map_err(|e| {
-        let text = format!("{}: {e} (--root names the run log folder)", dir.display());
-        io::Error::new(e.kind(), text)
-    })
-}
-
-pub(crate) fn log_dirs(root: &Path) -> io::Result<BTreeSet<std::path::PathBuf>> {
-    dirs_with(root, "actions.jsonl")
-}
-
-fn dirs_with(root: &Path, name: &str) -> io::Result<BTreeSet<std::path::PathBuf>> {
-    let mut stack = vec![root.to_owned()];
-    let mut dirs = BTreeSet::new();
-    let mut count = 0;
-    while let Some(dir) = stack.pop() {
-        for entry in read_logs(&dir)? {
-            count += 1;
-            if count > 100_000 {
-                return Err(io::Error::other("too many log entries"));
-            }
-            let entry = entry?;
-            let ty = entry.file_type()?;
-            if ty.is_dir() {
-                stack.push(entry.path());
-            } else if ty.is_file() && entry.file_name() == name {
-                dirs.insert(dir.clone());
-            }
-        }
-    }
-    Ok(dirs)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run::evaluate::tests::{check, printed};
+    use crate::run::log;
+    use crate::run::watchdog::{Limits, State};
 
     fn policy_log(action: Value, duration: u64, after: u64, expected: Option<(&str, Value)>) {
-        let root =
-            std::env::temp_dir().join(format!("policy-{}", super::super::supervise::generation()));
+        let root = crate::scratch::test_dir("policy");
         fs::create_dir_all(crate::store::ledger_dir(&root)).unwrap();
         let config = root.join("policy.json");
         fs::write(
@@ -930,9 +457,7 @@ mod tests {
         }
         drop(log);
         drop(ledger);
-        let mut out = Vec::new();
-        runs_in(&root, &root, Some(&config), &mut out).unwrap();
-        let rows: Value = serde_json::from_slice(&out).unwrap();
+        let rows = printed(&root, &root, Some(&config));
         let path = root.join("flags.jsonl");
         if let Some((kind, evidence)) = expected {
             assert_eq!(rows[0]["flags"], json!([kind]));
@@ -1027,9 +552,7 @@ mod tests {
     }
 
     fn dispatch_with_queue(active: bool, queued: &[&str]) -> io::Result<(Limits, Value)> {
-        let root =
-            std::env::temp_dir().join(format!("t717-{}", crate::run::supervise::generation()));
-        fs::create_dir(&root)?;
+        let root = crate::scratch::test_dir("t717");
         let tune = json!({"status":"probation","model":"m","probation":{"tier":"T2",
             "limits":{"stall_minutes":15,"cross_repo":false,"review":"every"}}});
         let mut state = json!({"agents":{"Other":{"tune":tune}}});
@@ -1062,7 +585,7 @@ mod tests {
         let result = prepare(&mut req, &cwd, &root).and_then(|()| {
             let path = req.log_dir.join("actions.jsonl");
             let mut log = log::ActionLog::create(&path, "id")?;
-            crate::run::write_start(&mut log, &req, &[], &cwd, "none", 0)?;
+            crate::run::write_start(&mut log, &req, &cwd, "none", 0)?;
             drop(log);
             Ok((
                 req.limits,
@@ -1076,8 +599,8 @@ mod tests {
     #[test]
     fn probation_stalls_after_fifteen_minutes_without_progress() {
         let (live, start) = dispatch(true, "src/a src/b").unwrap();
-        let mut replay = Snapshot::default();
-        replay.apply(&start, &Policy::default(), 0, 1);
+        let mut replay = crate::run::evaluate::Run::default();
+        replay.apply(&start, &Policy::default(), 1);
         for limits in [live, replay.limits] {
             assert_eq!(limits.state(900_000, 1), State::Quiet);
             assert_eq!(
@@ -1235,7 +758,11 @@ mod tests {
             end["quota_before_pct"] = json!(before);
             quotas.ledger =
                 crate::ledger::read(format!("{start}\n{end}\n{later}\n").as_bytes()).unwrap();
-            assert_eq!(quotas.exceeded("r", "Codex", None, 0.1), expected);
+            let p = Policy {
+                quota_cap_points: Some(0.1),
+                ..Policy::default()
+            };
+            assert_eq!(quotas.over("r", "Codex", None, &p).is_some(), expected);
         }
     }
 
@@ -1257,11 +784,7 @@ mod tests {
 
     #[test]
     fn runs_json_applies_policy_to_each_log() {
-        let root = std::env::temp_dir().join(format!(
-            "aeon-policy-{}",
-            super::super::supervise::generation()
-        ));
-        fs::create_dir(&root).unwrap();
+        let root = crate::scratch::test_dir("policy");
         let config = root.join("policy.json");
         fs::write(
             &config,
@@ -1286,9 +809,8 @@ mod tests {
                 writeln!(file, "{event}").unwrap();
             }
         }
-        let mut out = Vec::new();
-        runs_in(&root, &root, Some(&config), &mut out).unwrap();
-        runs_in(&root, &root, Some(&config), io::sink()).unwrap();
+        printed(&root, &root, Some(&config));
+        let rows = printed(&root, &root, Some(&config));
         let records = fs::read_to_string(root.join("a/flags.jsonl")).unwrap();
         let events: Vec<Value> = records
             .lines()
@@ -1302,10 +824,20 @@ mod tests {
             1
         );
         fs::remove_dir_all(root).unwrap();
-        let rows: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(rows[0]["flags"], json!(["spend_cap", "stopped"]));
         assert_eq!(rows[1]["flags"], json!(["stopped"]));
         assert_eq!(rows[1]["cpu_ms"], 42);
         assert_eq!(rows[1]["state"], "stopped");
+    }
+
+    #[test]
+    fn a_path_is_told_by_its_parts_and_a_program_by_its_place() {
+        assert!(inside("repo", "src/../file"));
+        assert!(!inside("repo", "../repo2/file"));
+        let rules = ["tool".to_owned()];
+        let event =
+            json!({"command":"dir with spaces/tool.exe a","argv":["dir with spaces/tool.exe","a"]});
+        assert!(forbidden(&event, &rules));
+        assert!(!forbidden(&json!({"command":"toolbox tool"}), &rules));
     }
 }

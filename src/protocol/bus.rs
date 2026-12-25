@@ -6,12 +6,11 @@
 //! liminal-net a publisher reaches `aeon-events` in the `aeon` scope and
 //! requests `publish` with the event; when no subscriber is listening the
 //! event is in the log only.
-use crate::canonical;
 use liminal_net::node::scope_text;
 use liminal_net::{Call, Hillock, Interface, Map, NetError, Node, NodeConfig, NodeError, Target};
 use serde_json::Value;
-use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Write};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -44,22 +43,39 @@ pub fn log_path() -> io::Result<PathBuf> {
     Ok(crate::history::storage::state_dir()?.join("events.jsonl"))
 }
 
-/// Appends each event as one canonical JSON line.
+/// Appends each event as one canonical JSON line, in the chain of the state
+/// dir the log lies in ([`crate::chain`]).
 pub struct EventLog(pub PathBuf);
 
 impl Sink for EventLog {
     fn publish(&mut self, event: &Value) -> io::Result<()> {
-        if let Some(dir) = self.0.parent().filter(|d| !d.as_os_str().is_empty()) {
-            fs::create_dir_all(dir)?;
+        let state = self.0.parent().unwrap_or(Path::new(""));
+        crate::chain::append_value(state, crate::chain::Log::Events, event)
+    }
+}
+
+/// [`EventLog`] for the runs of this machine: how a run ended is signed by
+/// the machine, with the agent and the model that did the work.
+pub(crate) struct Signed {
+    pub path: PathBuf,
+    pub keys: std::sync::Arc<dyn crate::sign::Keys>,
+}
+
+impl Sink for Signed {
+    fn publish(&mut self, event: &Value) -> io::Result<()> {
+        let state = self.path.parent().unwrap_or(Path::new(""));
+        let log = crate::chain::Log::Events;
+        match event {
+            Value::Object(map) if crate::identity::is_result(event) => {
+                // The key is there, or made, before the ledger is locked.
+                let machine = crate::identity::machine(state, &*self.keys);
+                crate::chain::append_signed(state, log, map.clone(), &|text| match &machine {
+                    Ok(machine) => machine.sign(text),
+                    Err(why) => Err(why.clone()),
+                })
+            }
+            _ => crate::chain::append_value(state, log, event),
         }
-        let mut line = canonical::to_string(event).map_err(io::Error::other)?;
-        line.push('\n');
-        // One write per line, so concurrent appenders never interleave a line.
-        File::options()
-            .create(true)
-            .append(true)
-            .open(&self.0)?
-            .write_all(line.as_bytes())
     }
 }
 
@@ -271,17 +287,11 @@ pub(crate) mod testing {
     use super::*;
     use liminal_net::Timing;
 
-    pub(crate) struct Scratch(pub(crate) PathBuf);
+    pub(crate) struct Scratch(pub(crate) crate::scratch::Scratch);
 
     impl Scratch {
         pub(crate) fn new() -> Scratch {
-            let dir = std::env::temp_dir().join(format!(
-                "aeon-ev-{}-{}",
-                std::process::id(),
-                &liminal_net::handshake::nonce()[..12]
-            ));
-            fs::create_dir_all(&dir).unwrap();
-            Scratch(dir)
+            Scratch(crate::scratch::test_dir("ev"))
         }
 
         pub(crate) fn config(&self, name: &str) -> NodeConfig {
@@ -303,12 +313,6 @@ pub(crate) mod testing {
             }
         }
     }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -316,6 +320,7 @@ mod tests {
     use super::testing::Scratch;
     use super::*;
     use serde_json::json;
+    use std::{fs, io::Write};
 
     fn event(id: &str) -> Value {
         json!({"specversion":"1.0","id":id,"source":"/aeon/run/r1","type":"a2a.v1.TaskStatusUpdateEvent","lmtask":"T1","data":{"z":1,"a":2}})

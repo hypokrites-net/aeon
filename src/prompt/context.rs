@@ -323,7 +323,7 @@ pub fn best(runs: &[(String, Vec<Value>)], unknown_usd: f64, min_effect: f64) ->
         };
         let eligible = per_pass.is_some()
             && diff.is_some_and(|(mean, _, hi, _)| hi >= 0.0 && mean > -min_effect);
-        let ci = crate::profile::wilson(m.passed as u32, m.judged as u32);
+        let ci = crate::profile::wilson(m.passed as u64, m.judged as u64);
         rows.push(json!({"setting": spec, "pass_rate": if m.judged > 0 { m.passed as f64 / m.judged as f64 } else { 0.0 },
             "task_mean": task_mean(m, &common), "passed": m.passed, "judged": m.judged,
             "usd": m.usd, "tokens": m.tokens, "usd_per_pass": per_pass, "ci95": [ci.0, ci.1],

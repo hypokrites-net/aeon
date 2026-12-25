@@ -3,13 +3,10 @@ use super::*;
 use serde_json::{Value, json};
 use std::time::Duration;
 
-struct Home(PathBuf);
+struct Home(crate::scratch::Scratch);
 impl Home {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("aeon-grok-bot-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        Self(crate::scratch::test_dir(&format!("grok-bot-{name}")))
     }
     fn path(&self, key: &str) -> PathBuf {
         self.0.join(format!("{}.blob", encode(key)))
@@ -46,11 +43,6 @@ impl Home {
         let text = format!("{rows:?}");
         assert!(!text.contains("SECRET") && !text.contains("acct"), "{text}");
         rows
-    }
-}
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

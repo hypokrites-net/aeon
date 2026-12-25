@@ -9,28 +9,49 @@ pub mod bench;
 pub mod bounded;
 pub mod brief;
 pub mod canonical;
+pub mod cause;
+pub mod chain;
+pub mod clock;
 pub mod discover;
+mod envelope;
+mod files;
 pub mod git;
 pub mod history;
+pub mod host;
+pub mod identity;
+pub mod install;
 pub mod instances;
 pub mod ledger;
 pub mod linux;
 pub mod live;
 pub mod log;
+pub mod machine;
 pub mod market;
 pub mod mcp;
+mod names;
 pub mod observe;
 pub mod profile;
 pub mod prompt;
 pub mod protocol;
+mod quiet;
 mod recognition;
 pub mod report;
 pub mod run;
+pub mod scratch;
+pub mod seal;
+pub mod secrets;
 pub mod sessions;
+pub mod settings;
+pub mod setup;
+pub mod sign;
 pub mod signals;
 pub mod store;
-pub mod terminal;
+pub mod strike;
+pub mod target;
+pub mod tools;
 pub mod windows;
+mod words;
+mod zone;
 pub use recognition::{
     Agent, Entry, Event, Instance, Observations, Observed, candidate, classify, desktop_app,
     from_snapshot, recognize, split_windows, task_id,
@@ -41,26 +62,39 @@ use std::time::Duration;
 
 pub type Pid = u32;
 
-const AGENT_ALIASES: &[(&str, &str)] = &[("Gemini-AG (Claude/GPT)", "Gemini-GPT")];
+/// What a command answers to words it does not take. The command line shows
+/// the help of the command for it and ends with 2.
+pub const WRONG_WORDS: &str = "wrong command line";
 
-fn agent_name(name: &str) -> &str {
-    AGENT_ALIASES
-        .iter()
-        .find_map(|&(old, current)| (name == old).then_some(current))
-        .unwrap_or(name)
+/// The error of a command line that is not one of ours. It says why.
+#[derive(Debug)]
+pub struct WrongWords(String);
+
+impl std::fmt::Display for WrongWords {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
-// Existing history configurations may still use the original pool key.
-fn agent_rate<'a>(rates: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
-    if let Some(rate) = rates.get(name) {
-        return rate;
+impl std::error::Error for WrongWords {}
+
+pub fn wrong_words(why: impl std::fmt::Display) -> std::io::Error {
+    let why = WrongWords(why.to_string());
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, why)
+}
+
+/// As [`wrong_words`], when the help says all there is to say.
+pub fn wrong_line() -> std::io::Error {
+    wrong_words(WRONG_WORDS)
+}
+
+/// Whether anybody still reads `to`: `head` and a pager close it early, and
+/// that is no error.
+pub fn print(to: &mut impl std::io::Write, text: &str) -> std::io::Result<bool> {
+    match to.write_all(text.as_bytes()).and_then(|()| to.flush()) {
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(false),
+        done => done.map(|()| true),
     }
-    for &(old, current) in AGENT_ALIASES {
-        if name == current {
-            return &rates[old];
-        }
-    }
-    &serde_json::Value::Null
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -86,7 +120,7 @@ pub struct SocketRow {
     pub state: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct CpuTicks {
     pub user: u64,
     pub system: u64,
@@ -174,7 +208,7 @@ pub struct Tree {
     pub processes: Vec<Member>,
 }
 
-/// One process of a tree as sampled (T1505).
+/// One process of a tree as sampled.
 #[derive(Debug, Default)]
 pub struct Member {
     pub id: Lifetime,
@@ -200,7 +234,6 @@ pub struct Socket {
 #[derive(Debug, Default)]
 pub struct Frame {
     pub monotonic: Duration,
-    pub host_busy: Option<f64>,
     pub trees: BTreeMap<Lifetime, (Agent, Tree)>,
     /// Frame-local indices in Tree::sockets refer here.
     pub sockets: Vec<Socket>,
@@ -216,7 +249,7 @@ struct Previous {
 
 #[derive(Default)]
 pub struct Reducer {
-    last: Option<(u128, Duration, u64, HostSample)>,
+    last: Option<(u128, Duration, u64)>,
     previous: BTreeMap<Pid, Previous>,
 }
 
@@ -300,17 +333,16 @@ impl Reducer {
             ..Frame::default()
         };
         let mut scale = None;
-        if let Some((last_boot, time, rate, old)) = self.last {
+        if let Some((last_boot, time, rate)) = self.last {
             if boot != last_boot || monotonic <= time {
                 self.previous.clear();
             } else {
-                frame.host_busy = busy(old, host);
                 if hz != 0 && hz == rate {
                     scale = Some((monotonic - time).as_secs_f64() * hz as f64);
                 }
             }
         }
-        self.last = Some((boot, monotonic, hz, host));
+        self.last = Some((boot, monotonic, hz));
         let owners = self.owners(&sample);
         let mut next = BTreeMap::new();
         let mut identities = BTreeMap::new();
@@ -412,6 +444,7 @@ fn delta(old: Option<CpuTicks>, new: Option<CpuTicks>) -> Option<u128> {
     )
 }
 
+/// The share of the processor that was in use between two readings.
 fn busy(old: HostSample, new: HostSample) -> Option<f64> {
     let total = new.total?.checked_sub(old.total?)?;
     let active = new.non_idle?.checked_sub(old.non_idle?)?;
@@ -437,5 +470,22 @@ impl HeldLock {
 impl Drop for HeldLock {
     fn drop(&mut self) {
         let _ = self.0.unlock();
+    }
+}
+
+/// Work that one thread does at a time. Dropping it lets the next one begin,
+/// also when the work ended by a panic.
+pub(crate) struct Busy(&'static std::sync::atomic::AtomicBool);
+
+impl Busy {
+    /// None while another one has it.
+    pub(crate) fn take(flag: &'static std::sync::atomic::AtomicBool) -> Option<Self> {
+        (!flag.swap(true, std::sync::atomic::Ordering::AcqRel)).then_some(Self(flag))
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
     }
 }

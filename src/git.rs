@@ -1,33 +1,74 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Refresh with all active, allowed worktree roots. A missing tree ends its
-//! baseline. Polling also catches edits with no observed write event.
+//! Whose the commits on a repository's main branch are, and their lines.
 mod local;
 mod parse;
-use crate::Lifetime;
+use crate::names::agent_name;
+use crate::quiet;
+use chrono::{DateTime, NaiveDate, Utc};
 pub use local::LocalGit;
-use parse::{Commit, history, live, status};
+use parse::history;
+pub(crate) use parse::source;
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
+    process::{Output, Stdio},
     time::Duration,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Query {
-    Status,
-    Diff,
-    EmptyTree,
-    Branch,
-    Main(u64),
+/// How long git may take over the history of a large repository.
+pub(crate) const LONG: Duration = Duration::from_secs(600);
+/// How long over one question that somebody waits for.
+pub(crate) const SHORT: Duration = Duration::from_secs(60);
+
+/// What git answers in `dir`. It opens no window, asks nobody for anything,
+/// writes paths as they are and is ended after `limit`.
+pub(crate) fn run(dir: &Path, args: &[&str], limit: Duration) -> io::Result<Output> {
+    ask(dir, args, String::new(), limit)
 }
 
-/// Return canonical common Git directory for an allowed canonical tree.
-/// Reject unsafe repositories before querying. Supply bounded, offline,
-/// read-only results in LocalGit's porcelain v2 / -z formats.
+/// The same for a command that reads `input`.
+pub(crate) fn ask(dir: &Path, args: &[&str], input: String, limit: Duration) -> io::Result<Output> {
+    let mut git = quiet::command("git");
+    git.current_dir(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["--no-pager", "-c", "core.quotepath=off"])
+        .args(args)
+        .stderr(Stdio::piped());
+    quiet::output(&mut git, input.into_bytes(), limit, u64::MAX)
+}
+
+/// What git prints, None when it fails.
+pub(crate) fn text(dir: &Path, args: &[&str], limit: Duration) -> Option<String> {
+    let out = run(dir, args, limit).ok()?;
+    let text = || String::from_utf8_lossy(&out.stdout).into_owned();
+    out.status.success().then(text)
+}
+
+/// The branch that work lands on: the one `origin/HEAD` names, else `main`,
+/// else `master`; the local one where there is one. `git` gives the output of
+/// one command, None when it fails.
+pub(crate) fn base_branch(git: impl Fn(&[&str]) -> Option<String>) -> Option<String> {
+    const ORIGIN: &str = "refs/remotes/origin/";
+    let head = git(&["symbolic-ref", "--quiet", &format!("{ORIGIN}HEAD")]);
+    let head = head.as_deref().map(str::trim);
+    let named = head.and_then(|h| h.strip_prefix(ORIGIN));
+    let local = |name| format!("refs/heads/{name}");
+    let mut all: Vec<_> = named.into_iter().map(local).collect();
+    all.extend(head.map(str::to_owned));
+    all.extend(["main", "master"].map(local));
+    all.into_iter()
+        .find(|name| git(&["rev-parse", "--verify", "--quiet", name]).is_some())
+}
+
+/// Reads repositories that the caller allowed. Give the canonical common Git
+/// directory of a tree, and refuse an unsafe repository before anything is
+/// asked of it. Results are bounded, offline and in [`LocalGit`]'s format.
 pub trait Git {
     fn common(&self, tree: &Path) -> io::Result<PathBuf>;
-    fn read(&self, tree: &Path, query: Query) -> io::Result<Vec<u8>>;
+    /// The commits on the branch work lands on since this Unix time.
+    fn landed(&self, tree: &Path, since: u64) -> io::Result<Vec<u8>>;
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -44,324 +85,109 @@ impl Lines {
     }
 }
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub struct Dirt {
-    pub lines: Lines,
-    pub untracked: bool,
+/// The agent that counts for a commit of an e-mail address that names none.
+pub type Authors = BTreeMap<String, String>;
+
+/// The `authors` of the `git` section of history.json.
+pub fn authors(config: &Value) -> Authors {
+    let listed = config["authors"].as_object().into_iter().flatten();
+    listed
+        .filter_map(|(email, agent)| Some((email.to_lowercase(), agent_name(agent.as_str()?))))
+        .collect()
+}
+
+/// Whose a commit is and whether its message says so: the agent of the last
+/// `Coded-By:` trailer, else the one listed for its author, else nobody's,
+/// such as the work of others in a fork.
+pub fn credit(message: &str, email: &str, authors: &Authors) -> (Option<String>, bool) {
+    let trailer = message.lines().rev().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        let name = agent_name(value);
+        let name = name.split_whitespace().next()?;
+        key.eq_ignore_ascii_case("Coded-By")
+            .then(|| agent_name(name))
+    });
+    let tagged = trailer.is_some();
+    let listed = || authors.get(&email.trim().to_lowercase()).cloned();
+    (trailer.or_else(listed), tagged)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
-    /// Includes default Claude credit and the last trailer on conflict.
     pub by_agent: BTreeMap<String, Lines>,
-    /// Subsets of by_agent, never additional work.
-    pub defaulted: BTreeSet<String>,
-    pub defaulted_lines: Lines,
-    pub conflicting: BTreeSet<String>,
 }
 
 impl Counts {
-    /// Scan each allowed common directory once, with the same attribution
-    /// and planning exclusions as the live accounting frame.
-    pub fn daily(
+    /// Per day from `first` to `last` the lines that landed in `trees`, each
+    /// repository read once.
+    pub fn daily_by(
         git: &impl Git,
         trees: &BTreeSet<PathBuf>,
-        planning: Option<&Path>,
-        first: chrono::NaiveDate,
-        last: chrono::NaiveDate,
-    ) -> io::Result<BTreeMap<chrono::NaiveDate, Self>> {
-        Self::daily_by(git, trees, planning, first, last, |t| t.date_naive())
-    }
-
-    pub(crate) fn daily_by(
-        git: &impl Git,
-        trees: &BTreeSet<PathBuf>,
-        planning: Option<&Path>,
-        first: chrono::NaiveDate,
-        last: chrono::NaiveDate,
-        date: impl Fn(chrono::DateTime<chrono::Utc>) -> chrono::NaiveDate,
-    ) -> io::Result<BTreeMap<chrono::NaiveDate, Self>> {
+        authors: &Authors,
+        first: NaiveDate,
+        last: NaiveDate,
+        date: impl Fn(DateTime<Utc>) -> NaiveDate,
+    ) -> io::Result<BTreeMap<NaiveDate, Self>> {
         let mut days: BTreeMap<_, Self> = first
             .iter_days()
             .take_while(|d| *d <= last)
             .map(|d| (d, Self::default()))
             .collect();
-        let start = first
-            .and_time(chrono::NaiveTime::MIN)
-            .and_utc()
-            .timestamp()
-            .max(0) as u64;
+        let start = first.and_time(chrono::NaiveTime::MIN).and_utc();
+        let start = start.timestamp().max(0) as u64;
         let mut seen = BTreeSet::new();
         for tree in trees {
-            let common = git.common(tree)?;
-            if seen.insert(common.clone()) {
-                for c in history(
-                    &git.read(tree, Query::Main(start))?,
-                    Some(common.as_path()) == planning,
-                )? {
-                    if let Some(time) = chrono::DateTime::from_timestamp_secs(c.time as i64)
-                        && let Some(counts) = days.get_mut(&date(time))
-                    {
-                        counts.record(&c);
-                    }
+            if !seen.insert(git.common(tree)?) {
+                continue;
+            }
+            for c in history(&git.landed(tree, start)?, authors)? {
+                if let Some(time) = DateTime::from_timestamp_secs(c.time as i64)
+                    && let Some(counts) = days.get_mut(&date(time))
+                    && let Some(agent) = c.agent
+                {
+                    counts.by_agent.entry(agent).or_default().include(c.lines);
                 }
             }
         }
         Ok(days)
     }
-
-    /// T185 includes exactly these four rows. Preserve other trailer names
-    /// in by_agent for inspection without folding them into Claude.
-    pub fn brief_rows(&self) -> [(&'static str, Lines); 4] {
-        ["Claude", "Codex", "Grok", "Gemini-AG"]
-            .map(|name| (name, self.by_agent.get(name).copied().unwrap_or_default()))
-    }
-
-    fn record(&mut self, c: &Commit) {
-        self.by_agent
-            .entry(c.agent.clone())
-            .or_default()
-            .include(c.lines);
-        if c.defaulted {
-            self.defaulted.insert(c.id.clone());
-            self.defaulted_lines.include(c.lines);
-        }
-        if c.conflict {
-            self.conflicting.insert(c.id.clone());
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Writer {
-    Unknown,
-    Single(Lifetime),
-    Shared,
-}
-
-#[derive(Clone, Debug)]
-pub struct Work {
-    pub common: PathBuf,
-    pub branch: String,
-    pub head: Option<String>,
-    pub initial: Dirt,
-    pub current: Dirt,
-    pub writer: Writer,
-    pub committed: Counts,
-}
-
-#[derive(Clone, Default, Debug)]
-pub struct Landed {
-    pub day: Counts,
-    pub week: Counts,
-}
-
-/// Unix seconds at local midnight, seven days ago, yesterday and today.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Window {
-    pub week: u64,
-    pub day: u64,
-    pub stop: u64,
-}
-
-#[derive(Default, Debug)]
-pub struct Frame {
-    pub trees: BTreeMap<PathBuf, Work>,
-    pub landed: BTreeMap<PathBuf, Landed>,
-    /// Coverage gaps must not be interpreted as zero work.
-    pub skipped: BTreeSet<PathBuf>,
-}
-
-#[derive(Default)]
-pub struct Accounting {
-    trees: BTreeMap<PathBuf, (Duration, Work)>,
-    failed: BTreeMap<PathBuf, Duration>,
-    mains: BTreeMap<PathBuf, (Duration, Window, Option<Landed>)>,
-}
-
-fn fresh(now: Duration, then: Duration) -> bool {
-    fresh_for(now, then, Duration::from_secs(5))
-}
-
-/// A zero `limit` never counts as fresh: the age of a read is never below zero.
-fn fresh_for(now: Duration, then: Duration, limit: Duration) -> bool {
-    now.checked_sub(then).is_some_and(|age| age < limit)
-}
-
-impl Accounting {
-    /// Keys are distinct canonical worktree roots. Writers are process-tree
-    /// lifetimes, so two writers from the same agent still share the snapshot.
-    /// Planning is identified by canonical common Git directory.
-    pub fn refresh(
-        &mut self,
-        git: &dyn Git,
-        active: &BTreeMap<PathBuf, BTreeSet<Lifetime>>,
-        planning: Option<&Path>,
-        now: Duration,
-        window: Window,
-    ) -> Frame {
-        self.refresh_with_cache(git, active, planning, now, window, Duration::from_secs(5))
-    }
-
-    /// `main_cache` is how long a per-repository Main read stays fresh.
-    /// A zero window never counts as fresh.
-    pub fn refresh_with_cache(
-        &mut self,
-        git: &dyn Git,
-        active: &BTreeMap<PathBuf, BTreeSet<Lifetime>>,
-        planning: Option<&Path>,
-        now: Duration,
-        window: Window,
-        main_cache: Duration,
-    ) -> Frame {
-        self.trees.retain(|p, _| active.contains_key(p));
-        self.failed
-            .retain(|p, then| active.contains_key(p) && fresh(now, *then));
-        let mut frame = Frame::default();
-        let mut repos = BTreeSet::new();
-        for (tree, writers) in active {
-            if self.failed.contains_key(tree) {
-                frame.skipped.insert(tree.clone());
-                continue;
-            }
-            let previous = self.trees.get(tree);
-            if !previous.is_some_and(|(then, _)| fresh(now, *then)) {
-                let Ok(work) = scan(git, tree, planning, previous.map(|(_, w)| w)) else {
-                    self.failed.insert(tree.clone(), now);
-                    frame.skipped.insert(tree.clone());
-                    continue;
-                };
-                self.trees.insert(tree.clone(), (now, work));
-            }
-            let mut work = self.trees[tree].1.clone();
-            work.writer = match writers.len() {
-                0 => Writer::Unknown,
-                1 => Writer::Single(*writers.first().unwrap()),
-                _ => Writer::Shared,
-            };
-            let repo = &work.common;
-            repos.insert(repo.clone());
-            if !frame.landed.contains_key(repo) {
-                if !self
-                    .mains
-                    .get(repo)
-                    .is_some_and(|(then, w, _)| fresh_for(now, *then, main_cache) && *w == window)
-                {
-                    let result = git
-                        .read(tree, Query::Main(window.week))
-                        .and_then(|raw| history(&raw, Some(repo.as_path()) == planning));
-                    let landed = result.ok().map(|commits| {
-                        let mut landed = Landed::default();
-                        for c in commits {
-                            if (window.week..window.stop).contains(&c.time) {
-                                landed.week.record(&c);
-                                if c.time >= window.day {
-                                    landed.day.record(&c);
-                                }
-                            }
-                        }
-                        landed
-                    });
-                    self.mains.insert(repo.clone(), (now, window, landed));
-                }
-                if let Some((_, _, Some(landed))) = self.mains.get(repo) {
-                    frame.landed.insert(repo.clone(), landed.clone());
-                } else {
-                    frame.skipped.insert(tree.clone());
-                }
-            }
-            frame.trees.insert(tree.clone(), work);
-        }
-        self.mains.retain(|repo, _| repos.contains(repo));
-        frame
-    }
-}
-
-fn scan(
-    git: &dyn Git,
-    tree: &Path,
-    planning: Option<&Path>,
-    previous: Option<&Work>,
-) -> io::Result<Work> {
-    let common = git.common(tree)?;
-    let planning = Some(common.as_path()) == planning;
-    let read = |q| git.read(tree, q);
-    let (branch, head, untracked) = status(&read(Query::Status)?)?;
-    let diff = if head.is_some() {
-        Query::Diff
-    } else {
-        Query::EmptyTree
-    };
-    let current = Dirt {
-        lines: live(&read(diff)?, planning)?,
-        untracked,
-    };
-    let mut committed = Counts::default();
-    if head.is_some() && branch != "main" {
-        for c in history(&read(Query::Branch)?, planning)? {
-            committed.record(&c);
-        }
-    }
-    if status(&read(Query::Status)?)? != (branch.clone(), head.clone(), untracked) {
-        return Err(io::ErrorKind::Interrupted.into());
-    }
-    let initial = previous
-        .filter(|w| w.common == common && w.head == head && w.branch == branch)
-        .map_or(current, |w| w.initial);
-    Ok(Work {
-        common,
-        branch,
-        head,
-        initial,
-        current,
-        writer: Writer::Unknown,
-        committed,
-    })
 }
 
 #[cfg(test)]
-mod fresh_tests {
+mod base_tests {
     use super::*;
 
     #[test]
-    fn fresh_for_age_zero_with_five_second_limit_is_fresh() {
-        let now = Duration::from_secs(10);
-        let then = Duration::from_secs(10);
-        assert!(fresh_for(now, then, Duration::from_secs(5)));
+    fn git_is_ended_after_its_limit() {
+        // Not in the checkout: Linux can't read one that Windows made.
+        let here = &*crate::scratch::test_dir("git-limit");
+        let said = text(here, &["--version"], LONG).unwrap();
+        assert!(said.starts_with("git version"), "{said}");
+        let late = run(here, &["--version"], Duration::ZERO).unwrap_err();
+        assert_eq!(late.kind(), io::ErrorKind::TimedOut);
+        let hash = ask(here, &["hash-object", "--stdin"], "a\n".into(), LONG).unwrap();
+        assert!(hash.stdout.starts_with(b"78981922613b2afb"));
+    }
+
+    /// A repository with these refs, whose origin has this HEAD.
+    fn base(refs: &[&str], origin: Option<&str>) -> Option<String> {
+        base_branch(|args| match args {
+            ["symbolic-ref", ..] => origin.map(|o| format!("{o}\n")),
+            [.., name] => refs.contains(name).then(String::new),
+            [] => None,
+        })
     }
 
     #[test]
-    fn fresh_for_age_just_under_limit_is_fresh() {
-        let now = Duration::from_millis(14_999);
-        let then = Duration::from_millis(10_000);
-        assert!(fresh_for(now, then, Duration::from_secs(5)));
-    }
-
-    #[test]
-    fn fresh_for_age_equal_limit_is_not_fresh() {
-        let now = Duration::from_millis(15_000);
-        let then = Duration::from_millis(10_000);
-        assert!(!fresh_for(now, then, Duration::from_secs(5)));
-    }
-
-    #[test]
-    fn fresh_for_negative_age_is_not_fresh() {
-        let now = Duration::from_secs(10);
-        let then = Duration::from_secs(11);
-        assert!(!fresh_for(now, then, Duration::from_secs(5)));
-    }
-
-    #[test]
-    fn fresh_for_zero_limit_is_not_fresh() {
-        let now = Duration::from_secs(10);
-        let then = Duration::from_secs(10);
-        assert!(!fresh_for(now, then, Duration::from_secs(0)));
-    }
-
-    #[test]
-    fn fresh_uses_five_second_limit() {
-        let now = Duration::from_secs(10);
-        assert!(fresh(now, Duration::from_secs(6)));
-        assert!(!fresh(now, Duration::from_secs(4)));
+    fn origin_says_where_work_lands_else_main_else_master() {
+        let (main, master) = ("refs/heads/main", "refs/heads/master");
+        let (dev, far) = ("refs/heads/develop", "refs/remotes/origin/develop");
+        assert_eq!(base(&[main, master], None).unwrap(), main);
+        assert_eq!(base(&[master], None).unwrap(), master);
+        assert_eq!(base(&[main, dev, far], Some(far)).unwrap(), dev);
+        assert_eq!(base(&[main, far], Some(far)).unwrap(), far);
+        // Origin names a branch that is gone.
+        assert_eq!(base(&[main], Some(far)).unwrap(), main);
+        assert_eq!(base(&["refs/heads/x"], None), None);
     }
 }

@@ -1,0 +1,565 @@
+{
+ "day_coded": [
+  [
+   "2026-12-05",
+   "Codex",
+   10
+  ],
+  [
+   "2026-12-17",
+   "Claude",
+   9
+  ],
+  [
+   "2026-12-17",
+   "Codex",
+   27
+  ],
+  [
+   "2026-12-17",
+   "DeepSeek-OR",
+   20
+  ]
+ ],
+ "git_24h": {
+  "added": 52,
+  "by_repo": {
+   "repo": 7
+  },
+  "coded_lines": {
+   "Claude": 9,
+   "Codex": 24,
+   "DeepSeek-OR": 20,
+   "Gemini-AG": 7
+  },
+  "commits": 7,
+  "git_agents": {
+   "Claude": [
+    2,
+    11,
+    0
+   ],
+   "Codex": [
+    2,
+    14,
+    10
+   ],
+   "DeepSeek-OR": [
+    1,
+    20,
+    0
+   ],
+   "Gemini-AG": [
+    1,
+    7,
+    0
+   ]
+  },
+  "removed": 10,
+  "untagged": [
+   1,
+   40,
+   0
+  ]
+ },
+ "git_7d": {
+  "added": 57,
+  "by_repo": {
+   "repo": 8
+  },
+  "coded_lines": {
+   "Claude": 9,
+   "Codex": 24,
+   "DeepSeek-OR": 20,
+   "Gemini-AG": 7
+  },
+  "commits": 8,
+  "git_agents": {
+   "Claude": [
+    3,
+    16,
+    0
+   ],
+   "Codex": [
+    2,
+    14,
+    10
+   ],
+   "DeepSeek-OR": [
+    1,
+    20,
+    0
+   ],
+   "Gemini-AG": [
+    1,
+    7,
+    0
+   ]
+  },
+  "removed": 10,
+  "untagged": [
+   1,
+   40,
+   0
+  ]
+ },
+ "headline": "Ledger landed; reports next.",
+ "last_24h": {
+  "agent_s": 4620.5,
+  "agents": {
+   "?": {
+    "agent_s": 0.0,
+    "blocked": 0,
+    "failed": 1,
+    "landed": 0,
+    "rating": null,
+    "scores": [],
+    "usd": 2
+   },
+   "Claude": {
+    "agent_s": 900.0,
+    "blocked": 0,
+    "failed": 1,
+    "landed": 1,
+    "rating": null,
+    "scores": [],
+    "usd": null
+   },
+   "Codex": {
+    "agent_s": 0.0,
+    "blocked": 0,
+    "failed": 1,
+    "landed": 1,
+    "rating": 5.0,
+    "scores": [
+     5
+    ],
+    "usd": null
+   },
+   "DeepSeek-OR": {
+    "agent_s": 0.0,
+    "blocked": 0,
+    "failed": 0,
+    "landed": 0,
+    "rating": null,
+    "scores": [],
+    "usd": 0.4
+   },
+   "GLM-OR": {
+    "agent_s": 0.0,
+    "blocked": 1,
+    "failed": 0,
+    "landed": 0,
+    "rating": null,
+    "scores": [],
+    "usd": null
+   },
+   "Gemini-AG": {
+    "agent_s": 3000.5,
+    "blocked": 0,
+    "failed": 0,
+    "landed": 0,
+    "rating": 5.0,
+    "scores": [
+     5
+    ],
+    "usd": 1.5
+   },
+   "Grok": {
+    "agent_s": 0.0,
+    "blocked": 0,
+    "failed": 1,
+    "landed": 0,
+    "rating": null,
+    "scores": [],
+    "usd": 0.1
+   }
+  },
+  "balance": 38.25,
+  "failed": 4,
+  "landed": 2,
+  "rating": 5.0,
+  "scores": [
+   5,
+   5
+  ],
+  "usd": 4.0
+ },
+ "last_7d": {
+  "agent_s": 7020.5,
+  "agents": {
+   "?": {
+    "agent_s": 0.0,
+    "blocked": 0,
+    "failed": 1,
+    "landed": 0,
+    "rating": null,
+    "scores": [],
+    "usd": 2
+   },
+   "Claude": {
+    "agent_s": 900.0,
+    "blocked": 0,
+    "failed": 1,
+    "landed": 1,
+    "rating": null,
+    "scores": [],
+    "usd": null
+   },
+   "Codex": {
+    "agent_s": 1800.0,
+    "blocked": 0,
+    "failed": 1,
+    "landed": 2,
+    "rating": 7.5,
+    "scores": [
+     10,
+     5
+    ],
+    "usd": 0
+   },
+   "DeepSeek-OR": {
+    "agent_s": 600.0,
+    "blocked": 1,
+    "failed": 0,
+    "landed": 0,
+    "rating": null,
+    "scores": [],
+    "usd": 0.65
+   },
+   "GLM-OR": {
+    "agent_s": 0.0,
+    "blocked": 1,
+    "failed": 0,
+    "landed": 0,
+    "rating": null,
+    "scores": [],
+    "usd": null
+   },
+   "Gemini-AG": {
+    "agent_s": 3000.5,
+    "blocked": 0,
+    "failed": 0,
+    "landed": 0,
+    "rating": 5.0,
+    "scores": [
+     5
+    ],
+    "usd": 1.5
+   },
+   "Grok": {
+    "agent_s": 0.0,
+    "blocked": 0,
+    "failed": 1,
+    "landed": 0,
+    "rating": null,
+    "scores": [],
+    "usd": 0.1
+   }
+  },
+  "balance": 38.25,
+  "failed": 4,
+  "landed": 3,
+  "rating": 6.666666666666667,
+  "scores": [
+   10,
+   5,
+   5
+  ],
+  "usd": 4.25
+ },
+ "ledger_figures": {
+  "agents": {
+   "(unknown)": {
+    "l_per_10c": 8,
+    "landings": 2,
+    "lines": 40,
+    "usd": 0.5,
+    "usd_per_line": 0.0125,
+    "value": 0.98
+   },
+   "Claude": {
+    "l_per_10c": null,
+    "landings": 1,
+    "lines": 0,
+    "usd": 0,
+    "usd_per_line": null,
+    "value": null
+   },
+   "Codex": {
+    "l_per_10c": 20,
+    "landings": 3,
+    "lines": 300,
+    "usd": 1.5,
+    "usd_per_line": 0.005,
+    "value": 2.46
+   },
+   "DeepSeek-OR": {
+    "l_per_10c": null,
+    "landings": 0,
+    "lines": null,
+    "usd": null,
+    "usd_per_line": null,
+    "value": null
+   }
+  },
+  "market_l_per_10c": 8.130081,
+  "market_per_line": 0.0123,
+  "tokens_per_line": {
+   "in": 1200.5,
+   "out": 80.25,
+   "runs": 7
+  }
+ },
+ "needs_you": [
+  [
+   "D92 · reports",
+   "aeon",
+   "decide the hourly cadence"
+  ],
+  [
+   "T598 wrapped across lines",
+   "planning",
+   "thin template | extra | parts"
+  ],
+  [
+   "X1",
+   "xiu",
+   ""
+  ]
+ ],
+ "pace_chart": {
+  "lines": [
+   "Claude n/r since its reset",
+   "Codex 38.5% used · target 71.4 (t=5.0) · -32.9 behind · next: behind: pull briefs forward",
+   "Grok CLI 15% used · target 31.1 (t=2.2) · -16.1 behind · next: behind: small jobs queued",
+   "Gemini-AG n/r since its reset",
+   "Gemini-GPT 60% used · target 65.5 (t=4.6) · -5.5 behind · next: behind: pull briefs forward"
+  ],
+  "models": {
+   "Claude": "Opus 5.5",
+   "Codex": "gpt-6.3-astra",
+   "Gemini-AG": "Antigravity pool",
+   "Gemini-GPT": "Antigravity pool, resets 12-20 00:00 UTC",
+   "OpenRouter": "DeepSeek-OR · $0.40 of $50.00"
+  },
+  "resets": "Resets (UTC): Codex 12-19 16:00 · Grok CLI 12-22 08:42 · Gemini-GPT 12-20 00:00 · OpenRouter 12-21 00:00.",
+  "series": {
+   "Claude": [],
+   "Codex": [
+    [
+     4.165972222222222,
+     30.0,
+     "2026-12-16T19:59:00+00:00"
+    ],
+    [
+     4.666666666666667,
+     20,
+     "2026-12-17T08:00:00+00:00"
+    ],
+    [
+     5.0,
+     38.5,
+     "2026-12-17T16:00:00+00:00"
+    ]
+   ],
+   "Gemini-AG": [],
+   "Gemini-GPT": [
+    [
+     4.583333333333333,
+     60,
+     "2026-12-17T14:00:00+00:00"
+    ]
+   ],
+   "Grok": [
+    [
+     2.1375,
+     12,
+     "2026-12-17T12:00:00+00:00"
+    ],
+    [
+     2.1791666666666667,
+     15,
+     "2026-12-17T13:00:00+00:00"
+    ]
+   ],
+   "OpenRouter": [
+    [
+     0.0,
+     0.0,
+     "2026-12-14T00:00:00+00:00"
+    ],
+    [
+     3.4375,
+     0.8,
+     "2026-12-17T10:30:00+00:00"
+    ]
+   ]
+  },
+  "starts": {
+   "Codex": "2026-12-12T16:00:00+00:00",
+   "Gemini-GPT": "2026-12-13T00:00:00+00:00",
+   "Grok": "2026-12-15T08:42:00+00:00",
+   "OpenRouter": "2026-12-14T00:00:00+00:00"
+  }
+ },
+ "pacing": {
+  "Claude": {
+   "agent": "Claude",
+   "gap": 5.9,
+   "pct": 43,
+   "t": 2.6,
+   "target": 37.1,
+   "ts": "2026-12-17T07:00:00Z"
+  },
+  "Codex": {
+   "agent": "Codex",
+   "pct": 20,
+   "t": 2.6,
+   "ts": "2026-12-17T08:00:00Z"
+  }
+ },
+ "until": "2026-12-17T18:00:00+00:00",
+ "value": {
+  "agents": {
+   "Claude": [
+    1e-09,
+    0.000432,
+    6.666666666666667,
+    false,
+    -7.747084969720164
+   ],
+   "Codex": [
+    1e-09,
+    0.001152,
+    6.666666666666667,
+    false,
+    -6.766255716708438
+   ],
+   "DeepSeek-OR": [
+    0.0017734864384610916,
+    0.016,
+    0.4,
+    true,
+    -4.135166556742356
+   ],
+   "GLM-OR": [
+    null,
+    null,
+    0.0,
+    true,
+    null
+   ],
+   "Gemini-AG": [
+    6.139223018841733e-07,
+    0.0033600000000000006,
+    0.6666666666666666,
+    false,
+    -5.6958143050070245
+   ],
+   "Grok": [
+    null,
+    null,
+    1.0,
+    false,
+    null
+   ]
+  },
+  "bar": 20.085536923187668,
+  "budget": 13.548387096774194,
+  "market_per_line": 0.00032,
+  "partial": false,
+  "pct": 1.1373069153108872e-09,
+  "per_task": 7.7,
+  "ratio": 0.001246753246753247,
+  "ratio_a": {
+   "Claude": 0.000432,
+   "Codex": 0.001152,
+   "DeepSeek-OR": 0.016,
+   "GLM-OR": null,
+   "Gemini-AG": 0.0033600000000000006,
+   "Grok": null
+  },
+  "sigma": 1.0,
+  "sigma_fallback": true,
+  "sigma_n": 4,
+  "tokens_per_line": {
+   "in": 40.0,
+   "out": 10.0,
+   "runs": 1
+  },
+  "used": 15.4,
+  "z": -6.687212509367985
+ },
+ "value_no_ledger": {
+  "agents": {
+   "Claude": [
+    1e-09,
+    0.000432,
+    6.666666666666667,
+    false,
+    -7.747084969720164
+   ],
+   "Codex": [
+    1e-09,
+    0.001152,
+    6.666666666666667,
+    false,
+    -6.766255716708438
+   ],
+   "DeepSeek-OR": [
+    0.0017734864384610916,
+    0.016,
+    0.4,
+    true,
+    -4.135166556742356
+   ],
+   "GLM-OR": [
+    null,
+    null,
+    0.0,
+    true,
+    null
+   ],
+   "Gemini-AG": [
+    6.139223018841733e-07,
+    0.0033600000000000006,
+    0.6666666666666666,
+    false,
+    -5.6958143050070245
+   ],
+   "Grok": [
+    null,
+    null,
+    1.0,
+    false,
+    null
+   ]
+  },
+  "bar": 20.085536923187668,
+  "budget": 13.548387096774194,
+  "market_per_line": 0.00032,
+  "partial": false,
+  "pct": 1.1373069153108872e-09,
+  "per_task": 7.7,
+  "ratio": 0.001246753246753247,
+  "ratio_a": {
+   "Claude": 0.000432,
+   "Codex": 0.001152,
+   "DeepSeek-OR": 0.016,
+   "GLM-OR": null,
+   "Gemini-AG": 0.0033600000000000006,
+   "Grok": null
+  },
+  "sigma": 1.0,
+  "sigma_fallback": true,
+  "sigma_n": 4,
+  "tokens_per_line": {
+   "in": 40.0,
+   "out": 10.0,
+   "runs": 1
+  },
+  "used": 15.4,
+  "z": -6.687212509367985
+ }
+}

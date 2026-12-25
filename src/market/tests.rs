@@ -3,31 +3,27 @@ use super::*;
 
 #[test]
 fn terminal_and_metr_saved_copies() {
-    let map = json!({"m":{"terminal_bench":{"agent":"Shell","model":"M-2"},"metr":"M-2"}});
-    type Lookup = fn(&Path, NaiveDate, &Value, &str) -> BenchmarkLookup;
-    for (lookup, first, value, date) in [
-        (terminal_bench::lookup as Lookup, 0.01, 0.85, "2026-01-02"),
-        (metr::lookup, 120.5, 155., "2025-11-01"),
+    let pins = json!({"terminal_bench":{"agent":"Shell","model":"M-2"},"metr":"M-2"});
+    let near = json!({"terminal_bench":{"agent":"Shell","model":"M-2-mini"},"metr":"M-2-mini"});
+    type Read = fn(&Path, NaiveDate, &Value) -> Rows;
+    for (rows, first, value, date) in [
+        (terminal_bench::rows as Read, 0.01, 0.85, "2026-01-02"),
+        (metr::rows, 120.5, 155., "2025-11-01"),
     ] {
-        let read =
-            |day: &str, map: &Value| lookup(Path::new(FIXTURES), day.parse().unwrap(), map, "m");
-        assert_eq!(read("2026-01-01", &map).score.unwrap().value, first);
-        let latest = read("2026-01-04", &map);
-        assert_eq!(latest.flags.len(), 2);
-        assert!(latest.flags[0].contains("changed layout"));
-        assert!(latest.flags[1].contains("out of range"));
-        assert_eq!(
-            latest.score.unwrap(),
-            BenchmarkScore {
-                model: "m".into(),
-                date: date.parse().unwrap(),
-                value
-            }
-        );
-        let near =
-            json!({"m":{"terminal_bench":{"agent":"Shell","model":"M-2-mini"},"metr":"M-2-mini"}});
-        assert!(read("2026-01-02", &near).score.is_none());
-        assert!(read("2026-01-02", &json!({})).score.is_none());
+        let read = |day: &str, pins: &Value| {
+            let dir = Path::new(FIXTURES).join("benchmarks");
+            let (rows, flags) = rows(&dir, day.parse().unwrap(), pins);
+            let best = overall(&rows).map(|r| (r.date.to_string(), r.value));
+            (best, flags)
+        };
+        assert_eq!(read("2026-01-01", &pins).0.unwrap().1, first);
+        let (best, flags) = read("2026-01-04", &pins);
+        assert_eq!(flags.len(), 2);
+        assert!(flags[0].contains("changed layout"));
+        assert!(flags[1].contains("out of range"));
+        assert_eq!(best, Some((date.to_string(), value)));
+        assert!(read("2026-01-02", &near).0.is_none());
+        assert!(read("2026-01-02", &json!({})).0.is_none());
     }
 }
 
@@ -139,15 +135,7 @@ fn saved_provider_selections_are_manual_and_fail_closed() {
 
 #[test]
 fn daily_history_and_precedence() {
-    let dir = std::env::temp_dir().join(format!(
-        "aeon-market-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir(&dir).unwrap();
+    let dir = crate::scratch::test_dir("market");
     let run = |args: &[&str]| {
         execute(
             args.iter()
@@ -245,54 +233,22 @@ fn bounded_over_limit_errors() {
 }
 
 #[test]
-fn saved_benchmarks_use_exact_versions_and_result_dates() {
-    let root = Path::new(FIXTURES);
-    let map: Value =
-        serde_json::from_str(&std::fs::read_to_string(root.join("basket/coding.json")).unwrap())
-            .unwrap();
-    let day = "2026-01-02".parse().unwrap();
-    let id = "openai/gpt-4.1";
-    let swe = swebench::lookup(root, day, &map, id);
-    let aid = aider::lookup(root, day, &map, id);
-    assert!(swe.flags.is_empty() && aid.flags.is_empty());
-    let s = swe.score.unwrap();
-    assert_eq!(s.model, id);
-    assert_eq!(s.date.to_string(), "2026-01-01");
-    assert_eq!(s.value, 0.5);
-    let a = aid.score.unwrap();
-    assert_eq!(a.model, id);
-    assert_eq!(a.date.to_string(), "2025-04-14");
-    assert!((a.value - 9.8556 / (0.524 * 225.)).abs() < 1e-12);
-    for other in ["openai/gpt-4", "openai/gpt-4.1-mini", "openai/gpt-5.4"] {
-        assert!(swebench::lookup(root, day, &map, other).score.is_none());
-        assert!(aider::lookup(root, day, &map, other).score.is_none());
+fn a_solved_task_price_belongs_to_the_exact_aider_version() {
+    let body = std::fs::read_to_string(Path::new(FIXTURES).join("basket/aider.yml")).unwrap();
+    let (date, cost) = aider::polyglot(&body, "gpt-4.1").unwrap().unwrap();
+    assert_eq!(date.to_string(), "2025-04-14");
+    assert!((cost - 9.8556 / (0.524 * 225.)).abs() < 1e-12);
+    for other in ["gpt-4", "gpt-4.1-mini"] {
+        assert_eq!(aider::polyglot(&body, other), Ok(None), "{other}");
     }
 }
 
 #[test]
-fn saved_benchmarks_flag_bad_copies_and_keep_previous() {
-    let root = Path::new(FIXTURES);
-    let map = json!({"m":{"submission":"20260101_run0","aider":"gpt-4.1"}});
-    for lookup in [swebench::lookup, aider::lookup] {
-        let read = |day: &str| lookup(root, day.parse().unwrap(), &map, "m");
-        assert!(read("2026-01-01").score.is_none());
-        let good = read("2026-01-02").score.unwrap();
-        let latest = read("2026-01-04");
-        assert_eq!(latest.flags.len(), 2);
-        assert!(latest.flags[0].contains("changed layout"));
-        assert!(latest.flags[1].contains("out of range"));
-        assert_eq!(latest.score.unwrap(), good);
-    }
-}
-
-#[test]
-fn saved_aider_does_not_substitute_a_similar_version_or_divide_by_zero() {
-    let root = Path::new(FIXTURES);
-    for key in ["gpt-4", "gpt-4.1-mini"] {
-        let map = json!({"m":{"aider":key}});
-        let result = aider::lookup(root, "2026-01-02".parse().unwrap(), &map, "m");
-        assert!(result.flags.is_empty() && result.score.is_none());
-    }
+fn a_verified_result_counts_at_most_all_its_tasks() {
+    assert_eq!(swebench::resolve(r#"{"resolved":250}"#), Ok(0.5));
+    assert_eq!(swebench::resolve(r#"{"resolved":["a"]}"#), Ok(0.002));
+    assert_eq!(swebench::resolve(r#"{"resolved":501}"#), Err(RANGE));
+    assert_eq!(swebench::resolve("{}"), Err(LAYOUT));
 }
 
 fn fixture_basket(root: &Path, saved: &Path, date: &str) -> Value {
@@ -303,8 +259,7 @@ fn fixture_basket(root: &Path, saved: &Path, date: &str) -> Value {
 
 #[test]
 fn basket_renormalises_scored_usage_and_prices_solved_tasks() {
-    let root = std::env::temp_dir().join(format!("aeon-scored-{}", std::process::id()));
-    std::fs::create_dir(&root).unwrap();
+    let root = crate::scratch::test_dir("scored");
     let b = fixture_basket(&root, &Path::new(FIXTURES).join("basket"), "2026-01-01");
     std::fs::remove_dir_all(root).unwrap();
     let rows = b["members"].as_array().unwrap();
@@ -323,8 +278,7 @@ fn basket_renormalises_scored_usage_and_prices_solved_tasks() {
 #[test]
 fn basket_keeps_last_review_until_first_of_month_but_reprices_daily() {
     use std::fs;
-    let root = std::env::temp_dir().join(format!("aeon-monthly-{}", std::process::id()));
-    fs::create_dir(&root).unwrap();
+    let root = crate::scratch::test_dir("monthly");
     let saved = root.join("saved");
     fs::create_dir(&saved).unwrap();
     for entry in fs::read_dir(Path::new(FIXTURES).join("basket")).unwrap() {
@@ -362,6 +316,9 @@ fn basket_keeps_last_review_until_first_of_month_but_reprices_daily() {
     }
     assert_eq!(mid["members"][0]["p_i"], 4.);
     assert_eq!(jump["members"][0], mid["members"][0]);
+    assert_eq!(jump["dropped"], first["dropped"]);
+    assert_eq!(jump["held_price"], json!([mid["members"][0]["model"]]));
+    assert_eq!(mid["held_price"], json!([]));
     assert_eq!(jump["members"][1]["price_as_of"], "2027-01-16");
     assert_eq!(jump["P_std"], mid["P_std"]);
     assert_eq!(next["review_date"], "2027-02-01");

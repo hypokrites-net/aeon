@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Calibration evidence is independent of the placement decision. A stopped
 //! pass or a historical import can add observations, never a promotion.
-use super::{ab, harness_errors, hourly, placed, task_rate};
+use super::{ab, harness_errors, placed, task_rate};
 use crate::bench;
+use crate::names::agent_name;
+use crate::strike::{Left, Strikes};
 use serde_json::{Value, json};
 use std::{collections::HashSet, fs, io, path::Path};
 
@@ -44,30 +46,138 @@ fn merge(groups: &mut Vec<Value>, model: &str, doc: &Value, ts: u64) -> usize {
         {
             continue;
         }
-        let mut attempt = a.clone();
-        attempt["role"] = json!(role);
-        attempts.push(attempt);
+        attempts.push(kept(a, role));
     }
     let added = attempts.len() - before;
-    let judged = attempts.iter().filter(|a| a["harness"].is_null());
-    let n = judged.clone().count();
-    let passed = judged.filter(|a| a["pass"] == true).count();
-    let (k, tasks) = task_rate(group);
-    group["summary"] = json!({"model":model, "role":role, "suite":group["suite"], "template":group["template"],
-        "tier":doc["template"].as_str().and_then(ab::tier_of_id).map(|tier| tier.name()),
-        "measurement":fp["measurement"], "unit":"task", "n":tasks, "passed":k,
-        "pass_rate":(tasks > 0).then(|| k as f64 / tasks as f64),
-        "attempts_judged":n, "attempts_passed":passed, "harness":harness_errors(group)});
-    if bench::reviewer::supports(role) {
-        group["summary"]["review"] =
-            bench::reviewer::summary(group["attempts"].as_array().unwrap());
-    }
+    summarize(group);
     if ts >= group["timestamp"].as_u64().unwrap_or_default() {
         group["timestamp"] = json!(ts);
         group["reason"] = doc["error"].as_str().or(doc["reason"].as_str()).into();
         group["partial"] = json!(doc["partial"] == true || group["reason"].is_string());
     }
     added
+}
+
+/// What the state keeps of an attempt: what a summary is worked out from.
+/// The whole attempt stays in the result file of its pass.
+fn kept(a: &Value, role: &str) -> Value {
+    let mut out = json!({"role": role});
+    for key in ["run_id", "task", "trial", "pass", "harness", "review"] {
+        if let Some(v) = a.get(key) {
+            out[key] = v.clone();
+        }
+    }
+    out
+}
+
+/// Work out a group's `summary` from its attempts.
+fn summarize(group: &mut Value) {
+    let attempts = group["attempts"].as_array().map_or(&[][..], Vec::as_slice);
+    let judged = attempts.iter().filter(|a| a["harness"].is_null());
+    let n = judged.clone().count();
+    let passed = judged.filter(|a| a["pass"] == true).count();
+    let (k, tasks) = task_rate(group);
+    let role = bench::role(group).unwrap_or("coder");
+    let mut summary = json!({"model":group["model"], "role":role, "suite":group["suite"], "template":group["template"],
+        "tier":group["template"].as_str().and_then(ab::tier_of_id).map(|tier| tier.name()),
+        "measurement":group["measurement"], "unit":"task", "n":tasks, "passed":k,
+        "pass_rate":(tasks > 0).then(|| k as f64 / tasks as f64),
+        "attempts_judged":n, "attempts_passed":passed, "harness":harness_errors(group)});
+    if bench::reviewer::supports(role) {
+        summary["review"] = bench::reviewer::summary(attempts);
+    }
+    group["summary"] = summary;
+}
+
+/// Leave the struck attempts out of the measurements stored in `state`, for
+/// showing them: a level already given stays until the next calibration.
+pub(crate) fn strike(state: &mut Value, strikes: &Strikes) {
+    for (name, a) in state
+        .get_mut("agents")
+        .and_then(Value::as_object_mut)
+        .into_iter()
+        .flatten()
+    {
+        let Some(t) = a.get_mut("tune").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let mut left = Left::default();
+        let mut changed = vec![];
+        let groups = t.get_mut("measurements").and_then(Value::as_array_mut);
+        for group in groups.into_iter().flatten() {
+            let before = left.n;
+            for attempt in group
+                .get_mut("attempts")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                let id = attempt["run_id"].as_str().unwrap_or_default().to_owned();
+                if let Some(why) = strikes.why(&id) {
+                    if attempt["harness"].is_null() {
+                        attempt["harness"] = json!(crate::strike::LEFT);
+                    }
+                    left.add(name, &why, &strikes.who(&id));
+                }
+            }
+            if left.n > before {
+                summarize(group);
+                changed.push(group["summary"].clone());
+            }
+        }
+        if left.n == 0 {
+            continue;
+        }
+        let tier = t.get("tier").cloned().unwrap_or_default();
+        let mut rate = None;
+        for row in t
+            .get_mut("results")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            // Pooled groups have a setup each; a tier's row names its own set.
+            let new = changed.iter().find(|s| {
+                s["suite"] == row["suite"]
+                    && s["template"] == row["template"]
+                    && (row["measurement"].is_null() || s["measurement"] == row["measurement"])
+            });
+            let Some(new) = new else { continue };
+            for key in [
+                "n",
+                "passed",
+                "pass_rate",
+                "attempts_judged",
+                "attempts_passed",
+                "harness",
+            ] {
+                if !row[key].is_null() {
+                    row[key] = new[key].clone();
+                }
+            }
+            let (k, n) = (new["passed"].as_u64(), new["n"].as_u64());
+            if !row["ci95"].is_null() {
+                let ci = crate::profile::wilson(k.unwrap_or(0), n.unwrap_or(0));
+                row["ci95"] = if n > Some(0) {
+                    json!([ci.0, ci.1])
+                } else {
+                    Value::Null
+                };
+            }
+            if n == Some(0) {
+                row["note"] = json!("not measured");
+            }
+            if row["tier"] == tier {
+                rate = Some(new["pass_rate"].clone());
+            }
+        }
+        if let Some(rate) = rate
+            && t.get("rate").is_some_and(Value::is_number)
+        {
+            t.insert("rate".into(), rate);
+        }
+        t.insert("left_out".into(), left.json());
+    }
 }
 
 pub(super) fn retain(
@@ -167,7 +277,7 @@ pub(crate) fn import_results(root: &Path, dir: &Path) -> io::Result<Value> {
     if single.try_exists()? {
         paths.push(single);
     } else {
-        for entry in fs::read_dir(dir).map_err(|e| crate::store::at(dir, e))? {
+        for entry in fs::read_dir(dir).map_err(|e| crate::files::at(dir, e))? {
             let e = entry?;
             if e.file_type()?.is_dir() && e.path().join("result.json").try_exists()? {
                 paths.push(e.path().join("result.json"));
@@ -184,6 +294,7 @@ pub(crate) fn import_results(root: &Path, dir: &Path) -> io::Result<Value> {
     let mut size = 0;
     let mut docs = vec![];
     let mut skipped = 0;
+    let strikes = crate::strike::Strikes::load(root)?;
     for path in paths {
         let text = bench::bounded(&path)?;
         size += text.len();
@@ -191,7 +302,7 @@ pub(crate) fn import_results(root: &Path, dir: &Path) -> io::Result<Value> {
             return Err(invalid());
         }
         let mut doc: Value =
-            serde_json::from_str(&text).map_err(|e| crate::store::at(&path, e.into()))?;
+            serde_json::from_str(&text).map_err(|e| crate::files::at(&path, e.into()))?;
         if !doc["void"].is_null() && doc["void"] != false {
             skipped += 1;
             continue;
@@ -203,6 +314,15 @@ pub(crate) fn import_results(root: &Path, dir: &Path) -> io::Result<Value> {
             doc["template"] = json!(bench::DEFAULT_TEMPLATE);
         }
         validate(&doc)?;
+        let left = strikes.mark(path.parent().unwrap_or(dir), &mut doc);
+        if left.n > 0
+            && doc["attempts"]
+                .as_array()
+                .is_some_and(|a| a.iter().all(|a| a["void"] == true))
+        {
+            skipped += 1;
+            continue;
+        }
         docs.push(doc);
     }
     docs.sort_by_key(|d| d["timestamp"].as_u64());
@@ -213,7 +333,7 @@ pub(crate) fn import_results(root: &Path, dir: &Path) -> io::Result<Value> {
                 return Err(invalid());
             }
             for doc in &docs {
-                let agent = hourly::agent_name(label(doc, "agent")?);
+                let agent = agent_name(label(doc, "agent")?);
                 let a = &mut state["agents"][&agent];
                 if !(a.is_null() || a.is_object())
                     || !(a["tune"].is_null() || a["tune"].is_object())
@@ -288,7 +408,8 @@ mod tests {
     #[test]
     fn retain_deduplicates_and_preserves_newer_metadata() {
         let mut agent = json!({});
-        let doc = document();
+        let mut doc = document();
+        doc["attempts"][0]["cause_line"] = json!("long");
         assert_eq!(
             retain(
                 &mut agent,
@@ -304,6 +425,11 @@ mod tests {
         assert_eq!(agent["tune"]["timestamp"], 20);
         assert_eq!(agent["tune"]["measurements"][0]["summary"]["n"], 2);
         assert_eq!(agent["tune"]["measurements"][0]["summary"]["passed"], 1);
+        // Only what a summary needs is kept a second time.
+        assert_eq!(
+            agent["tune"]["measurements"][0]["attempts"][0],
+            json!({"role":"coder", "run_id":"r1", "task":"one", "trial":1, "pass":true})
+        );
         assert_eq!(agent["tune"]["last_partial"]["reason"], "stopped");
         assert_eq!(retain(&mut agent, "model-b", &[document()], 30, None), 2);
         assert_eq!(agent["tune"]["measurements"].as_array().unwrap().len(), 2);
@@ -488,13 +614,11 @@ mod tests {
         );
     }
 
-    struct Dirs(std::path::PathBuf);
+    struct Dirs(crate::scratch::Scratch);
 
     impl Dirs {
         fn new(name: &str) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("aeon-evidence-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
+            let dir = crate::scratch::test_dir(&format!("evidence-{name}"));
             fs::create_dir_all(dir.join("state")).unwrap();
             fs::create_dir_all(dir.join("in")).unwrap();
             Self(dir)
@@ -512,12 +636,6 @@ mod tests {
         }
         fn stored(&self) -> bool {
             self.0.join("state").join(ab::STATE).exists()
-        }
-    }
-
-    impl Drop for Dirs {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 

@@ -23,7 +23,10 @@
             "liminal.agent",
             "liminal.model",
             "liminal.run",
-            "liminal.command"
+            "liminal.command",
+            "liminal.orchestrator",
+            "liminal.for",
+            "liminal.title"
           ],
           "uri": "urn:liminal:a2a:ext:orchestration:0.2",
           "version": "0.2"
@@ -67,7 +70,8 @@
         "lmmodel",
         "lmeffort",
         "lmrun",
-        "lmpid"
+        "lmpid",
+        "lmtitle"
       ],
       "mode": "structured",
       "standard": "CloudEvents",
@@ -90,7 +94,9 @@
         "liminal.cost.kind",
         "liminal.remarks",
         "liminal.reason",
-        "liminal.exit"
+        "liminal.exit",
+        "liminal.reviewer",
+        "liminal.at"
       ],
       "standard": "OpenTelemetry GenAI semantic conventions",
       "version": "development"

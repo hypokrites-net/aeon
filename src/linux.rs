@@ -15,42 +15,22 @@ pub trait ProcSource {
     fn link(&self, path: &str) -> io::Result<String>;
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct FdCounts {
-    pub files: u64,
-    pub pipes: u64,
-    pub sockets: u64,
-    pub anonymous: u64,
-    pub unknown: u64,
-}
-
-#[derive(Debug, Default)]
-pub struct Collection {
-    pub snapshot: Snapshot,
-    /// Absent when the descriptor directory could not be enumerated.
-    pub descriptors: BTreeMap<Pid, FdCounts>,
-    /// Missing identity prevents safe attribution to any tree.
-    pub skipped: Vec<Pid>,
-}
-
 /// Supply clock, boot identity and USER_HZ externally. A failed root listing
-/// is a collection gap and the caller should reset its reducer.
+/// is a collection gap and the caller should reset its reducer. A process
+/// without a sure identity is left out: it can belong to no tree.
 pub fn collect(
     source: &dyn ProcSource,
     boot: u128,
     monotonic: Duration,
     process_ticks_per_second: u64,
-) -> io::Result<Collection> {
+) -> io::Result<Snapshot> {
     let names = source.list("")?;
     let tables = Tables::read(source);
-    let mut result = Collection {
-        snapshot: Snapshot {
-            boot,
-            monotonic,
-            process_ticks_per_second,
-            host: source.read("stat").map(|s| host(&s)).unwrap_or_default(),
-            ..Default::default()
-        },
+    let mut snapshot = Snapshot {
+        boot,
+        monotonic,
+        process_ticks_per_second,
+        host: source.read("stat").map(|s| host(&s)).unwrap_or_default(),
         ..Default::default()
     };
     for pid in names
@@ -64,13 +44,11 @@ pub fn collect(
                 .ok()
                 .and_then(|s| process(pid, &s))
         };
-        let Some(mut row) = stat() else {
-            result.skipped.push(pid);
-            continue;
-        };
+        let Some(mut row) = stat() else { continue };
         row.command = command(source, pid);
         row.shell = read_command(source, pid, crate::recognition::shell);
-        row.entry = source.link(&format!("{pid}/exe")).ok().and_then(|exe| {
+        row.entry = crate::recognition::unless_a_tool(row.command.as_ref(), || {
+            let exe = source.link(&format!("{pid}/exe")).ok()?;
             recognize(&exe, &[]).or_else(|| {
                 if !matches!(exe.rsplit('/').next(), Some("node" | "node.exe")) {
                     return None;
@@ -84,24 +62,25 @@ pub fn collect(
             .read(&format!("{pid}/status"))
             .ok()
             .and_then(|s| rss(&s));
-        let counts = descriptors(source, pid, &tables, &mut row);
+        descriptors(source, pid, &tables, &mut row);
         // Discard mixed observations if the process exited or the PID changed hands.
-        if stat().is_none_or(|end| end.start != row.start) {
-            result.skipped.push(pid);
-            continue;
+        if stat().is_some_and(|end| end.start == row.start) {
+            snapshot.processes.insert(pid, row);
         }
-        if let Some(counts) = counts {
-            result.descriptors.insert(pid, counts);
-        }
-        result.snapshot.processes.insert(pid, row);
     }
-    Ok(result)
+    Ok(snapshot)
 }
 
 /// Full argv, cwd and title (/proc comm) of a candidate image. A process
 /// whose command line cannot be read records nothing.
 pub fn command(source: &dyn ProcSource, pid: Pid) -> Option<crate::Command> {
     read_command(source, pid, crate::candidate)
+}
+
+/// The command of a process of any image.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn any_command(source: &dyn ProcSource, pid: Pid) -> Option<crate::Command> {
+    read_command(source, pid, |_| true)
 }
 
 fn read_command(
@@ -121,9 +100,9 @@ fn read_command(
     if parts.is_empty() {
         return None;
     }
-    parts.remove(0);
+    let argv0 = parts.remove(0);
     Some(crate::Command {
-        image,
+        image: crate::recognition::known_as(image, &argv0),
         argv: parts,
         cwd: source.link(&format!("{pid}/cwd")).ok(),
         title: source
@@ -177,7 +156,7 @@ pub fn parse_proc_stat(pid: Pid, text: &str) -> Option<ProcStat> {
     })
 }
 
-fn process(pid: Pid, text: &str) -> Option<ProcessSample> {
+pub(crate) fn process(pid: Pid, text: &str) -> Option<ProcessSample> {
     let stat = parse_proc_stat(pid, text)?;
     Some(ProcessSample {
         parent: Some(stat.parent),
@@ -211,7 +190,7 @@ pub(crate) fn vm_bytes(text: &str, key: &str) -> Option<u64> {
     kb.checked_mul(1024)
 }
 
-fn host(text: &str) -> HostSample {
+pub(crate) fn host(text: &str) -> HostSample {
     let mut sample = HostSample::default();
     for line in text.lines() {
         let mut words = line.split_ascii_whitespace();
@@ -241,41 +220,36 @@ fn host(text: &str) -> HostSample {
     sample
 }
 
-fn descriptors(
-    source: &dyn ProcSource,
-    pid: Pid,
-    tables: &Tables,
-    row: &mut ProcessSample,
-) -> Option<FdCounts> {
+/// How many descriptors the process has open, and its sockets. Nothing when
+/// they cannot be listed.
+fn descriptors(source: &dyn ProcSource, pid: Pid, tables: &Tables, row: &mut ProcessSample) {
     let dir = format!("{pid}/fd");
-    let entries = source.list(&dir).ok()?;
-    let mut counts = FdCounts::default();
+    let Ok(entries) = source.list(&dir) else {
+        return;
+    };
+    let mut open = 0;
+    let mut unknown = false;
     let mut inodes = BTreeSet::new();
     for fd in entries.iter().filter_map(|s| s.parse::<u32>().ok()) {
-        let target = source.link(&format!("{dir}/{fd}")).ok();
-        match target.as_deref() {
-            Some(s) if s.starts_with('/') => counts.files += 1,
-            Some(s) if s.starts_with("pipe:[") => counts.pipes += 1,
-            Some(s) if s.starts_with("anon_inode:") => counts.anonymous += 1,
-            Some(s) if let Some(inode) = socket_inode(s) => {
-                counts.sockets += 1;
-                inodes.insert(inode);
+        open += 1;
+        let target = source.link(&format!("{dir}/{fd}")).unwrap_or_default();
+        match socket_inode(&target) {
+            Some(inode) => _ = inodes.insert(inode),
+            None => {
+                let known = ["/", "pipe:[", "anon_inode:"];
+                unknown |= !known.iter().any(|kind| target.starts_with(kind));
             }
-            _ => counts.unknown += 1,
         }
     }
-    row.open_resources =
-        Some(counts.files + counts.pipes + counts.anonymous + counts.sockets + counts.unknown);
+    row.open_resources = Some(open);
     let sockets: Vec<_> = inodes
         .iter()
         .filter_map(|i| tables.rows.get(i).cloned())
         .collect();
-    row.sockets_incomplete =
-        counts.unknown > 0 || (!tables.complete && sockets.len() < inodes.len());
+    row.sockets_incomplete = unknown || (!tables.complete && sockets.len() < inodes.len());
     if !row.sockets_incomplete || !sockets.is_empty() {
         row.sockets = Some(sockets);
     }
-    Some(counts)
 }
 
 fn socket_inode(link: &str) -> Option<u64> {
@@ -392,6 +366,7 @@ mod command_tests {
             match path {
                 "7/cmdline" => Ok("python3\0-m\0aider\0--model\0x\0".into()),
                 "7/comm" => Ok("python3\n".into()),
+                "6/cmdline" => Ok("rg\0--ant-search-server\0".into()),
                 _ => Err(io::ErrorKind::NotFound.into()),
             }
         }
@@ -400,6 +375,7 @@ mod command_tests {
                 "7/exe" | "8/exe" => Ok("/usr/bin/python3.12".into()),
                 "7/cwd" => Ok("/w/T1450".into()),
                 "9/exe" => Ok("/usr/bin/bash".into()),
+                "6/exe" => Ok("/opt/claude-code/claude".into()),
                 _ => Err(io::ErrorKind::NotFound.into()),
             }
         }
@@ -415,6 +391,8 @@ mod command_tests {
         assert!(command(&Fake, 8).is_none());
         // Not a candidate image: not read.
         assert!(command(&Fake, 9).is_none());
+        // The CLI as its built-in search tool goes by that name.
+        assert_eq!(command(&Fake, 6).unwrap().image, "rg");
     }
 }
 

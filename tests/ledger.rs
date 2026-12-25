@@ -104,6 +104,17 @@ fn damaged_records_do_not_hide_a_later_start_or_close_it_in_error() {
     assert_eq!(ledger.runs["r"]["end"]["exit"], 1);
 }
 
+/// The ledger and the reports have one table of names.
+#[test]
+fn an_agent_in_two_spellings_is_one_in_the_ledger() {
+    let input = r#"{"event":"start","run_id":"x","agent":"Grok CLI"}
+{"event":"balance","agent":"deepseek","cost_usd":1}
+{"event":"balance","agent":"DeepSeek-OR","cost_usd":2}"#;
+    let doc = ledger::read(input.as_bytes()).unwrap().to_json();
+    assert_eq!(doc["runs"]["x"]["start"]["agent"], "Grok");
+    assert_eq!(doc["balances"]["DeepSeek-OR"].as_array().unwrap().len(), 2);
+}
+
 #[test]
 fn gemini_gpt_mixed_ledger() {
     let input = r#"{"event":"start","run_id":"x","agent":"Gemini-AG (Claude/GPT)"}

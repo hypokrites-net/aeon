@@ -59,6 +59,7 @@ fn route() -> Route {
         model: Some("gpt-6.3-astra".into()),
         effort: Some("medium".into()),
         run: Some("r1".into()),
+        title: None,
     }
 }
 
@@ -111,6 +112,7 @@ fn finished() -> Finish {
         ],
         input_required: false,
         exit: None,
+        record: None,
     }
 }
 
@@ -199,11 +201,57 @@ fn completed_run_matches_golden_events() {
     }
 }
 
+/// Windows tools write other encodings, and only the end of a log is read.
+#[test]
+fn the_result_is_found_behind_bytes_that_are_not_utf8() {
+    let dir = crate::scratch::test_dir("protocol-result");
+    let log = dir.join("stdout.log");
+    let result = |before: &[u8], after: &[u8]| {
+        let block = b"\nSMF/1\nresult: done\n\n";
+        std::fs::write(&log, [before, block, after].concat()).unwrap();
+        let done = dispatch::finish_from_logs(&dir, &task(), &outcome(0));
+        done.result.map(|r| r["fields"]["result"].clone())
+    };
+    let want = Some(json!("done"));
+    assert_eq!(result(b"caf\xe9", b""), want);
+    // Also when the block is far from the end, and on a part's first line.
+    let long = vec![b'x'; 300 << 10];
+    assert_eq!(result(&long, &long), want);
+    let rest = (256 << 10) - "result: done\n\n".len();
+    assert_eq!(result(&long, &vec![b'x'; rest]), want);
+}
+
+#[test]
+fn a_change_is_told_where_work_lands_on_another_branch_than_main() {
+    let git = |args: &[&str]| {
+        let said = match args {
+            ["rev-parse", "--abbrev-ref", _] => "topic",
+            ["rev-parse", "--verify", _, "refs/heads/master"] => "b",
+            ["rev-parse", "HEAD"] => "c",
+            ["merge-base", "HEAD", "refs/heads/master"] => "b",
+            ["rev-list", "--count", "b..HEAD"] => "2",
+            ["diff", "--numstat", "b", "HEAD"] => "3\t1\tsrc/a.rs",
+            _ => return None,
+        };
+        Some(said.to_owned())
+    };
+    let change = emit::change_of(git, None).unwrap();
+    assert_eq!(
+        (&change["commits"], &change["added"]),
+        (&json!(2), &json!(3))
+    );
+}
+
 #[test]
 fn rerun_publishes_change_updated() {
     let first = completed_run(Vec::new(), false);
-    assert!(emit::is_rerun(&first, "T1347q"));
-    assert!(!emit::is_rerun(&first, "T1348"));
+    let dir = crate::scratch::test_dir("protocol-rerun");
+    let log = dir.join("events.jsonl");
+    assert!(!emit::is_rerun(&log, "T1347q"));
+    let lines: String = first.iter().map(|e| format!("{e}\n")).collect();
+    std::fs::write(&log, lines).unwrap();
+    assert!(emit::is_rerun(&log, "T1347q"));
+    assert!(!emit::is_rerun(&log, "T1348"));
     let events = completed_run(Vec::new(), true);
     let last = events.last().unwrap();
     assert_eq!(last["type"], cdevents::CHANGE_UPDATED);
@@ -287,17 +335,12 @@ fn a_paused_run_is_working_with_liminal_paused() {
 
     let mut stopped = outcome(143);
     stopped.stopped = true;
-    let cancel = crate::run::control::a2a_cancel();
-    assert_eq!(
-        crate::run::control::control(cancel),
-        crate::run::control::Control::Stop
-    );
     assert_eq!(emit::final_state(&stopped), TaskState::Canceled);
 }
 
 #[test]
 fn stage_events_match_golden() {
-    let cases: [(&str, &str, Detail); 5] = [
+    let cases: [(&str, &str, Detail); 6] = [
         ("change-reviewed", "change.reviewed", Detail::default()),
         (
             "change-merged",
@@ -305,6 +348,15 @@ fn stage_events_match_golden() {
             Detail {
                 subject: Some("codex/T1347q".into()),
                 repo: Some("liminal/incoming/aeon".into()),
+                ..Detail::default()
+            },
+        ),
+        (
+            "change-merged-told-later",
+            "change.merged",
+            Detail {
+                reviewer: Some("Marlin".into()),
+                at: Some("2026-12-21T08:00:00Z".into()),
                 ..Detail::default()
             },
         ),
@@ -369,6 +421,136 @@ fn stage_events_match_golden() {
     assert!(dispatch::event(&bad, vec![], clock()).is_err());
 }
 
+/// `--title` of a run, or `liminal.title` of its task: in each of its events.
+#[test]
+fn a_run_says_in_each_event_what_it_is_called() {
+    let made = |title: Option<&str>| {
+        let flags = dispatch::Flags {
+            task: Some("T9::Charts".into()),
+            run_id: Some("r9".into()),
+            agent: Some("Grok".into()),
+            title: title.map(str::to_owned),
+            program: Some("x".into()),
+            ..dispatch::Flags::default()
+        };
+        let task = dispatch::task_from_flags(&flags)?;
+        let req = dispatch::request(&task, flags)?;
+        let memory = Memory::default();
+        let sinks: Vec<Box<dyn Sink>> = vec![Box::new(memory.clone())];
+        let mut e = Emitter::new(task.clone(), dispatch::route(&task, &req), clock(), sinks);
+        emit::start(&mut e, &[]);
+        emit::finish(&mut e, TaskState::Completed, &finished(), false);
+        Ok::<_, String>(memory.events())
+    };
+    let secret = format!("sk-ant-{}", "a1B2c3D4".repeat(6));
+    let events = made(Some(&format!(" tide tables {secret} "))).unwrap();
+    assert!(events.len() > 5);
+    for event in events {
+        let title = event["lmtitle"].as_str().unwrap();
+        assert!(
+            title.starts_with("tide tables ") && !title.contains("a1B2"),
+            "{title}"
+        );
+    }
+    assert!(
+        made(None)
+            .unwrap()
+            .iter()
+            .all(|e| e.get("lmtitle").is_none())
+    );
+    for wrong in ["", " ", "two\nlines", &"x".repeat(501)] {
+        let why = made(Some(wrong)).unwrap_err();
+        assert!(why.starts_with("the title: expected 1 to 500"), "{why}");
+    }
+}
+
+#[test]
+fn a_reviewer_and_a_time_are_only_taken_where_they_mean_something() {
+    let event = |kind: &str, say: &dyn Fn(&mut EventRequest) -> Result<(), String>| {
+        let mut req = EventRequest {
+            kind: kind.into(),
+            task: "T5".into(),
+            ..EventRequest::default()
+        };
+        req.detail.outcome = (kind == "testcaserun.finished").then(|| "success".into());
+        req.detail.reason = (kind == "change.abandoned").then(|| "rejected".into());
+        say(&mut req)?;
+        dispatch::event(&req, vec![], clock())
+    };
+    for (name, _) in cdevents::NAMES {
+        let judged = !name.ends_with("created") && !name.ends_with("updated");
+        let judged = judged && !name.ends_with("started");
+        let said = event(name, &|req| req.reviewer(" Marlin "));
+        assert_eq!(said.is_ok(), judged, "{name}: {said:?}");
+        if let Ok(e) = said {
+            assert_eq!(e["data"]["customData"]["liminal.reviewer"], "Marlin");
+        }
+        let said = event(name, &|req| req.at("2026-12-21T09:00:00+01:00"));
+        assert_eq!(said.is_ok(), *name == "change.merged", "{name}: {said:?}");
+        if let Ok(e) = said {
+            let at = &e["data"]["customData"]["liminal.at"];
+            assert_eq!(*at, "2026-12-21T08:00:00Z");
+        }
+    }
+    let why = event("change.merged", &|req| req.reviewer("")).unwrap_err();
+    assert!(why.starts_with("the reviewer: "), "{why}");
+    // Without its zone nobody knows which moment is meant.
+    for wrong in ["yesterday", "2026-12-21T09:00:00", "2026-12-21"] {
+        let why = event("change.merged", &|req| req.at(wrong)).unwrap_err();
+        assert!(why.starts_with("--at: expected RFC3339"), "{why}");
+    }
+}
+
+#[test]
+fn a_run_did_not_land_later_than_now_or_before_it_ended() {
+    let root = crate::scratch::test_dir("landed-when");
+    let dir = crate::store::ledger_dir(&root);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lines = [
+        json!({"event": "start", "run_id": "ended", "ts": "2026-12-21T07:00:00Z"}),
+        json!({"event": "end", "run_id": "ended", "ts": "2026-12-21T08:00:00.700Z", "exit": 0}),
+        // It was noticed then that nothing is left of it.
+        json!({"event": "end", "run_id": "lost", "ts": "2026-12-21T09:00:00Z", "reason": "lost"}),
+        // Its first landing was told late: that is no end.
+        json!({"event": "outcome", "run_id": "no-end", "result": "landed",
+            "ts": "2026-12-21T09:30:00Z"}),
+    ];
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(dir.join("a.jsonl"), text).unwrap();
+    let now = "2026-12-21T10:00:00Z".parse().unwrap();
+    let ask = |run: Option<&str>, at: Option<&str>| {
+        let mut req = EventRequest {
+            run: run.map(str::to_owned),
+            ..EventRequest::default()
+        };
+        if let Some(at) = at {
+            req.at(at).unwrap();
+        }
+        req.timely(&root, now)
+    };
+    let ended = Some("ended");
+    for (run, at) in [
+        (ended, None),
+        (ended, Some("2026-12-21T08:00:00Z")),
+        (ended, Some("2026-12-21T10:00:00Z")),
+        (Some("lost"), Some("2026-12-21T06:00:00Z")),
+        (Some("no-end"), Some("2026-12-21T06:00:00Z")),
+        (Some("unknown"), Some("2026-12-21T06:00:00Z")),
+        (None, Some("2026-12-21T06:00:00Z")),
+    ] {
+        assert_eq!(ask(run, at), Ok(()), "{run:?} {at:?}");
+    }
+    for run in [ended, None] {
+        let why = ask(run, Some("2026-12-21T10:00:01Z")).unwrap_err();
+        assert_eq!(why, "--at 2026-12-21T10:00:01Z is later than now");
+    }
+    let why = ask(ended, Some("2026-12-21T07:59:59Z")).unwrap_err();
+    assert_eq!(
+        why,
+        "--at 2026-12-21T07:59:59Z is before the run ended, at 2026-12-21T08:00:00.700Z"
+    );
+}
+
 #[test]
 fn card_and_protocols_match_golden() {
     let mut card = super::card();
@@ -389,13 +571,14 @@ fn recorded_run_over_liminal_net_and_into_the_log() {
     assert_eq!(sub.received(), events);
     let stored = read_log(&log).unwrap();
     assert_eq!(stored.len(), events.len());
-    for (a, b) in stored.iter().zip(&events) {
-        assert_eq!(canonical::text(a), canonical::text(b));
-    }
-    // The log is canonical JSON, one event per line.
+    // The log is canonical JSON, one event per line, with its place in the
+    // chain beside what the event says.
     let text = std::fs::read_to_string(&log).unwrap();
-    for (line, e) in text.lines().zip(&events) {
-        assert_eq!(line, canonical::to_string(e).unwrap());
+    for ((line, stored), event) in text.lines().zip(&stored).zip(&events) {
+        assert_eq!(line, canonical::text(stored));
+        assert!(stored["lmseq"].is_u64() && super::cloudevent::valid(stored));
+        let said = crate::identity::bare(stored.clone());
+        assert_eq!(canonical::text(&said), canonical::text(event));
     }
 }
 
@@ -491,12 +674,21 @@ fn dispatch_needs_task_and_project() {
     // The same in metadata; a sub-project after a dot.
     let t = parse("T1", r#","liminal.project":"AI M&C.Aeon""#).unwrap();
     assert!(dispatch::request(&t, dispatch::Flags::default()).is_ok());
-    // Refused: no project, unknown project, conflicting halves, no task.
+    // Refused: no project, no project name, conflicting halves, no task.
     let none = parse("T1", "").unwrap();
     let err = dispatch::request(&none, dispatch::Flags::default()).unwrap_err();
-    assert!(err.contains("TASK::PROJECT"), "{err}");
-    assert!(parse("T1::Nowhere", "").is_err());
+    assert!(err.contains("ID::PROJECT"), "{err}");
+    assert!(err.contains("T1::Website"), "{err}");
+    let err = parse("T1::a/b", "").unwrap_err();
+    assert!(err.contains("a/b") && err.contains("T12::Website"), "{err}");
+    assert!(parse("T1", r#","liminal.project":"a/b""#).is_err());
+    for id in ["T1", "T1::Zeta"] {
+        assert!(parse(id, r#","liminal.project":7"#).is_err());
+    }
     assert!(parse("T1::Zeta", r#","liminal.project":"Xiu""#).is_err());
+    // One project in both places, whatever its case.
+    let t = parse("T1::Zeta", r#","liminal.project":" zeta""#).unwrap();
+    assert_eq!(t.meta("liminal.project"), Some("Zeta"));
     assert!(parse("::Zeta", "").is_err());
     assert!(parse("T1::", "").is_err());
     // The old flags accept the shorthand too.
@@ -519,6 +711,71 @@ fn dispatch_needs_task_and_project() {
     assert!(dispatch::request(&t, flags).is_err());
 }
 
+/// `--orchestrator` and `--for`: the task is signed before the run is there.
+#[test]
+fn the_orchestrator_of_a_task_is_recorded_with_its_signature() {
+    let root = crate::scratch::test_dir("dispatch-created");
+    let keys = crate::sign::system(&root);
+    let run = |id: &str, orchestrator: Option<&str>, person: Option<&str>| {
+        let flags = dispatch::Flags {
+            task: Some("T9::Charts".into()),
+            run_id: Some(id.into()),
+            agent: Some("Grok".into()),
+            orchestrator: orchestrator.map(str::to_owned),
+            person: person.map(str::to_owned),
+            program: Some("x".into()),
+            ..dispatch::Flags::default()
+        };
+        let task = dispatch::task_from_flags(&flags).unwrap();
+        let req = dispatch::request(&task, flags).unwrap();
+        dispatch::created(&root, &*keys, &task, &req)
+    };
+    assert_eq!(run("plain", None, None), None);
+    assert!(!crate::store::records_file(&root).exists());
+    let why = run("early", Some("orch"), None).unwrap();
+    assert!(why.starts_with("orch has no identity"), "{why}");
+    for words in [
+        "create Ana --kind person",
+        "create orch --kind orchestrator --model big-1",
+    ] {
+        let words = words.split(' ').map(Into::into);
+        let end = ["--root".into(), root.as_os_str().to_owned()];
+        crate::identity::execute(words.chain(end).collect()).unwrap();
+    }
+    assert_eq!(run("r1", Some("orch"), None), None);
+    assert_eq!(run("r2", Some("orch"), Some("Ana")), None);
+    let why = run("r3", Some("orch"), Some("Ben")).unwrap();
+    assert_eq!(why, "Ben is no person with an identity here");
+    let strikes = crate::strike::Strikes::load(&root).unwrap();
+    assert_eq!(strikes.book.origin("r1"), Some(("orch", "Ana")));
+    assert_eq!(strikes.book.origin("r2"), Some(("orch", "Ana")));
+    assert_eq!(strikes.book.origin("r3"), None);
+}
+
+/// Any project runs, and the names in use before any was free still do.
+#[test]
+fn a_run_takes_every_project_name() {
+    for project in [
+        "Website",
+        "my shop",
+        "R&D",
+        "R&D.Tools",
+        "SOME-NET",
+        "linux-utilities",
+    ] {
+        let flags = dispatch::Flags {
+            task: Some(format!("T9::{project}")),
+            agent: Some("Grok".into()),
+            program: Some("x".into()),
+            ..dispatch::Flags::default()
+        };
+        let task = dispatch::task_from_flags(&flags).unwrap();
+        let req = dispatch::request(&task, flags).unwrap();
+        let route = dispatch::route(&task, &req);
+        assert_eq!(route.project.as_deref(), Some(project));
+    }
+}
+
 #[test]
 fn dispatch_task_makes_the_run_request() {
     let mut t = task();
@@ -538,13 +795,12 @@ fn dispatch_task_makes_the_run_request() {
 #[test]
 fn dispatch_send_message_is_read_back_by_the_node() {
     let req = dispatch::SendRequest::new("codex", "T1::Zeta", "briefs/T1.md", "main").unwrap();
-    let msg = req.message("me");
+    let msg = req.message();
     assert_eq!(msg["brief"], "briefs/T1.md");
     assert_eq!(msg["base"], "main");
     let back = crate::discover::dispatch::request(&msg, 7).unwrap();
     assert_eq!(back.task, "T1::Zeta");
     assert_eq!(back.cli, "codex");
-    assert_eq!(back.sender_user, "me");
 }
 
 #[test]
@@ -568,7 +824,7 @@ fn dispatch_send_refuses_absolute_briefs() {
             "{brief}"
         );
     }
-    for task in ["T1", "T1::", "bad id::Zeta"] {
+    for task in ["T1", "T1::", "T1::a/b", "bad id::Zeta"] {
         assert!(dispatch::SendRequest::new("codex", task, "b.md", "main").is_err());
     }
 }

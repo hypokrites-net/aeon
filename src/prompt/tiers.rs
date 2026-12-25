@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-PROMPT model tiers. A tier is read only from measured profile data
-//! (A1-PROFILE): the landed rate and the empty-diff (exit 5) rate over the
+//! Model tiers. A tier is read only from measured profile data
+//! (`aeon profile`): the landed rate and the empty-diff (exit 5) rate over the
 //! last `WINDOW` finished runs of one agent·model. Never guessed: no data, or
 //! fewer than `MIN_N` runs, is T3.
 

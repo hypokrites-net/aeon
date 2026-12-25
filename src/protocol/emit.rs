@@ -77,12 +77,6 @@ impl Usage {
 
 pub type Clock = Box<dyn FnMut() -> String>;
 
-/// RFC 3339 UTC, milliseconds.
-pub fn now() -> String {
-    chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-}
-
 pub struct Emitter {
     pub task: Task,
     pub route: Route,
@@ -214,13 +208,52 @@ pub fn smf_block(output: &str) -> Option<Value> {
     Some(json!({"format": "SMF/1", "text": text, "fields": fields}))
 }
 
-/// Whether an earlier run of this task already announced its change.
-pub fn is_rerun(log: &[Value], task: &str) -> bool {
-    log.iter().any(|e| {
-        e.get("lmtask").and_then(Value::as_str) == Some(task)
-            && e.get("type").and_then(Value::as_str) == Some(cdevents::CHANGE_CREATED)
+/// Whether a run in the event log `log` already announced a change of this
+/// task. Only a line that can say so is parsed: the log only grows.
+pub fn is_rerun(log: &Path, task: &str) -> bool {
+    use std::io::BufRead;
+    let Ok(file) = std::fs::File::open(log) else {
+        return false;
+    };
+    let mut lines = std::io::BufReader::new(file)
+        .split(b'\n')
+        .map_while(Result::ok);
+    lines.any(|line| {
+        String::from_utf8_lossy(&line).contains(cdevents::CHANGE_CREATED)
+            && serde_json::from_slice::<Value>(&line)
+                .is_ok_and(|e| e["lmtask"] == task && e["type"] == cdevents::CHANGE_CREATED)
     })
 }
+
+/// The last SMF/1 block of a log, read from its end: first a small part, then
+/// more of it. Bytes that are not UTF-8 are replaced, never a reason to give
+/// up.
+pub(super) fn last_block(log: &Path) -> Option<Value> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(log).ok()?;
+    let all = file.metadata().ok()?.len();
+    let mut size: u64 = 256 << 10;
+    loop {
+        let from = all.saturating_sub(size);
+        file.seek(SeekFrom::Start(from)).ok()?;
+        let mut bytes = Vec::new();
+        (&mut file).take(size).read_to_end(&mut bytes).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+        // The first line of a part may be the end of a longer one.
+        let whole = match from {
+            0 => &*text,
+            _ => text.split_once('\n').map_or("", |(_, rest)| rest),
+        };
+        let found = smf_block(whole);
+        if found.is_some() || from == 0 || size >= LARGEST_OUTPUT {
+            return found;
+        }
+        size *= 16;
+    }
+}
+
+/// How far back a result is looked for.
+const LARGEST_OUTPUT: u64 = 64 << 20;
 
 /// What a finished run leaves behind.
 #[derive(Clone, Debug, Default)]
@@ -231,6 +264,8 @@ pub struct Finish {
     pub result: Option<Value>,
     /// Branch, base, commit, commits, lines added and removed, files.
     pub change: Option<Value>,
+    /// What explains the run later ([`crate::run::record`]).
+    pub record: Option<Value>,
     /// (path, media type) of each log, published as file parts.
     pub logs: Vec<(String, &'static str)>,
     /// The child waited on a terminal UI: input was required.
@@ -282,6 +317,9 @@ pub fn finish(emitter: &mut Emitter, state: TaskState, done: &Finish, rerun: boo
     if let Some(result) = &done.result {
         emitter.artifact("result", vec![a2a::data_part(result.clone())], false, true);
     }
+    if let Some(record) = &done.record {
+        emitter.artifact("record", vec![a2a::data_part(record.clone())], false, true);
+    }
     let commits = done
         .change
         .as_ref()
@@ -319,24 +357,24 @@ pub fn finish(emitter: &mut Emitter, state: TaskState, done: &Finish, rerun: boo
     }
 }
 
-/// The change a run left on its branch: commits since the merge base with
-/// main. `None` without commits or outside git. Runs git.
+/// The change a run left on its branch: commits since the merge base with the
+/// branch that work lands on ([`crate::git::base_branch`]). `None` without
+/// commits or outside git. Runs git.
 pub fn git_change(cwd: &Path, repo: Option<&str>) -> Option<Value> {
-    let git = |args: &[&str]| -> Option<String> {
-        let out = std::process::Command::new("git")
-            .args(args)
-            .current_dir(cwd)
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    let git = |args: &[&str]| {
+        let text = crate::git::text(cwd, args, crate::git::SHORT)?;
+        Some(text.trim().to_owned())
     };
+    change_of(git, repo)
+}
+
+pub(super) fn change_of(
+    git: impl Fn(&[&str]) -> Option<String>,
+    repo: Option<&str>,
+) -> Option<Value> {
     let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"])?;
     let commit = git(&["rev-parse", "HEAD"])?;
-    let base = git(&["merge-base", "HEAD", "main"])?;
+    let base = git(&["merge-base", "HEAD", &crate::git::base_branch(&git)?])?;
     let commits: u64 = git(&["rev-list", "--count", &format!("{base}..HEAD")])?
         .parse()
         .ok()?;

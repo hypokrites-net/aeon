@@ -38,76 +38,6 @@ pub(super) fn files(dir: &Path, depth: usize, paths: &mut Vec<PathBuf>) -> io::R
     Ok(())
 }
 
-pub(crate) type Readings = std::collections::BTreeMap<String, Option<(u64, u64)>>;
-
-impl Codex {
-    pub(crate) fn contexts(home: &Path, ids: &[&str]) -> Readings {
-        let root = home.join("sessions");
-        let mut paths = Vec::new();
-        let mut readings = Readings::new();
-        if !root.symlink_metadata().is_ok_and(|m| m.is_dir())
-            || files(&root, 0, &mut paths).is_err()
-        {
-            return readings;
-        }
-        for path in paths {
-            let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if !ids.iter().any(|id| !id.is_empty() && name.ends_with(id)) {
-                continue;
-            }
-            if let Ok((id, reading)) = latest(&path)
-                && ids.contains(&id.as_str())
-            {
-                // Ambiguous session copies cannot establish current occupancy.
-                readings
-                    .entry(id)
-                    .and_modify(|r| *r = None)
-                    .or_insert(reading);
-            }
-        }
-        readings
-    }
-}
-
-// Check the rollout identity, then bound work on each refresh to the last MiB.
-// A missing window on a newer event invalidates the previous reading.
-fn latest(path: &Path) -> io::Result<(String, Option<(u64, u64)>)> {
-    use std::io::{Read, Seek, SeekFrom};
-    const LIMIT: u64 = 1 << 20;
-    let mut reader = BufReader::new(fs::File::open(path)?);
-    let mut first = Vec::new();
-    reader.by_ref().take(LIMIT).read_until(b'\n', &mut first)?;
-    let meta: Value = serde_json::from_slice(&first)?;
-    let id = label(&meta["payload"]["id"])
-        .filter(|_| meta["type"] == "session_meta")
-        .ok_or_else(|| io::Error::other("missing session identity"))?;
-    let start = reader.get_ref().metadata()?.len().saturating_sub(LIMIT);
-    if start > first.len() as u64 {
-        reader.seek(SeekFrom::Start(start - 1))?;
-        reader.by_ref().take(LIMIT).skip_until(b'\n')?;
-    }
-    let mut reading = None;
-    read_lines(reader.take(LIMIT), &mut Report::default(), |row, _| {
-        let p = &row["payload"];
-        let info = &p["info"];
-        if row["type"] == "event_msg" && p["type"] == "token_count" && !info.is_null() {
-            reading = None;
-            let last = &info["last_token_usage"];
-
-            // Raw input already includes cached tokens, output includes reasoning.
-            let used = last["total_tokens"].as_u64().or_else(|| {
-                let usage = counters(last)?;
-                usage.input_tokens?.checked_add(usage.output_tokens?)
-            })?;
-            reading = Some((used, info["model_context_window"].as_u64()?));
-        }
-        Some(())
-    })?;
-    Ok((id, reading))
-}
-
 impl SessionAdapter for Codex {
     fn quota(&self, home: &Path) -> io::Result<Vec<super::Quota>> {
         let root = home.join("sessions");
@@ -341,29 +271,6 @@ impl Replay {
         }
         Some(())
     }
-}
-
-/// Exec events carry cumulative usage directly. Rollouts can instead carry
-/// only increments, so replay them with the same deduplication as scan().
-pub(crate) fn log_usage(text: &str) -> (Option<Usage>, Option<&'static str>) {
-    let mut replay = Replay::default();
-    let mut exit = None;
-    let _ = read_lines(text.as_bytes(), &mut Report::default(), |row, report| {
-        match row["type"].as_str() {
-            Some("turn.completed") => {
-                exit = Some("ok");
-                replay.previous = counters(&row["usage"]).or(replay.previous);
-            }
-            Some("turn.failed") => exit = Some("failed"),
-            _ if row["payload"]["type"] == "token_count" && row["timestamp"].is_null() => {
-                replay.previous =
-                    counters(&row["payload"]["info"]["total_token_usage"]).or(replay.previous);
-            }
-            _ => return replay.accept(row, None, report),
-        }
-        Some(())
-    });
-    (replay.previous, exit)
 }
 
 fn read(

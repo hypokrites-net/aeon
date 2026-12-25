@@ -1,32 +1,15 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-ARCHIVE (T576): ledger files and task logs packed, verified, rebuilt
+//! Ledger files and task logs packed, verified, rebuilt
 //! and restored, in temporary directories only.
 use aeon::ledger::{archive, cost, db};
 use chrono::NaiveDate;
 use rusqlite::Connection;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
-
-fn copy(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for e in fs::read_dir(from).unwrap() {
-        let p = e.unwrap().path();
-        let dest = to.join(p.file_name().unwrap());
-        if p.is_dir() {
-            copy(&p, &dest)
-        } else {
-            fs::copy(&p, &dest).unwrap();
-        }
-    }
-}
+use std::{fs, path::Path};
 
 /// Three dated ledger files (the newest still open) and three log days.
-fn root(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("aeon-archive-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    copy(Path::new("tests/fixtures/ledger-cost"), &dir);
+fn root(name: &str) -> aeon::scratch::Scratch {
+    let dir = aeon::scratch::test_dir(&format!("archive-{name}"));
+    aeon::scratch::copy_tree(Path::new("tests/fixtures/ledger-cost"), &dir);
     let l = aeon::store::ledger_dir(&dir);
     fs::rename(l.join("a.jsonl"), l.join("2026-11-02.jsonl")).unwrap();
     fs::copy(

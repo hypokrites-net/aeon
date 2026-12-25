@@ -1,6 +1,6 @@
 # Recognition and classify()
 
-Aeon reads nothing under planning or other tools' state. Agent strings
+Aeon does not read other tools' state. Agent strings
 come from OS events only: process start/exit, command line, cwd, title and
 network destinations (`recognition::Event`: Start, Exit, Connect; scans feed
 the same shape through `from_snapshot`).

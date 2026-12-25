@@ -5,12 +5,18 @@ use std::fs;
 
 #[test]
 fn native_ledger_fields_and_shares_survive_repricing() {
-    let root = std::env::temp_dir().join(format!("aeon-orch-{}", std::process::id()));
+    let root = aeon::scratch::test_dir("orch");
     fs::create_dir_all(aeon::store::ledger_dir(&root)).unwrap();
     fs::create_dir_all(aeon::store::market_dir(&root)).unwrap();
     fs::write(
         aeon::store::market_prices(&root),
         r#"{"date":"2026-12-18","in":2,"out":4,"cache_read":0.5}"#,
+    )
+    .unwrap();
+    fs::create_dir_all(aeon::store::config_dir(&root)).unwrap();
+    fs::write(
+        aeon::store::config(&root, "plans.md"),
+        "| Claude | Max | $100 | monthly | 2026-12-18 |\n",
     )
     .unwrap();
     fs::write(aeon::store::ledger_dir(&root).join("a.jsonl"),r#"{"event":"end","run_id":"r","exit":0}
@@ -47,7 +53,7 @@ fn native_ledger_fields_and_shares_survive_repricing() {
             &conn,
             "SELECT 1 FROM orchestration WHERE run_id='u' AND est=1 AND usd=6 AND usd_source='estimated:market-total'"
         ));
-        let monthly = 200.;
+        let monthly = 100.;
         let hour:f64=conn.query_row("SELECT usd FROM orchestration WHERE run_id='d' AND est=1 AND usd_source='estimated:plan-hour'",[],|r|r.get(0)).unwrap();
         assert_eq!(hour, monthly / 730.);
         assert!(exists(

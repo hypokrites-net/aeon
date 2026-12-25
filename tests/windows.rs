@@ -1,23 +1,18 @@
 // SPDX-License-Identifier: BSD-3-Clause
 mod common;
 use aeon::windows::*;
-use aeon::{CpuTicks, Pid, Protocol, Reducer};
+use aeon::{CpuTicks, Pid, Protocol, Reducer, Snapshot};
 use common::id;
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io;
 use std::time::Duration;
 
-#[derive(Default)]
 struct Memory {
-    images: Vec<&'static str>,
-    times: BTreeMap<Pid, ProcessTimes>,
-    first: Cell<Option<ProcessTimes>>,
-    rss: BTreeMap<Pid, u64>,
-    handles: BTreeMap<Pid, u32>,
+    processes: Vec<Process>,
+    /// The start of the first process in the second list, when it is another.
+    later: Option<u64>,
     host: Option<SystemTimes>,
     tables: BTreeMap<Table, Vec<OwnerRow>>,
-    threads: BTreeMap<Pid, (bool, u64)>,
 }
 
 fn read<T>(value: Option<T>) -> io::Result<T> {
@@ -26,34 +21,14 @@ fn read<T>(value: Option<T>) -> io::Result<T> {
 
 impl WindowsSource for Memory {
     fn processes(&self) -> io::Result<Vec<Process>> {
-        read((!self.images.is_empty()).then(|| {
-            self.images
-                .iter()
-                .enumerate()
-                .map(|(i, image)| Process {
-                    pid: i as Pid + 1,
-                    parent: i as Pid,
-                    image: image.to_string(),
-                    args: vec!["--".into(), r"lib\@openai\codex\bin\codex.js".into()],
-                    command: None,
-                    shell: None,
-                })
-                .collect()
-        }))
+        read((!self.processes.is_empty()).then(|| self.processes.clone()))
     }
-    fn times(&self, pid: Pid) -> io::Result<ProcessTimes> {
-        if pid == 1
-            && let Some(first) = self.first.take()
-        {
-            return Ok(first);
+    fn starts(&self) -> io::Result<BTreeMap<Pid, u64>> {
+        let mut starts: BTreeMap<_, _> = self.processes.iter().map(|p| (p.pid, p.start)).collect();
+        if let Some(later) = self.later {
+            starts.insert(1, later);
         }
-        read(self.times.get(&pid).copied())
-    }
-    fn working_set_bytes(&self, pid: Pid) -> io::Result<u64> {
-        read(self.rss.get(&pid).copied())
-    }
-    fn handle_count(&self, pid: Pid) -> io::Result<u32> {
-        read(self.handles.get(&pid).copied())
+        Ok(starts)
     }
     fn system_times(&self) -> io::Result<SystemTimes> {
         read(self.host)
@@ -61,36 +36,53 @@ impl WindowsSource for Memory {
     fn owners(&self, table: Table) -> io::Result<Vec<OwnerRow>> {
         read(self.tables.get(&table).cloned())
     }
-    fn runnable(&self) -> io::Result<BTreeMap<Pid, (bool, u64)>> {
-        Ok(self.threads.clone())
-    }
 }
 
 impl Memory {
     fn new(images: Vec<&'static str>) -> Self {
-        let mut m = Self {
-            images,
+        let process = |(pid, image): (Pid, &str)| Process {
+            pid,
+            parent: pid - 1,
+            image: image.into(),
+            command: (image == "node.exe").then(|| aeon::Command {
+                argv: vec!["--".into(), r"lib\@openai\codex\bin\codex.js".into()],
+                ..Default::default()
+            }),
+            start: 10,
+            cpu: CpuTicks {
+                user: 500_000,
+                system: 200_000,
+            },
+            memory: 12 * 1024,
+            handles: 3,
             ..Default::default()
         };
-        for pid in 1..=m.images.len() as Pid {
-            m.times.insert(
-                pid,
-                ProcessTimes {
-                    creation: 10,
-                    cpu: Some(CpuTicks {
-                        user: 500_000,
-                        system: 200_000,
-                    }),
-                },
-            );
-            m.rss.insert(pid, 12 * 1024);
-            m.handles.insert(pid, 3);
+        Self {
+            processes: (1..).zip(images).map(process).collect(),
+            later: None,
+            host: None,
+            tables: BTreeMap::new(),
         }
-        m
     }
-    fn sample(&self, seconds: u64) -> Collection {
+    fn sample(&self, seconds: u64) -> Snapshot {
         collect(self, 42, Duration::from_secs(seconds), 2).unwrap()
     }
+}
+
+#[test]
+fn a_cli_that_runs_as_its_search_tool_is_no_agent() {
+    let mut m = Memory::new(vec!["claude.exe", "claude.exe", "claude.exe"]);
+    for (p, image) in m.processes.iter_mut().zip([r"C:\x\claude.exe", "rg"]) {
+        p.command = Some(aeon::Command {
+            image: image.into(),
+            ..Default::default()
+        });
+    }
+    let found = collect(&m, 1, Duration::ZERO, 1).unwrap();
+    let processes = found.processes;
+    let agents: Vec<_> = processes.values().map(|p| p.entry.is_some()).collect();
+    // Without a command line the name is all there is.
+    assert_eq!(agents, [true, false, true]);
 }
 
 #[test]
@@ -105,19 +97,19 @@ fn matches_linux_nested_roots() {
         kernel: 90,
         user: 10,
     });
-    reducer.reduce(m.sample(1).snapshot);
+    reducer.reduce(m.sample(1));
     m.host = Some(SystemTimes {
         idle: 190,
         kernel: 230,
         user: 70,
     });
-    for t in m.times.values_mut() {
-        t.cpu = Some(CpuTicks {
+    for p in &mut m.processes {
+        p.cpu = CpuTicks {
             user: 2_500_000,
             system: 3_200_000,
-        });
+        };
     }
-    let sample = m.sample(2).snapshot;
+    let sample = m.sample(2);
     let cpu = sample.processes[&4].cpu.unwrap();
     assert_eq!((cpu.user, cpu.system), (2_500_000, 3_200_000));
     common::check_nested(reducer.reduce(sample), 10_000_000);
@@ -127,41 +119,27 @@ fn matches_linux_nested_roots() {
 fn creation_change_breaks_deltas_and_mid_poll_reuse_is_skipped() {
     let mut m = Memory::new(vec!["codex.exe"]);
     let mut reducer = Reducer::default();
-    reducer.reduce(m.sample(1).snapshot);
-    let old = m.times[&1];
-    let new = m.times.get_mut(&1).unwrap();
-    new.creation += 1 << 32;
-    new.cpu.as_mut().unwrap().user += 100;
-    let frame = reducer.reduce(m.sample(2).snapshot);
+    reducer.reduce(m.sample(1));
+    m.processes[0].start += 1 << 32;
+    m.processes[0].cpu.user += 100;
+    let frame = reducer.reduce(m.sample(2));
     let (root, (_, tree)) = frame.trees.first_key_value().unwrap();
     assert_eq!(root.start, 10 + (1 << 32));
     assert_eq!(tree.cores, None);
-    m.first.set(Some(old));
+    m.later = Some(10);
     let sample = m.sample(3);
-    assert_eq!(sample.skipped, [1]);
-    assert!(sample.snapshot.processes.is_empty());
+    assert!(sample.processes.is_empty());
 }
 
 #[test]
-fn denied_fields_remain_unknown() {
-    assert!(collect(&Memory::default(), 42, Duration::ZERO, 2).is_err());
-    let mut m = Memory::new(vec!["codex.exe", "sh.exe", "claude.exe"]);
-    m.times.remove(&2);
-    m.times.get_mut(&1).unwrap().cpu = None;
-    m.rss.remove(&1);
-    m.handles.remove(&1);
-    m.handles.insert(3, 0);
-    let sample = m.sample(1);
-    assert_eq!(sample.skipped, [2]);
-    assert!(!sample.snapshot.processes.contains_key(&2));
-    assert!(sample.snapshot.processes[&1].cpu.is_none());
-    assert_eq!(sample.snapshot.host.total, None);
-    let frame = Reducer::default().reduce(sample.snapshot);
+fn what_cannot_be_read_remains_unknown() {
+    assert!(collect(&Memory::new(vec![]), 42, Duration::ZERO, 2).is_err());
+    let sample = Memory::new(vec!["codex.exe"]).sample(1);
+    assert_eq!(sample.host.total, None);
+    let frame = Reducer::default().reduce(sample);
     let tree = &frame.trees[&id(1)].1;
-    assert_eq!(tree.open_resources.value, None);
-    assert_eq!(tree.resident_bytes.value, None);
+    assert_eq!(tree.resident_bytes.value, Some(12 * 1024));
     assert_eq!(tree.sockets.value, None);
-    assert_eq!(frame.trees[&id(3)].1.open_resources.value, Some(0));
 }
 
 fn network() -> Memory {
@@ -202,7 +180,7 @@ fn network() -> Memory {
 
 #[test]
 fn ports_and_shared_ownership() {
-    let frame = Reducer::default().reduce(network().sample(1).snapshot);
+    let frame = Reducer::default().reduce(network().sample(1));
     assert_eq!(frame.sockets.len(), 4);
     assert_eq!(frame.trees[&id(1)].1.sockets.known, 1);
     assert_eq!(frame.trees[&id(2)].1.open_resources.value, Some(3));
@@ -236,7 +214,7 @@ fn missing_table_keeps_partial_rows_and_distinct_binds() {
     m.tables.remove(&Table::Tcp6);
     let udp = m.tables.get_mut(&Table::Udp4).unwrap();
     udp.push(udp[0]);
-    let frame = Reducer::default().reduce(m.sample(1).snapshot);
+    let frame = Reducer::default().reduce(m.sample(1));
     let partial = &frame.trees[&id(1)].1.sockets;
     assert_eq!(partial.known, 0);
     assert_eq!(partial.value.as_ref().unwrap().len(), 4);
@@ -256,7 +234,7 @@ fn scoped_listener_ignores_peer_and_invalid_rows_reduce_coverage() {
         tcp: None,
         ..rows[0]
     });
-    let snapshot = m.sample(1).snapshot;
+    let snapshot = m.sample(1);
     let listener = snapshot.processes[&1]
         .sockets
         .as_ref()
@@ -273,8 +251,9 @@ fn scoped_listener_ignores_peer_and_invalid_rows_reduce_coverage() {
 #[test]
 fn thread_counts_reach_the_process_rows() {
     let mut m = Memory::new(vec!["claude.exe", "sh.exe"]);
-    m.threads = BTreeMap::from([(1, (true, 18)), (2, (false, 1))]);
-    let sample = m.sample(1).snapshot;
+    (m.processes[0].runnable, m.processes[0].threads) = (true, 18);
+    m.processes[1].threads = 1;
+    let sample = m.sample(1);
     assert_eq!(sample.processes[&1].threads, Some(18));
     assert_eq!(sample.processes[&1].runnable, Some(true));
     let frame = Reducer::default().reduce(sample);

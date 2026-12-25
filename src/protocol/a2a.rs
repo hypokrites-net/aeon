@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! A2A 1.0: the dispatch task, its states and its stream events (JSON names
 //! of a2a.proto: camelCase fields, `TASK_STATE_*` enum names).
-use super::TASK_METADATA;
+use super::{TASK_METADATA, project};
 use serde_json::{Map, Value, json};
 
 /// CloudEvents `type` of each A2A stream event: the proto message name.
 pub const STATUS_TYPE: &str = "a2a.v1.TaskStatusUpdateEvent";
 pub const ARTIFACT_TYPE: &str = "a2a.v1.TaskArtifactUpdateEvent";
+
+/// A2A's word for a state that is not known: a run closed as lost. Aeon
+/// never shows it by itself, so it is no [`TaskState`].
+pub const UNSPECIFIED: &str = "TASK_STATE_UNSPECIFIED";
 
 /// The artifacts a run publishes (profile §4).
 pub const ARTIFACTS: &[&str] = &["result", "remarks", "change", "logs", "verdict"];
@@ -104,14 +108,16 @@ impl Task {
         let raw = object
             .get("id")
             .and_then(Value::as_str)
-            .ok_or("A2A task: id must be a task ID (letters, digits, . _ -)")?;
+            .ok_or("A2A task: id must be a text")?;
         // TASK::PROJECT shorthand: the project goes to liminal.project.
         let (id, shorthand) = match raw.split_once("::") {
-            Some((id, project)) => (id, Some(project)),
+            Some((id, name)) => (id, Some(project::checked(name)?)),
             None => (raw, None),
         };
         if !valid_id(id) {
-            return Err("A2A task: id must be a task ID (letters, digits, . _ -)".into());
+            return Err(format!(
+                "{id:?} is no task ID: 1 to 64 letters, digits and . _ -, as T12 in T12::Website"
+            ));
         }
         let id = id.to_owned();
         let context_id = match object.get("contextId") {
@@ -124,25 +130,20 @@ impl Task {
             Some(Value::Object(m)) => m.clone(),
             Some(_) => return Err("A2A task: metadata must be an object".into()),
         };
-        if let Some(project) = shorthand {
-            match metadata.get("liminal.project") {
-                Some(Value::String(p)) if p != project => {
-                    return Err(format!(
-                        "A2A task: {raw} names project {project}, but liminal.project is {p}"
-                    ));
-                }
-                _ => {
-                    metadata.insert("liminal.project".into(), project.into());
-                }
-            }
-        }
-        if let Some(p) = metadata.get("liminal.project")
-            && !p.as_str().is_some_and(super::valid_project)
+        let named = match metadata.get(project::KEY) {
+            None => None,
+            Some(Value::String(p)) => Some(project::checked(p)?),
+            Some(_) => return Err("A2A task: liminal.project must be a string".into()),
+        };
+        if let (Some(a), Some(b)) = (&shorthand, &named)
+            && !project::same(a, b)
         {
             return Err(format!(
-                "A2A task: unknown project {p}; one of {} (a sub-project after a dot)",
-                super::PROJECTS.join(", ")
+                "A2A task: {raw} names project {a}, but liminal.project is {b}"
             ));
+        }
+        if let Some(name) = shorthand.or(named) {
+            metadata.insert(project::KEY.into(), name.into());
         }
         for (key, value) in &metadata {
             if !key.starts_with("liminal.") {

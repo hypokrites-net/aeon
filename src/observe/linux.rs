@@ -9,6 +9,7 @@ use super::{
 use crate::{Event, Observed, linux::ProcSource, live::proc::Proc as ProcFs};
 use std::{
     io,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -17,59 +18,34 @@ use std::{
     thread,
 };
 
-const AF_NETLINK: i32 = 16;
-const SOCK_DGRAM: i32 = 2;
-const SOCK_CLOEXEC: i32 = 0o2000000;
-const NETLINK_CONNECTOR: i32 = 11;
-const ENOBUFS: i32 = 105;
-
-#[repr(C)]
-struct SockaddrNl {
-    family: u16,
-    pad: u16,
-    pid: u32,
-    groups: u32,
-}
-
-unsafe extern "C" {
-    fn socket(domain: i32, kind: i32, protocol: i32) -> i32;
-    fn bind(fd: i32, addr: *const SockaddrNl, len: u32) -> i32;
-    fn send(fd: i32, buf: *const u8, len: usize, flags: i32) -> isize;
-    fn recv(fd: i32, buf: *mut u8, len: usize, flags: i32) -> isize;
-    fn close(fd: i32) -> i32;
-}
-
-struct Socket(i32);
-impl Drop for Socket {
-    fn drop(&mut self) {
-        // SAFETY: the descriptor is owned and closed once.
-        unsafe { close(self.0) };
-    }
-}
-
 pub(super) fn open() -> io::Result<Feed> {
     let status = std::fs::read_to_string("/proc/self/status")?;
     if !netlink::can_listen(&status) {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    // SAFETY: plain socket calls on an owned descriptor and local buffers.
-    let fd = unsafe { socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_CONNECTOR) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let socket = Socket(fd);
-    let port = std::process::id();
-    let addr = SockaddrNl {
-        family: AF_NETLINK as u16,
-        pad: 0,
-        pid: port,
-        groups: 1, // CN_IDX_PROC
+    let kind = libc::SOCK_DGRAM | libc::SOCK_CLOEXEC;
+    // SAFETY: a plain call; the descriptor it gives is owned from here on.
+    let socket = unsafe {
+        let fd = libc::socket(libc::AF_NETLINK, kind, libc::NETLINK_CONNECTOR);
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        OwnedFd::from_raw_fd(fd)
     };
-    if unsafe { bind(fd, &addr, size_of::<SockaddrNl>() as u32) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let port = std::process::id();
+    // SAFETY: all zeros are a valid address.
+    let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+    addr.nl_family = libc::AF_NETLINK as u16;
+    addr.nl_pid = port;
+    addr.nl_groups = 1; // CN_IDX_PROC
     let request = netlink::listen(port);
-    if unsafe { send(fd, request.as_ptr(), request.len(), 0) } < 0 {
+    // SAFETY: the address and the request outlive the calls, which get their sizes.
+    let done = unsafe {
+        let fd = socket.as_raw_fd();
+        libc::bind(fd, (&raw const addr).cast(), size_of_val(&addr) as u32) == 0
+            && libc::send(fd, request.as_ptr().cast(), request.len(), 0) >= 0
+    };
+    if !done {
         return Err(io::Error::last_os_error());
     }
     let (tx, rx) = mpsc::sync_channel(4096);
@@ -86,17 +62,18 @@ pub(super) fn open() -> io::Result<Feed> {
     })
 }
 
-fn read(socket: Socket, tx: &SyncSender<Event>, lost: &AtomicBool) {
+fn read(socket: OwnedFd, tx: &SyncSender<Event>, lost: &AtomicBool) {
     let mut buf = vec![0u8; 64 << 10];
     loop {
         // SAFETY: buf outlives the call; the length bounds the write.
-        let n = unsafe { recv(socket.0, buf.as_mut_ptr(), buf.len(), 0) };
+        let n = unsafe { libc::recv(socket.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0) };
         if n < 0 {
-            if io::Error::last_os_error().raw_os_error() == Some(ENOBUFS) {
-                lost.store(true, Ordering::Release);
-                continue;
+            match io::Error::last_os_error().raw_os_error() {
+                Some(libc::ENOBUFS) => lost.store(true, Ordering::Release),
+                Some(libc::EINTR) => {}
+                _ => return,
             }
-            return;
+            continue;
         }
         for item in netlink::parse(&buf[..n as usize]) {
             let event = match item {

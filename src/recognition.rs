@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
+use crate::words;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Agent {
     ClaudeCode,
@@ -24,13 +26,27 @@ impl Entry {
     }
 }
 
-/// Supply the image and parsed arguments *excluding* argv[0]. Only inspect
-/// Node's script position. Unknown Node options deliberately fail closed.
+/// The scripts by which Node starts an agent's CLI.
+const LAUNCHERS: [(&str, Agent); 3] = [
+    ("@anthropic-ai/claude-code/cli.js", Agent::ClaudeCode),
+    ("@openai/codex/bin/codex.js", Agent::Codex),
+    ("@google/gemini-cli/dist/index.js", Agent::GeminiCli),
+];
+
+fn launcher(script: &str) -> Option<Entry> {
+    let path = script.replace('\\', "/").to_ascii_lowercase();
+    let mut all = LAUNCHERS.iter();
+    let (_, agent) = all.find(|(end, _)| {
+        let folder = path.strip_suffix(end);
+        folder.is_some_and(|folder| folder.is_empty() || folder.ends_with('/'))
+    })?;
+    Some(Entry::Launcher(*agent))
+}
+
+/// The agent a program is by its image and its arguments without argv[0]. Of
+/// Node's only the script counts; an option not known here takes no value.
 pub fn recognize(image: &str, args: &[&str]) -> Option<Entry> {
-    let file = image.rsplit(['/', '\\']).next()?;
-    let lower = file.to_ascii_lowercase();
-    let name = lower.strip_suffix(".exe").unwrap_or(&lower);
-    let agent = match name {
+    let agent = match words::program(image).as_str() {
         "claude" => Agent::ClaudeCode,
         "codex" => Agent::Codex,
         "chatgpt" if codex_app(image) => Agent::Codex,
@@ -39,53 +55,14 @@ pub fn recognize(image: &str, args: &[&str]) -> Option<Entry> {
         "agy" => Agent::GeminiAg,
         "gemini" => Agent::GeminiCli,
         "node" => {
-            let mut it = args.iter();
-            while let Some(&arg) = it.next() {
-                if arg == "--" {
-                    if let Some(&script) = it.next() {
-                        let path = script.replace('\\', "/").to_ascii_lowercase();
-                        for (suffix, agent) in [
-                            ("@anthropic-ai/claude-code/cli.js", Agent::ClaudeCode),
-                            ("@openai/codex/bin/codex.js", Agent::Codex),
-                            ("@google/gemini-cli/dist/index.js", Agent::GeminiCli),
-                        ] {
-                            if path
-                                .strip_suffix(suffix)
-                                .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('/'))
-                            {
-                                return Some(Entry::Launcher(agent));
-                            }
-                        }
-                    }
-                    return None;
+            let mut args = args.iter();
+            while let Some(&arg) = args.next() {
+                match arg {
+                    "--" => return launcher(args.next()?),
+                    "-r" | "--require" | "-e" | "--eval" | "-p" | "--print" => _ = args.next(),
+                    _ if arg.starts_with('-') => {}
+                    _ => return launcher(arg),
                 }
-                if arg == "-r"
-                    || arg == "--require"
-                    || arg == "-e"
-                    || arg == "--eval"
-                    || arg == "-p"
-                    || arg == "--print"
-                {
-                    it.next();
-                    continue;
-                }
-                if arg.starts_with('-') {
-                    continue;
-                }
-                let path = arg.replace('\\', "/").to_ascii_lowercase();
-                for (suffix, agent) in [
-                    ("@anthropic-ai/claude-code/cli.js", Agent::ClaudeCode),
-                    ("@openai/codex/bin/codex.js", Agent::Codex),
-                    ("@google/gemini-cli/dist/index.js", Agent::GeminiCli),
-                ] {
-                    if path
-                        .strip_suffix(suffix)
-                        .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('/'))
-                    {
-                        return Some(Entry::Launcher(agent));
-                    }
-                }
-                return None;
             }
             return None;
         }
@@ -95,7 +72,7 @@ pub fn recognize(image: &str, args: &[&str]) -> Option<Entry> {
 }
 
 /// What the OS showed about one process: from a start event or a scan.
-/// `argv` excludes argv[0]. Nothing here comes from planning or ledgers.
+/// `argv` excludes argv[0]. Nothing here comes from a log or ledger.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Observed {
     pub pid: u32,
@@ -131,23 +108,7 @@ pub struct Instance {
     pub evidence: Vec<String>,
 }
 
-impl Instance {
-    /// The model·effort pair, only when the model is known.
-    pub fn pair(&self) -> Option<(&str, &str)> {
-        Some((
-            self.model.as_deref()?,
-            self.effort.as_deref().unwrap_or("?"),
-        ))
-    }
-}
-
-fn base_name(path: &str) -> String {
-    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    let lower = file.to_ascii_lowercase();
-    lower.strip_suffix(".exe").unwrap_or(&lower).to_owned()
-}
-
-fn agent_name(agent: Agent) -> &'static str {
+fn program_name(agent: Agent) -> &'static str {
     match agent {
         Agent::ClaudeCode => "Claude",
         Agent::Codex => "Codex",
@@ -190,14 +151,14 @@ fn grok_app(image: &str) -> bool {
 
 /// `aeon run ...`, by its image and arguments.
 pub(crate) fn is_aeon_run(image: &str, argv: &[String]) -> bool {
-    base_name(image) == "aeon" && argv.first().map(String::as_str) == Some("run")
+    words::program(image) == "aeon" && argv.first().map(String::as_str) == Some("run")
 }
 
 /// A command shell. A collector reads its arguments only to tell a prompt a
 /// person types at from a script; it is never an agent.
 pub(crate) fn shell(image: &str) -> bool {
     matches!(
-        base_name(image).as_str(),
+        words::program(image).as_str(),
         "cmd" | "powershell" | "pwsh" | "bash" | "sh" | "dash" | "zsh" | "fish" | "ksh" | "nu"
     )
 }
@@ -207,7 +168,7 @@ pub(crate) fn shell(image: &str) -> bool {
 /// the Codex app's, the Grok Bot app's, or the server the Codex app and editors keep
 /// (`codex app-server`). `argv` excludes argv[0].
 pub fn desktop_app(image: &str, argv: &[String]) -> bool {
-    match base_name(image).as_str() {
+    match words::program(image).as_str() {
         "claude" => {
             let path = image.replace('\\', "/").to_ascii_lowercase();
             // `WindowsApps/<package>/app/`; the alias folder of the same
@@ -230,14 +191,37 @@ pub fn desktop_app(image: &str, argv: &[String]) -> bool {
     }
 }
 
+/// The search tools that an agent's CLI has built in. It runs itself as one
+/// under that tool's name in argv[0]: `claude.exe` as `rg`.
+const BUILT_IN: [&str; 3] = ["rg", "ugrep", "bfs"];
+
+/// What a process is known as: its image, or the built-in tool it runs as.
+pub(crate) fn known_as(image: String, argv0: &str) -> String {
+    let name = words::program(argv0);
+    match BUILT_IN.contains(&name.as_str()) {
+        true => name,
+        false => image,
+    }
+}
+
+/// The agent an image is, unless its command says that it runs as such a tool:
+/// that is an agent's helper.
+pub(crate) fn unless_a_tool(
+    command: Option<&crate::Command>,
+    entry: impl FnOnce() -> Option<Entry>,
+) -> Option<Entry> {
+    let tool = command.is_some_and(|c| BUILT_IN.contains(&c.image.as_str()));
+    if tool { None } else { entry() }
+}
+
 /// The CLIs that host sessions of their own.
-fn native_client(client: &str) -> bool {
+pub(crate) fn native_client(client: &str) -> bool {
     matches!(client, "claude" | "codex" | "grok" | "agy" | "gemini")
 }
 
 /// Whether a collector should read this image's full argv, cwd and title.
 pub fn candidate(image: &str) -> bool {
-    let name = base_name(image);
+    let name = words::program(image);
     name.starts_with("python")
         || matches!(
             name.as_str(),
@@ -288,7 +272,7 @@ fn aeon_run(p: &Observed) -> Option<(String, Option<String>)> {
 
 /// The client program, from the executable or the script it runs.
 fn client(p: &Observed) -> Option<(String, Option<Agent>)> {
-    let name = base_name(&p.image);
+    let name = words::program(&p.image);
     let args: Vec<&str> = p.argv.iter().map(String::as_str).collect();
     if let Some(entry) = recognize(&p.image, &args) {
         let agent = entry.agent();
@@ -303,7 +287,7 @@ fn client(p: &Observed) -> Option<(String, Option<Agent>)> {
             if a.starts_with('-') {
                 continue;
             }
-            return Some(base_name(a));
+            return Some(words::program(a));
         }
         None
     };
@@ -331,29 +315,29 @@ fn client(p: &Observed) -> Option<(String, Option<Agent>)> {
     }
 }
 
-/// Model and effort from command-line flags only.
-fn flags(argv: &[String]) -> (Option<String>, Option<String>) {
+/// The model and the effort that a command line asks for.
+pub(crate) fn asked(argv: &[String]) -> (Option<String>, Option<String>) {
     let (mut model, mut effort) = (None, None);
-    let mut it = argv.iter();
-    while let Some(a) = it.next() {
-        let (key, inline) = match a.split_once('=') {
-            Some((k, v)) if k.starts_with('-') => (k, Some(v.to_owned())),
-            _ => (a.as_str(), None),
+    let mut words = argv.iter().peekable();
+    while let Some(word) = words.next() {
+        let (flag, joined) = match word.split_once('=') {
+            Some((flag, value)) if flag.starts_with('-') => (flag, Some(value.to_owned())),
+            _ => (word.as_str(), None),
         };
-        match key {
-            "--model" | "-m" => model = inline.or_else(|| it.next().cloned()),
-            "--effort" | "--reasoning-effort" => effort = inline.or_else(|| it.next().cloned()),
-            "-c" | "--config" => {
-                if let Some(kv) = inline.or_else(|| it.next().cloned()) {
-                    let unquote = |v: &str| v.trim_matches(['"', '\'']).to_owned();
-                    if let Some(v) = kv.strip_prefix("model_reasoning_effort=") {
-                        effort = Some(unquote(v));
-                    } else if let Some(v) = kv.strip_prefix("model=") {
-                        model = Some(unquote(v));
-                    }
-                }
-            }
-            _ => {}
+        let value = || joined.or_else(|| words.next_if(|w| !w.starts_with('-')).cloned());
+        let (slot, value) = match flag {
+            "--model" | "-m" => (&mut model, value()),
+            "--effort" | "--reasoning-effort" => (&mut effort, value()),
+            "-c" | "--config" => match value().as_deref().and_then(|v| v.split_once('=')) {
+                Some(("model", v)) => (&mut model, Some(v.to_owned())),
+                Some(("model_reasoning_effort", v)) => (&mut effort, Some(v.to_owned())),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        // Aider's `-m` is a message: a model is one word.
+        if let Some(v) = value.filter(|v| !v.contains(char::is_whitespace)) {
+            *slot = Some(v.trim_matches(['"', '\'']).to_owned());
         }
     }
     // `default` leaves the choice to the client: no model was named.
@@ -378,7 +362,7 @@ fn router_agent(model: &str) -> Option<String> {
 }
 
 /// T#### ids (T + 3..5 digits + one optional lowercase letter) in `text`.
-fn task_ids(text: &str) -> Vec<String> {
+pub(crate) fn task_ids(text: &str) -> Vec<String> {
     let b = text.as_bytes();
     let mut out: Vec<String> = Vec::new();
     for i in 0..b.len() {
@@ -458,12 +442,12 @@ pub fn classify(
         Some(c) => c,
         // An unrecognised program directly under `aeon run` is still its agent.
         None if run.is_some() && process.parent == run.as_ref().map(|r| r.0) => {
-            (base_name(&process.image), None)
+            (words::program(&process.image), None)
         }
         None => return None,
     };
     let mut evidence = Vec::new();
-    let (mut model, mut effort) = flags(&process.argv);
+    let (mut model, mut effort) = asked(&process.argv);
     // Flags may sit on a shim or launcher between the run and the client.
     for a in ancestors {
         if model.is_some() && effort.is_some() {
@@ -475,7 +459,7 @@ pub fn classify(
         {
             break;
         }
-        let (m, e) = flags(&a.argv);
+        let (m, e) = asked(&a.argv);
         if model.is_none() {
             model = m;
         }
@@ -490,7 +474,7 @@ pub fn classify(
         evidence.push(format!("model {}", model.as_deref().unwrap_or_default()));
         a
     } else if let Some(a) = native {
-        agent_name(a).to_owned()
+        program_name(a).to_owned()
     } else if client == "aider" || client == "or-capture" {
         "OpenRouter".to_owned()
     } else {
@@ -745,6 +729,27 @@ mod tests {
     }
 
     #[test]
+    fn a_cli_that_runs_as_its_search_tool_is_no_agent() {
+        // Claude keeps one of these open for as long as a session lasts.
+        let known = |line: &str| known_as("C:\\x\\claude.exe".into(), &split_windows(line)[0]);
+        assert_eq!(known("rg --ant-search-server"), "rg");
+        assert_eq!(known(r#""C:\y\ugrep.exe" -r x"#), "ugrep");
+        for other in ["claude", r#""C:\x\claude.exe" -p rg"#, "2.1.354"] {
+            assert_eq!(known(other), "C:\\x\\claude.exe", "{other}");
+        }
+        let entry = |image: &str| {
+            let command = crate::Command {
+                image: image.into(),
+                ..Default::default()
+            };
+            unless_a_tool(Some(&command), || recognize("claude.exe", &[]))
+        };
+        assert_eq!(entry("rg"), None);
+        assert!(entry("C:\\x\\claude.exe").is_some());
+        assert!(unless_a_tool(None, || recognize("claude", &[])).is_some());
+    }
+
+    #[test]
     fn native_path_with_both_separators() {
         assert_eq!(
             recognize("/opt\\bin/Grok", &[]),
@@ -969,7 +974,7 @@ mod tests {
         let i = o.classify(5).unwrap();
         assert_eq!(i.agent, "Nemotron-OR");
         assert_eq!(i.effort, None);
-        assert_eq!(i.pair(), Some(("nvidia/nemotron-nano", "?")));
+        assert_eq!(i.model.as_deref(), Some("nvidia/nemotron-nano"));
         assert_eq!(i.task.as_deref(), Some("T1203b"));
         let capture = tree(vec![proc(
             6,
@@ -1009,18 +1014,18 @@ mod tests {
         ]);
         let g = o.classify(7).unwrap();
         assert_eq!(
-            (g.agent.as_str(), g.pair()),
-            ("Grok", Some(("grok-4", "low")))
+            (g.agent.as_str(), g.model.as_deref(), g.effort.as_deref()),
+            ("Grok", Some("grok-4"), Some("low"))
         );
         let c = o.classify(8).unwrap();
         assert_eq!(
-            (c.agent.as_str(), c.pair()),
-            ("Codex", Some(("gpt-6.3-astra", "xhigh")))
+            (c.agent.as_str(), c.model.as_deref(), c.effort.as_deref()),
+            ("Codex", Some("gpt-6.3-astra"), Some("xhigh"))
         );
         assert_eq!(c.task.as_deref(), Some("T1400"));
         let cl = o.classify(9).unwrap();
         assert_eq!(
-            (cl.agent.as_str(), cl.pair(), cl.task.as_deref()),
+            (cl.agent.as_str(), cl.model.as_deref(), cl.task.as_deref()),
             ("Claude", None, None)
         );
     }

@@ -1,6 +1,0 @@
-{
-    "source":  "aider",
-    "url":  "https://raw.githubusercontent.com/Aider-AI/aider/main/aider/website/_data/polyglot_leaderboard.yml",
-    "fetched_at":  "2026-01-02T00:00:00Z",
-    "body":  "- dirname: 2025-04-14-21-05-54--gpt41-diff-exuser\n  test_cases: 225\n  model: gpt-4.1\n  pass_rate_2: 52.4\n  date: 2025-04-14\n  total_cost: 9.8556\n- model: gpt-4.1\n  date: 2025-04-01\n  pass_rate_2: 50\n  test_cases: 100\n  total_cost: 10\n- model: gpt-4.1-mini\n  date: 2025-04-15\n  pass_rate_2: 0\n  test_cases: 225\n  total_cost: 5\n"
-}

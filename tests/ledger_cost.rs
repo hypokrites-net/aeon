@@ -1,29 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-LEDGER costs (T571): fixture ledger, plans and market priced by hand.
+//! Costs: fixture ledger, plans and market priced by hand.
 use aeon::ledger::cost;
 use rusqlite::Connection;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
-fn copy(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for e in fs::read_dir(from).unwrap() {
-        let p = e.unwrap().path();
-        let dest = to.join(p.file_name().unwrap());
-        if p.is_dir() {
-            copy(&p, &dest)
-        } else {
-            fs::copy(&p, &dest).unwrap();
-        }
-    }
-}
-
-fn root(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("aeon-ledger-cost-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    copy(Path::new("tests/fixtures/ledger-cost"), &dir);
+fn root(name: &str) -> aeon::scratch::Scratch {
+    let dir = aeon::scratch::test_dir(&format!("ledger-cost-{name}"));
+    aeon::scratch::copy_tree(Path::new("tests/fixtures/ledger-cost"), &dir);
     dir
 }
 
@@ -184,7 +167,7 @@ fn plan_names_match_first_word() {
     assert!(cost::plan_for(&p, "Gro").is_none());
 }
 
-/// T618: cached input is priced at the cache-read rate, fresh at the full
+/// Cached input is priced at the cache-read rate, fresh at the full
 /// input rate; with no fresh count all input is fresh.
 #[test]
 fn cached_input_at_the_cache_read_rate() {
@@ -200,12 +183,12 @@ fn cached_input_at_the_cache_read_rate() {
         fresh,
     };
     // 0.1M fresh × $1 + 0.9M cached × $0.10 + 0.1M out × $4 = 0.59
-    let (u, src) = cost::price_run(None, t(Some(100_000)), None, Some(&m));
+    let (u, src) = cost::price_tokens(t(Some(100_000)), None, Some(&m));
     assert!(
         close(u.unwrap(), 0.59) && src == "estimated:market",
         "{u:?}"
     );
-    let (u, _) = cost::price_run(None, t(None), None, Some(&m));
+    let (u, _) = cost::price_tokens(t(None), None, Some(&m));
     assert!(close(u.unwrap(), 1.4), "{u:?}");
     let plan = cost::Plan {
         in_per_m: Some(2.0),
@@ -217,11 +200,11 @@ fn cached_input_at_the_cache_read_rate() {
         ..m
     };
     // plan rates, market's cache fraction (0.5): 0.1M × $2 + 0.9M × $1 + 0.1M × $8 = 1.9
-    let (u, src) = cost::price_run(None, t(Some(100_000)), Some(&plan), Some(&with_rate));
+    let (u, src) = cost::price_tokens(t(Some(100_000)), Some(&plan), Some(&with_rate));
     assert!(close(u.unwrap(), 1.9) && src == "estimated:plan", "{u:?}");
 }
 
-/// T618: agent aliases find one plan (case, "Grok CLI", "DeepSeek").
+/// Agent aliases find one plan (case, "Grok CLI", "DeepSeek").
 #[test]
 fn plan_for_aliases() {
     let ps = cost::plans(
@@ -237,10 +220,10 @@ fn plan_for_aliases() {
     assert_eq!(name("Nobody"), None);
 }
 
-/// T618: market/prices.json's `cache_read` is read; absent, it is None.
+/// Market/prices.json's `cache_read` is read; absent, it is None.
 #[test]
 fn market_file_cache_read() {
-    let dir = std::env::temp_dir().join(format!("aeon-cost-mkt-{}", std::process::id()));
+    let dir = aeon::scratch::test_dir("cost-mkt");
     fs::create_dir_all(aeon::store::market_data(&dir)).unwrap();
     let f = aeon::store::market_prices(&dir);
     fs::write(&f, r#"{"date":"d","in":2e-6,"out":8e-6,"cache_read":5e-7}"#).unwrap();
@@ -249,5 +232,4 @@ fn market_file_cache_read() {
     assert!(close(m.cache_fraction(), 0.25));
     fs::write(&f, r#"{"date":"d","in":2e-6,"out":8e-6}"#).unwrap();
     assert_eq!(cost::market(&dir).unwrap().cache_read, None);
-    let _ = fs::remove_dir_all(&dir);
 }

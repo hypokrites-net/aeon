@@ -18,9 +18,6 @@ impl Source for Table {
         let v: Value = serde_json::from_str(text).ok()?;
         let mut b = Batch::default();
         for m in MODELS {
-            if m.lite == "sample_spec" {
-                continue;
-            }
             if let Some(row) = v.get(m.lite) {
                 let cost = |key: &str| -> Option<f64> {
                     let raw = row[key]
@@ -28,27 +25,14 @@ impl Source for Table {
                         .or_else(|| row[key].as_str().and_then(|s| s.parse::<f64>().ok()));
                     raw.filter(|x| *x >= 0.0).map(|x| x * 1e6)
                 };
-                match cost("input_cost_per_token").zip(cost("output_cost_per_token")) {
-                    Some((inp, out)) if inp == 0.0 || out == 0.0 => {
-                        if is_local(row) {
-                            b.add(m, Some((inp, out)));
-                        } else {
-                            b.add(m, None);
-                        }
-                    }
-                    pair => b.add(m, pair),
-                }
+                b.add(
+                    m,
+                    cost("input_cost_per_token").zip(cost("output_cost_per_token")),
+                );
             }
         }
         (!b.prices.is_empty() || !b.flags.is_empty()).then_some(b)
     }
-}
-
-fn is_local(row: &Value) -> bool {
-    matches!(
-        row.get("litellm_provider").and_then(Value::as_str),
-        Some("ollama" | "local" | "vllm" | "hosted_vllm" | "text-completion-ollama")
-    )
 }
 
 #[cfg(test)]
@@ -62,25 +46,6 @@ mod tests {
         }
         if let Some(v) = output {
             fields.push(format!("\"output_cost_per_token\":{}", v));
-        }
-        format!("\"{}\":{{{}}}", key, fields.join(","))
-    }
-
-    fn row_with_provider(
-        key: &str,
-        input: Option<f64>,
-        output: Option<f64>,
-        provider: Option<&str>,
-    ) -> String {
-        let mut fields = Vec::new();
-        if let Some(v) = input {
-            fields.push(format!("\"input_cost_per_token\":{}", v));
-        }
-        if let Some(v) = output {
-            fields.push(format!("\"output_cost_per_token\":{}", v));
-        }
-        if let Some(p) = provider {
-            fields.push(format!("\"litellm_provider\":\"{p}\""));
         }
         format!("\"{}\":{{{}}}", key, fields.join(","))
     }
@@ -129,31 +94,12 @@ mod tests {
     }
 
     #[test]
-    fn zero_cost_non_local_flagged() {
-        let key = MODELS[0].lite;
-        let text = format!("{{{}}}", row_with_provider(key, Some(0.0), Some(0.0), None));
-        let batch = Table
-            .parse(&text)
-            .expect("zero-cost row should still parse");
+    fn a_price_of_zero_is_flagged() {
+        let text = format!("{{{}}}", row(MODELS[0].lite, Some(0.0), Some(0.0)));
+        let mut batch = Table.parse(&text).unwrap();
+        Table.check(&mut batch);
         assert!(batch.prices.is_empty());
-        assert_eq!(batch.flags.len(), 1);
-        assert!(batch.flags[0].contains(MODELS[0].id));
-    }
-
-    #[test]
-    fn zero_cost_local_kept() {
-        let key = MODELS[0].lite;
-        let text = format!(
-            "{{{}}}",
-            row_with_provider(key, Some(0.0), Some(0.0), Some("ollama"))
-        );
-        let batch = Table
-            .parse(&text)
-            .expect("local zero-cost row should parse");
-        assert_eq!(batch.prices.len(), 1);
-        assert!((batch.prices[0].input).abs() < 1e-9);
-        assert!((batch.prices[0].output).abs() < 1e-9);
-        assert!(batch.flags.is_empty());
+        assert_eq!(batch.flags, [format!("{}: out of range", MODELS[0].id)]);
     }
 
     #[test]
@@ -194,16 +140,5 @@ mod tests {
         assert!(batch.prices.is_empty());
         assert_eq!(batch.flags.len(), 1);
         assert!(batch.flags[0].contains(MODELS[0].id));
-    }
-
-    #[test]
-    fn sample_spec_ignored() {
-        let key = MODELS[0].lite;
-        let text = format!(
-            "{{\"sample_spec\":{{\"input_cost_per_token\":1.0,\"output_cost_per_token\":1.0}},\"{key}\":{{\"input_cost_per_token\":0.000001,\"output_cost_per_token\":0.000002}}}}"
-        );
-        let batch = Table.parse(&text).expect("should parse");
-        assert_eq!(batch.prices.len(), 1);
-        assert_eq!(batch.prices[0].model.id, MODELS[0].id);
     }
 }

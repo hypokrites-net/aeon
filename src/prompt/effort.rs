@@ -1,53 +1,34 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Effort and sampling parameters in tuning (the owner, 2026-12-18).
+//! Which effort a task needs, measured per agent and model.
 //!
-//! - **Difficulty**: a 0..1 score from features known before dispatch, by
-//!   planning's agents/effort-features.json (the spec tools/effort.py reads),
-//!   so queue rows and calibration tasks are scored the same way.
-//! - **Critical points**: per agent·model and effort level, pass probability
-//!   is fitted against difficulty (logistic, Newton); a critical point is the
+//! - **Difficulty**: a 0..1 score from what is known of a task before it
+//!   runs, by the state folder's config/effort-features.json, so queued and
+//!   calibration tasks are scored the same way.
+//! - **Critical points**: per effort level, pass probability is fitted
+//!   against difficulty (logistic, Newton); a critical point is the
 //!   difficulty where a lower effort's fitted rate falls below the setpoint
 //!   while the next effort up still meets it there. Each point has a seeded
 //!   bootstrap 95% interval; a point whose interval is wider than
 //!   `MAX_BOUNDARY_WIDTH` is held (no change), as the Wilson rule holds tiers.
-//! - **Levels** (effort without difficulty, or temperature): the cheapest
-//!   level whose tasks pass by `tune::decide` (Wilson low end at the setpoint
-//!   less the margin).
 //! - **Seed** is fixed per calibration run and recorded; **top-p/top-k** stay
 //!   at the provider default and are recorded, never tuned.
 //!
-//! Stored in tuning-state.json `agents.X.effort.MODEL` (see [`state_entry`]);
-//! dispatch turns a row's difficulty into an effort with [`effort_for`].
+//! The cut-offs are stored as `agents.X.tune.effort_cutoffs.MODEL` in
+//! tuning-state.json ([`cutoffs`]).
 
 use super::tune::{Outcome, decide};
 use serde_json::{Value, json};
 
 /// The effort ladder, cheapest first.
 pub const EFFORTS: &[&str] = &["low", "medium", "high"];
-/// Temperatures tried where the provider takes one (OpenRouter, local).
-pub const TEMPERATURES: &[f64] = &[0.0, 0.2, 0.5];
-/// The typical difficulty of each effort class (low, medium, high).
-pub const CLASS_DIFFICULTY: &[f64] = &[0.15, 0.45, 0.8];
 /// Fixed seed of a calibration run (recorded with its results).
 pub const CALIBRATION_SEED: u64 = 20_261_218;
 /// A boundary whose 95% interval is wider than this (difficulty units) is held.
 pub const MAX_BOUNDARY_WIDTH: f64 = 0.2;
-/// Difficulty bands the calibration set must cover, each with tasks on both
-/// sides of every boundary: `BANDS` x `TASKS_PER_BAND` tasks per effort.
-pub const BANDS: usize = 5;
-pub const TASKS_PER_BAND: usize = 8;
-
-/// Whether an agent's CLI takes a temperature (OpenRouter and local models;
-/// the subscription CLIs leave it unset).
-pub fn takes_temperature(agent: &str) -> bool {
-    agent.ends_with("-OR") || agent.ends_with("-local")
-}
-
-/// Where the shared difficulty features live (planning; also read by
-/// tools/effort.py, so queue rows and calibration tasks score the same).
+/// Where the difficulty features live, under the state folder's config.
 pub const FEATURES_FILE: &str = "effort-features.json";
 
-/// The feature spec under the planning root (Null when missing).
+/// The feature spec of a state folder (Null when missing).
 pub fn read_spec(root: &std::path::Path) -> Value {
     crate::bounded::read_text(
         &crate::store::config(root, FEATURES_FILE),
@@ -254,23 +235,6 @@ pub fn critical_points(
     out
 }
 
-/// The effort a task of `difficulty` needs: the cheapest whose boundary it
-/// is below. None while any boundary it depends on is held (dispatch then
-/// falls back to the planning heuristic).
-pub fn effort_for(boundaries: &[Value], difficulty: f64) -> Option<String> {
-    for b in boundaries {
-        if b["held"] != false {
-            return None;
-        }
-        if difficulty < b["at"].as_f64()? {
-            return b["below"].as_str().map(str::to_owned);
-        }
-    }
-    boundaries
-        .last()
-        .and_then(|b| b["above"].as_str().map(str::to_owned))
-}
-
 /// The cheapest level (effort or temperature) whose tasks pass by the tier
 /// rule. `levels`: (name, passed tasks, judged tasks, cost), cheapest first
 /// by cost. None when no level passes (keep the default).
@@ -282,38 +246,9 @@ pub fn cheapest_passing(levels: &[(String, usize, usize, f64)], setpoint: f64) -
         .map(|l| l.0.clone())
 }
 
-/// Calibration attempts finding the boundaries costs per agent·model:
-/// every effort level on `BANDS x TASKS_PER_BAND` tasks, `trials` each,
-/// times the temperature grid where the agent takes one.
-pub fn boundary_attempts(agent: &str, trials: usize) -> u64 {
-    let temps = if takes_temperature(agent) {
-        TEMPERATURES.len()
-    } else {
-        1
-    };
-    (EFFORTS.len() * BANDS * TASKS_PER_BAND * trials * temps) as u64
-}
-
-/// The tune-state entry dispatch reads: boundaries, the class map, the
-/// temperature pick, the seed, and top-p/top-k left at the default.
-pub fn state_entry(boundaries: &[Value], temperature: Option<f64>) -> Value {
-    // A queue row's effort class maps to the effort its typical difficulty
-    // needs; while a boundary is held the class keeps its own name.
-    let class: serde_json::Map<String, Value> = EFFORTS
-        .iter()
-        .zip(CLASS_DIFFICULTY)
-        .map(|(c, d)| {
-            let e = effort_for(boundaries, *d).unwrap_or_else(|| (*c).to_owned());
-            ((*c).to_owned(), json!(e))
-        })
-        .collect();
-    json!({"boundaries": boundaries, "class": class, "temperature": temperature,
-           "seed": CALIBRATION_SEED, "top_p": "provider default", "top_k": "provider default"})
-}
-
-/// The cut-offs planning's classifier reads (`tune.effort_cutoffs.MODEL`):
-/// `low_max` = the low/medium boundary, `high_min` = the medium/high one;
-/// `held` while either is held or missing (the heuristic applies then).
+/// The cut-offs a dispatcher reads (`tune.effort_cutoffs.MODEL`): `low_max` =
+/// the low/medium boundary, `high_min` = the medium/high one; `held` while
+/// either is held or missing.
 pub fn cutoffs(boundaries: &[Value]) -> Value {
     let at = |below: &str| {
         boundaries
@@ -328,23 +263,6 @@ pub fn cutoffs(boundaries: &[Value]) -> Value {
            "top_p": "provider default", "top_k": "provider default"})
 }
 
-/// A text table of the boundaries for the calibration report.
-pub fn table(boundaries: &[Value]) -> String {
-    let mut s = String::from("below   above   at      ci95              held\n");
-    for b in boundaries {
-        s += &format!(
-            "{:<7} {:<7} {:<7.2} [{:.2}, {:.2}]  {}\n",
-            b["below"].as_str().unwrap_or(""),
-            b["above"].as_str().unwrap_or(""),
-            b["at"].as_f64().unwrap_or(f64::NAN),
-            b["ci95"][0].as_f64().unwrap_or(f64::NAN),
-            b["ci95"][1].as_f64().unwrap_or(f64::NAN),
-            b["held"]
-        );
-    }
-    s
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,7 +270,7 @@ mod tests {
     /// Outcomes from a known curve: pass rate crosses 0.85 at `edge`.
     fn synthetic(edge: f64, seed: u64) -> Vec<(f64, bool)> {
         let mut r = Rng(seed);
-        let n = BANDS * TASKS_PER_BAND * 3;
+        let n = 120;
         (0..n)
             .map(|i| {
                 let d = i as f64 / n as f64;
@@ -375,18 +293,9 @@ mod tests {
         assert!((at(0) - 0.3).abs() < 0.08, "{b:?}");
         assert!((at(1) - 0.6).abs() < 0.08, "{b:?}");
         assert!(b.iter().all(|x| x["held"] == false), "{b:?}");
-        assert_eq!(effort_for(&b, 0.1).as_deref(), Some("low"));
-        assert_eq!(effort_for(&b, 0.45).as_deref(), Some("medium"));
-        assert_eq!(effort_for(&b, 0.9).as_deref(), Some("high"));
         let c = cutoffs(&b);
         assert_eq!(c["held"], false);
         assert!((c["low_max"].as_f64().unwrap() - 0.3).abs() < 0.08);
-        let e = state_entry(&b, None);
-        assert_eq!(
-            e["class"],
-            json!({"low": "low", "medium": "medium", "high": "high"})
-        );
-        assert!(table(&b).contains("low"));
     }
 
     #[test]
@@ -394,7 +303,6 @@ mod tests {
         let few: Vec<(f64, bool)> = synthetic(0.3, 3).into_iter().step_by(20).collect();
         let b = critical_points(&[("low", few), ("high", synthetic(3.0, 5))], 0.85, 1);
         assert_eq!(b[0]["held"], true, "{b:?}");
-        assert_eq!(effort_for(&b, 0.05), None);
         assert_eq!(cutoffs(&b)["held"], true);
     }
 
@@ -407,7 +315,6 @@ mod tests {
         );
         assert_eq!(pick.as_deref(), Some("medium"));
         assert_eq!(cheapest_passing(&[l("0.0", 10, 1.0)], 0.7), None);
-        assert!(takes_temperature("Qwen-OR") && !takes_temperature("Codex"));
     }
 
     #[test]
@@ -436,8 +343,6 @@ mod tests {
         assert!(doc < fix && fix < eng && eng <= 1.0);
         assert!(pattern_matches("tests?-only", "a test-only change"));
         assert_eq!(difficulty(&Value::Null, &json!({})), 0.5);
-        assert_eq!(boundary_attempts("Codex", 3), 360);
-        assert_eq!(boundary_attempts("Qwen-OR", 3), 1080);
     }
 
     #[test]
@@ -457,15 +362,8 @@ mod tests {
         assert_eq!(crossing((1.0, 0.0), 0.5), None);
         assert_eq!(crossing_ci(&[], 0.85, 4), None);
         assert!(critical_points(&[("low", vec![])], 0.85, 4).is_empty());
-        assert_eq!(effort_for(&[], 0.5), None);
-        assert_eq!(effort_for(&[json!({"held": false})], 0.5), None);
         assert_eq!(cutoffs(&[])["held"], true);
-        assert_eq!(
-            table(&[]),
-            "below   above   at      ci95              held\n"
-        );
         assert_eq!(cheapest_passing(&[], 0.7), None);
-        assert_eq!(boundary_attempts("Codex", 0), 0);
     }
 
     #[test]
@@ -492,8 +390,7 @@ mod tests {
 
     #[test]
     fn spec_reading_returns_null_for_missing_and_malformed_files() {
-        let root = std::env::temp_dir().join(format!("effort-spec-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = crate::scratch::test_dir("effort-spec");
         std::fs::create_dir_all(crate::store::config_dir(&root)).unwrap();
         assert_eq!(read_spec(&root), Value::Null);
         std::fs::write(crate::store::config(&root, FEATURES_FILE), "{broken").unwrap();

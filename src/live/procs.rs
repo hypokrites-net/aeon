@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Process lines (T1505), shown in the detail of a row: every recognised
+//! Process lines, shown in the detail of a row: every recognised
 //! agent process of a sampled tree gets one. Helpers (an Electron app's
 //! renderer and GPU processes) are labelled, never dropped.
-use super::{Snapshot, age, feed, label};
-use crate::{Agent, Entry, Member, Tree, instances::LiveRow};
-
-fn stem(path: &str) -> String {
-    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    let lower = file.to_ascii_lowercase();
-    lower.strip_suffix(".exe").unwrap_or(&lower).to_owned()
-}
+use super::{Snapshot, feed, label};
+use crate::{
+    Agent, Entry, Member, Tree,
+    instances::LiveRow,
+    words::{age, folder_name, program},
+};
 
 fn argv(m: &Member) -> &[String] {
     m.command.as_ref().map_or(&[], |c| c.argv.as_slice())
@@ -19,11 +17,11 @@ fn argv(m: &Member) -> &[String] {
 /// aider, else the recognised client's own name.
 pub(super) fn image(m: &Member) -> String {
     if let Some(c) = &m.command {
-        let name = stem(&c.image);
+        let name = program(&c.image);
         let aider = argv(m)
             .iter()
             .take_while(|a| a.as_str() != "--")
-            .any(|a| a == "aider" || stem(a) == "aider");
+            .any(|a| a == "aider" || program(a) == "aider");
         if name.starts_with("python") && aider {
             return "aider".into();
         }
@@ -109,8 +107,7 @@ pub(super) fn members(tree: &Tree, root: crate::Lifetime) -> impl Iterator<Item 
 }
 
 fn basename(path: &str) -> String {
-    let trimmed = path.trim_end_matches(['/', '\\']);
-    label(trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed), 32)
+    label(folder_name(path), 32)
 }
 
 /// One process row: `pid N  image  role  cwd  cpu  rss  thr  load  age`,
@@ -158,7 +155,10 @@ pub(super) fn line(
         let reported = s.reported.get(task);
         let idle = s.idle.get(&root.pid).copied();
         out.push_str(&format!("  {}", label(task, 24)));
-        let state = feed::state_word(reported, idle);
+        let state = match s.frozen(pid) {
+            true => super::jobs::FROZEN,
+            false => feed::state_word(reported, idle),
+        };
         if !state.is_empty() {
             out.push_str(&format!("  {state}"));
         }

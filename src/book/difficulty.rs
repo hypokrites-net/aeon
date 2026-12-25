@@ -53,7 +53,7 @@ pub fn usage(a: &mut Value, u: &Value, agent: &str) {
     }
 }
 
-fn eligible(a: &Value) -> bool {
+pub(super) fn eligible(a: &Value) -> bool {
     if !a["pass"].is_boolean()
         || !a["harness"].is_null()
         || a["held"] == true
@@ -224,7 +224,8 @@ fn own(db: &Path, items: &mut BTreeMap<String, Value>, rows: &mut Vec<Value>) ->
         let extra: Value = serde_json::from_str(&field(10))?;
         let params: Value = serde_json::from_str(&field(11))?;
         let id = format!("own-{}", field(0));
-        let mut task = json!({"source":"own","id":id,"role":field(5)});
+        let mut task =
+            json!({"source":"own","origin":"own","age":"unknown","id":id,"role":field(5)});
         for k in [
             "brief",
             "tests",
@@ -268,6 +269,21 @@ fn own(db: &Path, items: &mut BTreeMap<String, Value>, rows: &mut Vec<Value>) ->
     Ok(())
 }
 
+pub(super) fn results(root: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut paths = vec![root.join("result.json")];
+    if root.exists() {
+        for e in fs::read_dir(root)? {
+            let e = e?;
+            if e.file_type()?.is_dir() {
+                paths.push(e.path().join("result.json"))
+            }
+        }
+    }
+    paths.retain(|p| p.is_file());
+    paths.sort();
+    Ok(paths)
+}
+
 pub fn measure(out: &Path, root: &Path, work: Option<&PathBuf>) -> io::Result<Value> {
     let bank = out.join("failed.json");
     let mut items = BTreeMap::new();
@@ -305,19 +321,16 @@ pub fn measure(out: &Path, root: &Path, work: Option<&PathBuf>) -> io::Result<Va
     if let Some(db) = work {
         own(db, &mut items, &mut rows)?
     }
-    let mut paths = vec![root.join("result.json")];
-    if root.exists() {
-        for e in fs::read_dir(root)? {
-            let e = e?;
-            if e.file_type()?.is_dir() {
-                paths.push(e.path().join("result.json"))
-            }
+    let strikes = crate::strike::Strikes::load(crate::strike::state_of(root))?;
+    let mut left = crate::strike::Left::default();
+    for p in results(root)? {
+        let mut d = read(&p)?;
+        if !runner::is_book(string(&d, "suite")) {
+            continue;
         }
-    }
-    paths.sort();
-    for p in paths.into_iter().filter(|p| p.is_file()) {
-        let d = read(&p)?;
-        if d["void"] == true || d["held"] == true || !string(&d, "suite").starts_with("book-") {
+        left.merge(&strikes.mark(p.parent().unwrap_or(root), &mut d));
+        if (!d["void"].is_null() && d["void"] != false) || d["held"] == true || d["ranked"] == false
+        {
             continue;
         }
         for mut a in d["attempts"].as_array().ok_or_else(invalid)?.clone() {
@@ -337,8 +350,23 @@ pub fn measure(out: &Path, root: &Path, work: Option<&PathBuf>) -> io::Result<Va
             a["failure_class"] = json!("wrong-result")
         }
     }
+    // An attempt may come from the bank or the work records as well.
+    let marked = rows.iter().filter(|a| a["void"] == true);
+    let mut struck: BTreeSet<String> = marked.map(|a| string(a, "run_id").to_owned()).collect();
+    for a in rows
+        .iter()
+        .filter(|a| a["void"] != true && items.contains_key(string(a, "task")))
+    {
+        let id = string(a, "run_id");
+        if let Some(why) = strikes.why(id)
+            && struck.insert(id.to_owned())
+        {
+            left.add(string(a, "agent"), &why, &strikes.who(id));
+        }
+    }
     rows.retain(|a| {
         eligible(a)
+            && !strikes.has(string(a, "run_id"))
             && items.contains_key(string(a, "task"))
             && seen.insert(string(a, "run_id").to_owned())
     });
@@ -370,7 +398,14 @@ pub fn measure(out: &Path, root: &Path, work: Option<&PathBuf>) -> io::Result<Va
     }
     let (r, b) = fit(&data, agents.len(), keys.len(), false);
     let (theta, irt) = fit(&data, agents.len(), keys.len(), true);
-    let mut report = json!({"agents":{},"items":{}});
+    let mut report = json!({"agents":{},"items":{},"origin":{"public":{"attempts":0,"passes":0},"own":{"attempts":0,"passes":0}}});
+    for a in &rows {
+        let origin = items::origin(string(&items[string(a, "task")], "source"));
+        bump(&mut report["origin"][origin]["attempts"]);
+        if a["pass"] == true {
+            bump(&mut report["origin"][origin]["passes"]);
+        }
+    }
     for (key, u) in agents {
         report["agents"][&key] = json!({"rasch":r[u],"two_pl":theta[u],"horizon_minutes":times.get(&key).and_then(|x|horizon(x))})
     }
@@ -382,7 +417,7 @@ pub fn measure(out: &Path, root: &Path, work: Option<&PathBuf>) -> io::Result<Va
         let n = group.len();
         let k = group.iter().filter(|a| a["pass"] == false).count();
         let rate = k as f64 / n as f64;
-        let (lo, hi) = crate::profile::wilson(k as u32, n as u32);
+        let (lo, hi) = crate::profile::wilson(k as u64, n as u64);
         let spends = |pass: Option<bool>| {
             group
                 .iter()
@@ -405,7 +440,7 @@ pub fn measure(out: &Path, root: &Path, work: Option<&PathBuf>) -> io::Result<Va
                 || (hi < 0.5
                     && (matches!(prior, "S4" | "S5") || minutes.is_some_and(|x| x > 240.))));
         let measured = json!({
-            "n":n,"failures":k,"failure_rate":rate,"wilson95":[lo,hi],"claim":claim(n),
+            "source":t["source"],"age":t["age"],"origin":items::origin(string(t,"source")),"n":n,"failures":k,"failure_rate":rate,"wilson95":[lo,hi],"claim":claim(n),
             "rasch":b[i],"two_pl":irt[i],"elo":1500.+400.*b[i]["b"].as_f64().unwrap()/10f64.ln(),
             "non_discriminating":k==0||k==n,"disagreement":disagreement,
             "reasoning_effort_index":{
@@ -425,6 +460,7 @@ pub fn measure(out: &Path, root: &Path, work: Option<&PathBuf>) -> io::Result<Va
     }
     report["correlations"] = json!({"two_pl":corr(&pairs),"failure_rate":corr(&rates),"n":pairs.len(),"claim":claim(pairs.len())});
     failed.sort_by(|x, y| rating(y).total_cmp(&rating(x)));
+    left.note(&mut report);
     write(&bank, &json!(failed))?;
     write(&out.join("difficulty.json"), &report)?;
     Ok(report)
@@ -433,4 +469,44 @@ pub fn rating(t: &Value) -> f64 {
     t["difficulty"]["measured"]["elo"]
         .as_f64()
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_and_own_attempts_are_reported_separately() -> io::Result<()> {
+        let dir = crate::bounded::scratch("origins");
+        write(
+            &dir.join("MANIFEST.json"),
+            &json!({"suites":["book-mixed"]}),
+        )?;
+        write(
+            &dir.join("book-mixed.json"),
+            &json!({"tasks":[
+                {"id":"p","source":"natural-plan","age":"public-by-2026-12-21"},
+                {"id":"q","source":"own"}
+            ]}),
+        )?;
+        write(
+            &dir.join("result.json"),
+            &json!({"suite":"book-mixed","agent":"test","attempts":[
+                {"task":"p","run_id":"first","pass":true},
+                {"task":"q","run_id":"second","pass":false}
+            ]}),
+        )?;
+        let report = measure(&dir, &dir, None)?;
+        assert_eq!(report["origin"]["public"], json!({"attempts":1,"passes":1}));
+        assert_eq!(report["origin"]["own"], json!({"attempts":1,"passes":0}));
+        assert_eq!(report["items"]["p"]["age"], "public-by-2026-12-21");
+        // A struck attempt leaves the measures, the bank of failures too.
+        std::fs::create_dir_all(crate::store::ledger_dir(&dir))?;
+        let strike = json!({"event":"strike","run_id":"second","reason":"x"});
+        std::fs::write(crate::store::records_file(&dir), format!("{strike}\n"))?;
+        let report = measure(&dir, &dir, None)?;
+        assert_eq!(report["origin"]["own"], json!({"attempts":0,"passes":0}));
+        assert_eq!(report["left_out"]["runs"], 1);
+        Ok(())
+    }
 }

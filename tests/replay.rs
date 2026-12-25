@@ -95,7 +95,6 @@ fn nested_replay_counts_nearest_tree_once() {
     let mut reducer = Reducer::default();
     let first = reducer.reduce(replay(1));
     assert_eq!(first.trees[&id(5)].1.cores, None);
-    assert_eq!(first.host_busy, None);
     let frame = reducer.reduce(replay(3));
     assert_eq!(frame.trees.len(), 2);
     let outer = &frame.trees[&id(3)].1;
@@ -112,7 +111,6 @@ fn nested_replay_counts_nearest_tree_once() {
     );
     assert_eq!(inner.cores, Some(2.0));
     assert_eq!(inner.host_share, Some(0.25));
-    assert_eq!(frame.host_busy, Some(0.375));
 }
 
 #[test]

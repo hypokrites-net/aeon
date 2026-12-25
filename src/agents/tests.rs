@@ -1,25 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use super::*;
-use std::{
-    fs,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::fs;
 
-struct Temp(PathBuf);
+struct Temp(crate::scratch::Scratch);
 impl Temp {
     fn new() -> Self {
-        let id = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = env::temp_dir().join(format!("aeon-agents-{id}"));
-        fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-impl Drop for Temp {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
+        Self(crate::scratch::test_dir("agents"))
     }
 }
 
@@ -30,7 +16,7 @@ const GROK_PLAN: &str = r#"{
   "payAsYouGo": {"mode":"unlimited","usedCents":0}, "partialFailure": null
 }"#;
 
-// planning's agy-usage.txt capture includes a second, unrelated model pool.
+// An answer of `agy usage`, with a second, unrelated model pool.
 const AGY_PLAN: &str = "Gemini Models\tWeekly Limit Remaining\t90%\t2026-12-18T04:41:35Z\n\
     Gemini Models\tFive Hour Limit Remaining\t94%\t2026-12-11T20:19:04Z\n\
     Claude and GPT models\tWeekly Limit Remaining\t100%\t\n\
@@ -98,16 +84,6 @@ fn agent_windows_come_from_recorded_probes_only() {
     assert!(third_party_model(&["--model".into(), "claude-opus".into()]));
     assert!(third_party_model(&["--model=gpt-5".into()]));
     assert!(!third_party_model(&["--model=gemini-pro".into()]));
-    let gpt = r#"{"stats":{"models":{"gpt-5":{"tokens":{"prompt":4,"candidates":3}}}}}"#;
-    assert!(get("Gemini-AG").unwrap().parse_report(gpt).is_none());
-    assert_eq!(
-        get("Gemini-GPT")
-            .unwrap()
-            .parse_report(gpt)
-            .unwrap()
-            .tokens_in,
-        Some(4)
-    );
 }
 
 #[test]
@@ -316,13 +292,6 @@ fn invalid_plan_fields_do_not_imply_a_full_allowance() {
 }
 
 #[test]
-fn usage_output_is_bounded_and_must_be_utf8() {
-    assert!(read_usage([0xff].as_slice()).is_err());
-    assert_eq!(read_usage(AGY_PLAN.as_bytes()).unwrap(), AGY_PLAN);
-    assert_eq!(read_usage(io::repeat(b'x')), Err("oversized usage output"));
-}
-
-#[test]
 fn dispatch_samples_both_boundaries_and_preserves_missing_reasons() {
     use crate::ledger::{db, quota};
     use rusqlite::Connection;
@@ -402,51 +371,82 @@ fn dispatch_samples_both_boundaries_and_preserves_missing_reasons() {
 }
 
 #[test]
-fn registry_loads_generated_documents_and_per_model_router_entries() {
+fn registry_loads_agents_json_and_gives_each_its_default_model() {
     let Temp(ref dir) = Temp::new();
     fs::write(
         dir.join("agents.json"),
         r#"{
-        "Codex":{"models":["new","older"],"default":"new","default_effort":"high"},
-        "OpenRouter":{"default_effort":"medium","host":"openrouter"},
+        "Codex":{"models":["new","older"]},
+        "Grok":{"models":["old"],"default":"new"},
         "One-OR":{"default":"provider/one"},
-        "Two":{"host":"openrouter","models":["provider/two"],"default_effort":"low"}
+        "Two":{"host":"openrouter","models":["provider/two"]},
+        "Three":{"host":"openrouter","pairs":{"provider/three":["low"]}}
     }"#,
     )
     .unwrap();
-    fs::write(dir.join("capabilities.json"), r#"{
-        "_about":"fixture",
-        "Codex":{"capabilities":["test"],"limits":{"context_window":{"value":512},"max_output_tokens":{"value":"unknown"}}},
-        "OpenRouter":{"capabilities":["shared"]}
-    }"#).unwrap();
     let registry = Registry::load(dir).unwrap();
-    let codex = registry.get("codex").unwrap();
-    assert_eq!(codex.models(), ["new", "older"]);
-    assert_eq!(codex.default_effort(), Some("high"));
-    assert!(codex.requires_ok("test"));
-    assert!(codex.requires_ok("context:512"));
-    for need in ["missing", "context:513", "context:bad", "output:1"] {
-        assert!(!codex.requires_ok(need));
-    }
-    assert!(registry.get("_generated").is_none());
-    assert!(registry.get("absent").is_none());
-    let log = "> Tokens: 40 sent, 12 received. Cost: $0.1 message, $0.3 session.";
-    for (name, model, effort) in [
-        ("One-OR", "provider/one", "medium"),
-        ("Two", "provider/two", "low"),
+    for (name, model) in [
+        // The client chooses.
+        ("codex", None),
+        ("Grok", Some("new")),
+        ("One-OR", Some("provider/one")),
+        ("Two", Some("provider/two")),
+        ("Three", Some("provider/three")),
     ] {
-        let agent = registry.all().find(|a| a.name() == name).unwrap();
-        assert_eq!(agent.platform().billing(), Billing::Metered);
-        assert_eq!(agent.default_effort(), Some(effort));
-        assert!(agent.requires_ok("shared"));
-        let report = agent.parse_report(log).unwrap();
-        assert_eq!(report.model.as_deref(), Some(model));
-        assert_eq!(report.cost_usd, Some(0.1));
-        assert_eq!(report.tokens_in, Some(40));
-        assert_eq!(report.exit, None);
+        let agent = registry.lookup(name).unwrap();
+        assert_eq!(agent.default_model(), model, "{name}");
     }
+    assert!(registry.lookup("absent").is_none());
+    assert_eq!(registry.lookup("Grok CLI").unwrap().name(), "Grok");
     fs::write(dir.join("agents.json"), "{").unwrap();
     assert!(Registry::load(dir).is_err());
+}
+
+#[test]
+fn what_an_agent_costs_goes_by_its_recorded_host() {
+    let Temp(ref dir) = Temp::new();
+    fs::write(
+        dir.join("agents.json"),
+        r#"{
+        "Codex":{"host":"subscription","source":"builtin"},
+        "Codex-Sol":{"host":"subscription","source":"discovered"},
+        "Llama":{"host":"local","source":"enrolled"},
+        "Two":{"host":"openrouter","source":"enrolled"},
+        "One-OR":{"source":"enrolled"}
+    }"#,
+    )
+    .unwrap();
+    let registry = Registry::load(dir).unwrap();
+    for (name, paid) in [
+        // Built in, by each name it has.
+        ("Codex", false),
+        ("Claude", false),
+        ("Grok CLI", false),
+        ("Gemini", false),
+        ("OpenRouter", true),
+        ("aider", true),
+        ("DeepSeek-OR", true),
+        ("deepseek", true),
+        // Only seen running, on a plan.
+        ("Codex-Sol", false),
+        ("codex-sol", false),
+        ("Llama", false),
+        // Enrolled with a host, and with the ending that says it.
+        ("Two", true),
+        ("two", true),
+        ("One-OR", true),
+        // In old records only.
+        ("GLM", true),
+        ("Gone-OR", true),
+        ("Gone", false),
+    ] {
+        assert_eq!(registry.metered(name), paid, "{name}");
+    }
+    // Without a registry the built-in ones and the ending still tell.
+    let bare = Registry::build(BTreeMap::new());
+    for (name, paid) in [("OpenRouter", true), ("deepseek", true), ("Codex", false)] {
+        assert_eq!(bare.metered(name), paid, "{name}");
+    }
 }
 
 #[test]
@@ -490,7 +490,7 @@ fn registry_preserves_session_json_for_every_reader() {
         ("Gemini-GPT", &sessions::GeminiAg),
         ("Gemini-CLI", &sessions::GeminiCli),
         ("DeepSeek", &sessions::DeepSeek),
-        ("OpenRouter", &sessions::Aider),
+        ("OpenRouter", &sessions::DeepSeek),
     ];
     for (name, reader) in readers {
         let expected = reader.scan(dir, None).unwrap();
@@ -522,30 +522,11 @@ fn bindings_preserve_live_aliases_and_cli_spelling() {
     assert!(session_client("gemini-gpt").is_none());
     assert_eq!(get("Gemini-AG (Claude/GPT)").unwrap().name(), "Gemini-GPT");
     assert_eq!(get("aider").unwrap().name(), "OpenRouter");
-    assert!(all().any(|a| a.name() == "DeepSeek-OR"));
+    assert_eq!(get("deepseek").unwrap().name(), "DeepSeek-OR");
 }
 
 #[test]
-fn codex_uses_latest_cumulative_usage_and_local_quota() {
-    let agent = get("Codex").unwrap();
-    assert_eq!(agent.platform().icon(), "openai");
-    let report = agent.parse_report(r#"{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}
-{"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":45,"cached_input_tokens":30,"output_tokens":4}}}}
-{"type":"turn.failed"}"#).unwrap();
-    assert_eq!(report.tokens_in, Some(45));
-    assert_eq!(report.tokens_cached, Some(30));
-    assert_eq!(report.tokens_out, Some(4));
-    assert_eq!(report.exit.as_deref(), Some("failed"));
-    let rollout = agent
-        .parse_report(include_str!(
-            "../../tests/fixtures/codex-v1/sessions/rollout-b.jsonl"
-        ))
-        .unwrap();
-    assert_eq!(
-        (rollout.tokens_in, rollout.tokens_cached, rollout.tokens_out),
-        (Some(12), Some(3), Some(2))
-    );
-    assert_eq!(rollout.exit, None);
+fn codex_has_its_quota_in_its_session_files() {
     let Temp(ref dir) = Temp::new();
     fs::create_dir(dir.join("sessions")).unwrap();
     fs::write(
@@ -553,84 +534,7 @@ fn codex_uses_latest_cumulative_usage_and_local_quota() {
         r#"{"timestamp":"2026-12-18T01:00:00Z","rate_limits":{"primary":{"used_percent":19}}}"#,
     )
     .unwrap();
-    assert_eq!(agent.quota(dir).unwrap()[0].used_pct, 19.);
-}
-
-#[test]
-fn claude_replaces_repeated_message_usage() {
-    let agent = get("Claude").unwrap();
-    assert_eq!(agent.platform().name(), "Anthropic");
-    let r = agent
-        .parse_report(include_str!(
-            "../../tests/fixtures/claude-v1/projects/example/one.jsonl"
-        ))
-        .unwrap();
-    assert_eq!(
-        (r.tokens_in, r.tokens_cached, r.tokens_out),
-        (Some(124), Some(110), Some(13))
-    );
-}
-
-#[test]
-fn grok_reads_usage_or_last_complete_smf() {
-    let agent = get("Grok").unwrap();
-    assert_eq!(agent.platform().billing(), Billing::Quota);
-    assert_eq!(agent.platform().name(), "xAI");
-    let r = agent
-        .parse_report(include_str!(
-            "../../tests/fixtures/grok-v1/sessions/example/one/usage.json"
-        ))
-        .unwrap();
-    assert_eq!(
-        (r.tokens_in, r.tokens_cached, r.tokens_out),
-        (Some(100), Some(60), Some(24))
-    );
-    let text = "SMF/1\nstatus: done ok\nEND\nSMF/1\nagent: Grok\nstatus: blocked index\nuse: in=? out=2 usd=0.25 s=?\nEND\nSMF/1\nstatus: done ok";
-    let r = agent.parse_report(&text.replace('\n', "\r\n")).unwrap();
-    assert_eq!(r.exit.as_deref(), Some("blocked index"));
-    assert_eq!(
-        (r.tokens_in, r.tokens_out, r.cost_usd),
-        (None, Some(2), Some(0.25))
-    );
-    assert!(get("Claude").unwrap().parse_report(text).is_none());
-}
-
-#[test]
-fn antigravity_pools_share_stats_but_have_distinct_footers() {
-    let ag = get("Gemini-AG").unwrap();
-    let gpt = get("Gemini-GPT").unwrap();
-    for agent in [ag, gpt] {
-        assert_eq!(agent.platform().name(), "Google");
-        let r = agent.parse_report(r#"{"stats":{"models":{"first":{"tokens":{"prompt":3,"candidates":2}},"second":{"tokens":{"prompt":5,"candidates":1}}}}}"#).unwrap();
-        assert_eq!((r.tokens_in, r.tokens_out), (Some(8), Some(3)));
-    }
-    let text = "---agent-footer---\nagent: Gemini-GPT\nexit: ok\ntokens_in: 42\ntokens_out: unknown\n---end-footer---";
-    assert!(ag.parse_report(text).is_none());
-    let r = gpt.parse_report(text).unwrap();
-    assert_eq!(r.exit.as_deref(), Some("ok"));
-    assert_eq!((r.tokens_in, r.tokens_out), (Some(42), None));
-}
-
-#[test]
-fn deepseek_reads_rounded_aider_log_without_assuming_cache() {
-    let agent = get("deepseek").unwrap();
-    assert_eq!(agent.platform().name(), "OpenRouter");
-    assert!(agent.platform().price_source().contains("generation"));
-    let r = agent
-        .parse_report(
-            "Tokens: 1.2k sent, 200 cache hit, 15 received.\nTokens: 300 sent, 2 received.",
-        )
-        .unwrap();
-    assert_eq!(
-        (r.tokens_in, r.tokens_cached, r.tokens_out),
-        (Some(1500), None, Some(17))
-    );
-    assert!(
-        agent
-            .parse_report("Tokens: 1 sent, 8 cache hit, 2 received.")
-            .is_none()
-    );
-    assert!(agent.parse_report("SMF/1\nstatus: done ok").is_none());
+    assert_eq!(get("Codex").unwrap().quota(dir).unwrap()[0].used_pct, 19.);
 }
 
 // Grok 1.0.112's answer to `grok usage --json` without its background service.
@@ -645,8 +549,8 @@ fn refused_grok_probe_marks_the_last_good_reading_until_a_fresh_one() {
         let answer = answer.to_owned();
         with_usage("Grok", "g", root, root, |_| Ok(answer.clone()), |_| ());
     };
-    let reset = DateTime::<Utc>::from(SystemTime::now()) + chrono::Duration::days(3);
-    let reset = reset.to_rfc3339_opts(SecondsFormat::Secs, true);
+    let reset = crate::clock::now() + chrono::Duration::days(3);
+    let reset = crate::clock::seconds(reset);
     let plan = GROK_PLAN.replace("2026-12-06T14:10:02Z", &reset);
     run(&plan);
     let q = quota::read(root);

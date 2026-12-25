@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! `aeon record ...`: how usage, cost, verdicts, quota readings and
 //! settings reach Aeon's own state dir. Every line written is canonical JSON.
+use crate::{wrong_line, wrong_words};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-
-pub const USAGE: &str = "expected record probe --agent A --window 5h|weekly|monthly --used-pct N --resets-at RFC3339 [--at RFC3339], \
-record balance --agent A --usd-remaining N [--note TEXT] [--at RFC3339], \
-record event JSON (a ledger event: start, end, verdict, outcome, progress, note, probe, balance, correction), \
-record instance --agent A --client C [--host subscription|openrouter] [--model M [--effort E] [--runs N]] [--first-seen RFC3339] [--last-seen RFC3339] (an agent seen in recorded history, into instances.db), \
-or record file NAME PATH (plans.md, models.json, off.json, capabilities.json, market-prices.json, notes.md, <Agent>[.started].json); optional --root DIR";
 
 /// One `record` subcommand: its name, the flags it takes (each with a value;
 /// `--root` is common to all) and what runs it.
@@ -30,6 +25,14 @@ pub const KINDS: &[Kind] = &[
         run: reading,
     },
     Kind {
+        name: "statusline",
+        flags: &[],
+        run: |root, _, rest| match rest {
+            [] => Ok(super::statusline::run(root)),
+            _ => Err(wrong_line()),
+        },
+    },
+    Kind {
         name: "balance",
         flags: &["--agent", "--usd-remaining", "--note", "--at"],
         run: reading,
@@ -38,6 +41,18 @@ pub const KINDS: &[Kind] = &[
         name: "event",
         flags: &[],
         run: event,
+    },
+    Kind {
+        name: "created",
+        flags: &[
+            "--run-id",
+            "--orchestrator",
+            "--for",
+            "--task",
+            "--agent",
+            "--model",
+        ],
+        run: created,
     },
     Kind {
         name: "instance",
@@ -64,25 +79,18 @@ fn bad(msg: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg.into())
 }
 
-fn now() -> String {
-    chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-}
-
-fn time(raw: &str) -> io::Result<String> {
+/// A time with its zone, as the records have it.
+pub(crate) fn time(raw: &str) -> io::Result<String> {
     chrono::DateTime::parse_from_rfc3339(raw)
-        .map(|t| {
-            t.to_utc()
-                .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
-        })
-        .map_err(|_| bad(format!("expected RFC3339 time, got {raw}")))
+        .map(|t| crate::clock::exact(t.to_utc()))
+        .map_err(|_| wrong_words(format!("expected RFC3339 time, got {raw}")))
 }
 
 fn number(raw: &str) -> io::Result<f64> {
     raw.parse::<f64>()
         .ok()
         .filter(|n| n.is_finite() && *n >= 0.)
-        .ok_or_else(|| bad(format!("expected a non-negative number, got {raw}")))
+        .ok_or_else(|| wrong_words(format!("expected a non-negative number, got {raw}")))
 }
 
 /// Event kinds the replay does not index but `ledger build`, the reports and
@@ -90,10 +98,41 @@ fn number(raw: &str) -> io::Result<f64> {
 const OTHER_EVENTS: &[&str] = &["orch", "flag", "dispatch"];
 
 /// Append one ledger event to the state dir's records, after the replay
-/// accepts it. Returns the canonical line written.
-pub fn append(root: &Path, mut event: Map<String, Value>) -> io::Result<String> {
+/// accepts it. Returns the event as canonical JSON; the line in the file also
+/// has its place in the chain ([`crate::chain`]).
+pub fn append(root: &Path, event: Map<String, Value>) -> io::Result<String> {
+    append_signed(root, event, None)
+}
+
+/// [`append`] with the machine's signature of the record in its place.
+pub(crate) fn append_signed(
+    root: &Path,
+    event: Map<String, Value>,
+    machine: Option<&crate::identity::Machine>,
+) -> io::Result<String> {
+    let line = add(root, event, machine)?;
+    // The first record builds records.db: readers find it without
+    // a separate build step. A failed build leaves the record in place.
+    if !super::ledger_db(root).is_file() {
+        let _ = crate::ledger::db::build(root);
+    }
+    Ok(line)
+}
+
+/// [`append_signed`] without the build, for a caller that has no time for it.
+pub(super) fn add(
+    root: &Path,
+    mut event: Map<String, Value>,
+    machine: Option<&crate::identity::Machine>,
+) -> io::Result<String> {
     if !event.contains_key("ts") {
-        event.insert("ts".into(), json!(now()));
+        event.insert(
+            "ts".into(),
+            json!(crate::clock::seconds(crate::clock::now())),
+        );
+    }
+    if event.get("event").is_some_and(|e| e == "end") {
+        crate::run::record::complete(&mut event);
     }
     let mut check = crate::ledger::Replay::default();
     let kind = event.get("event").and_then(Value::as_str).unwrap_or("");
@@ -103,16 +142,34 @@ pub fn append(root: &Path, mut event: Map<String, Value>) -> io::Result<String> 
     if check.accept(event.clone()).is_none() || (check.finish().unknown > 0 && !read_elsewhere) {
         return Err(bad("not a ledger event the replay accepts"));
     }
-    let line = crate::canonical::to_string(&Value::Object(event)).map_err(io::Error::other)?;
-    let path = super::records_file(root);
-    fs::create_dir_all(super::ledger_dir(root))?;
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    file.write_all(format!("{line}\n").as_bytes())?;
-    drop(file);
-    // The first record builds records.db (T1480): readers find it without
-    // a separate build step. A failed build leaves the record in place.
-    if !super::ledger_db(root).is_file() {
-        let _ = crate::ledger::db::build(root);
+    // It may come from anywhere, and a mark names nobody.
+    for key in [crate::tools::OS, crate::tools::ACCOUNT] {
+        if event
+            .get(key)
+            .is_some_and(|v| !crate::tools::allowed(key, v))
+        {
+            return Err(bad(format!(
+                "{key} is a mark or a nickname, as aeon tools shows it"
+            )));
+        }
+    }
+    let reading = kind == "probe";
+    let mut last = reading
+        .then(|| super::readings::Last::open(root, &event))
+        .flatten();
+    if last.as_mut().is_some_and(|last| last.repeats(&mut event)) {
+        event.insert("recorded".into(), json!(false));
+        return crate::canonical::to_string(&event).map_err(io::Error::other);
+    }
+    crate::chain::strip(&mut event);
+    let line = crate::canonical::to_string(&event).map_err(io::Error::other)?;
+    let log = crate::chain::Log::Records;
+    match machine {
+        Some(machine) => crate::chain::append_signed(root, log, event, &|t| machine.sign(t))?,
+        None => crate::chain::append(root, log, event)?,
+    }
+    if let Some(last) = last {
+        last.written();
     }
     Ok(line)
 }
@@ -134,44 +191,52 @@ pub fn file_target(root: &Path, name: &str) -> Option<PathBuf> {
 /// Copy a settings or task file into the state dir. JSON is rewritten
 /// canonically; Markdown is kept as text.
 pub fn file(root: &Path, name: &str, source: &Path) -> io::Result<PathBuf> {
-    let target = file_target(root, name).ok_or_else(|| bad(format!("{name}: {USAGE}")))?;
+    let target = file_target(root, name).ok_or_else(|| bad(format!("{name}: record file takes plans.md, models.json, off.json, capabilities.json, effort-features.json, projects, market-prices.json, notes.md, AGENT.json and AGENT.started.json")))?;
     let text = crate::bounded::read_text(source, crate::bounded::STATE_MAX)?;
     let body = if name.ends_with(".json") {
         let v: Value = serde_json::from_str(&text).map_err(|e| bad(format!("{name}: {e}")))?;
         crate::canonical::to_string_pretty(&v).map_err(io::Error::other)? + "\n"
+    } else if name == crate::protocol::project::FILE {
+        crate::protocol::project::List::parse(&text).map_err(|e| bad(format!("{name}: {e}")))?;
+        text
     } else {
         text
     };
-    fs::create_dir_all(target.parent().ok_or_else(|| bad("no parent"))?)?;
-    let tmp = target.with_extension("tmp");
-    fs::write(&tmp, body)?;
-    fs::rename(&tmp, &target)?;
+    crate::files::replace(&target, body.as_bytes())?;
     Ok(target)
 }
 
-/// `record instance`: seed instances.db from recorded history (T1480).
-fn instance(root: &Path, kind: &Kind, rest: &[String]) -> io::Result<String> {
-    let mut flags = std::collections::BTreeMap::new();
+/// The flags of `kind` with their values, by the names of a record's fields:
+/// `--run-id` is `run_id`.
+fn flags(kind: &Kind, rest: &[String]) -> io::Result<BTreeMap<String, String>> {
+    let mut flags = BTreeMap::new();
     let mut it = rest.iter();
     while let Some(flag) = it.next() {
         if !kind.flags.contains(&flag.as_str()) {
-            return Err(bad(format!("unexpected {flag}")));
+            return Err(wrong_words(format!("unexpected {flag}")));
         }
-        let value = it.next().ok_or_else(|| bad(USAGE))?;
-        if flags.insert(flag.as_str(), value.clone()).is_some() {
-            return Err(bad(format!("{flag} given twice")));
+        let value = it.next().ok_or_else(wrong_line)?;
+        let key = flag.trim_start_matches("--").replace('-', "_");
+        if flags.insert(key, value.clone()).is_some() {
+            return Err(wrong_words(format!("{flag} given twice")));
         }
     }
+    Ok(flags)
+}
+
+/// `record instance`: seed instances.db from recorded history.
+fn instance(root: &Path, kind: &Kind, rest: &[String]) -> io::Result<String> {
+    let mut flags = flags(kind, rest)?;
     let mut take = |k: &str| flags.remove(k);
-    let agent = take("--agent").ok_or_else(|| bad("missing --agent"))?;
-    let client = take("--client").ok_or_else(|| bad("missing --client"))?;
+    let agent = take("agent").ok_or_else(|| wrong_words("missing --agent"))?;
+    let client = take("client").ok_or_else(|| wrong_words("missing --client"))?;
     if agent.is_empty() || agent == "?" || client.is_empty() {
-        return Err(bad("--agent and --client name an agent"));
+        return Err(wrong_words("--agent and --client name an agent"));
     }
-    let model = take("--model");
-    let effort = take("--effort");
+    let model = take("model");
+    let effort = take("effort");
     if effort.is_some() && model.is_none() {
-        return Err(bad("--effort needs --model"));
+        return Err(wrong_words("--effort needs --model"));
     }
     // The host as the observer would classify it (instances::host_of):
     // OpenRouter for an -OR agent or a vendor/model id, else by client.
@@ -184,7 +249,7 @@ fn instance(root: &Path, kind: &Kind, rest: &[String]) -> io::Result<String> {
         client: client.clone(),
         ..Default::default()
     };
-    let host = match take("--host") {
+    let host = match take("host") {
         Some(h) if h == "subscription" || h == "openrouter" => h,
         Some(h) => {
             return Err(bad(format!(
@@ -193,25 +258,30 @@ fn instance(root: &Path, kind: &Kind, rest: &[String]) -> io::Result<String> {
         }
         None if routed => "openrouter".into(),
         None => crate::instances::host_of(&native)
-            .ok_or_else(|| bad(format!("{client}: give --host")))?
+            .ok_or_else(|| wrong_words(format!("{client}: give --host")))?
             .into(),
     };
-    let first = take("--first-seen").map(|t| time(&t)).transpose()?;
-    let last = take("--last-seen").map(|t| time(&t)).transpose()?;
+    let first = take("first_seen").map(|t| time(&t)).transpose()?;
+    let last = take("last_seen").map(|t| time(&t)).transpose()?;
     let (first_seen, last_seen) = match (first, last) {
-        (Some(f), Some(l)) if f > l => return Err(bad("--first-seen is after --last-seen")),
+        (Some(f), Some(l)) if f > l => {
+            return Err(wrong_words("--first-seen is after --last-seen"));
+        }
         (Some(f), Some(l)) => (f, l),
         (Some(t), None) | (None, Some(t)) => (t.clone(), t),
-        (None, None) => (now(), now()),
+        (None, None) => (
+            crate::clock::seconds(crate::clock::now()),
+            crate::clock::seconds(crate::clock::now()),
+        ),
     };
-    let runs = match take("--runs") {
+    let runs = match take("runs") {
         // Runs are counted per model and effort; alone they would be dropped.
-        Some(_) if model.is_none() => return Err(bad("--runs needs --model")),
+        Some(_) if model.is_none() => return Err(wrong_words("--runs needs --model")),
         Some(n) => n
             .parse::<i64>()
             .ok()
             .filter(|n| *n >= 0)
-            .ok_or_else(|| bad(format!("expected a run count, got {n}")))?,
+            .ok_or_else(|| wrong_words(format!("expected a run count, got {n}")))?,
         None => 0,
     };
     let seed = crate::instances::Seed {
@@ -237,12 +307,12 @@ fn instance(root: &Path, kind: &Kind, rest: &[String]) -> io::Result<String> {
 pub fn execute(args: Vec<OsString>) -> io::Result<String> {
     let mut words = Vec::new();
     for a in args {
-        words.push(a.into_string().map_err(|_| bad(USAGE))?);
+        words.push(a.into_string().map_err(|_| wrong_line())?);
     }
     let mut root = None;
     if let Some(i) = words.iter().position(|w| w == "--root") {
         if i + 1 >= words.len() {
-            return Err(bad(USAGE));
+            return Err(wrong_line());
         }
         root = Some(PathBuf::from(words.remove(i + 1)));
         words.remove(i);
@@ -255,53 +325,94 @@ pub fn execute(args: Vec<OsString>) -> io::Result<String> {
 }
 
 pub fn run(root: &Path, words: &[String]) -> io::Result<String> {
-    let (name, rest) = words.split_first().ok_or_else(|| bad(USAGE))?;
+    let (name, rest) = words.split_first().ok_or_else(wrong_line)?;
     let kind = KINDS
         .iter()
         .find(|k| k.name == name)
-        .ok_or_else(|| bad(USAGE))?;
+        .ok_or_else(wrong_line)?;
     (kind.run)(root, kind, rest)
+}
+
+/// `record created`: for an orchestrator that starts its runs without Aeon.
+fn created(root: &Path, kind: &Kind, rest: &[String]) -> io::Result<String> {
+    let mut fields = flags(kind, rest)?;
+    let name = fields.remove("orchestrator");
+    let name = name.ok_or_else(|| wrong_words("missing --orchestrator"))?;
+    let run = fields.get("run_id").cloned();
+    let run = run.ok_or_else(|| wrong_words("missing --run-id"))?;
+    let keys = crate::sign::system(root);
+    crate::identity::created(root, &*keys, &name, json!(fields)).map_err(io::Error::other)?;
+    Ok(format!("{run} is a task of {name}"))
 }
 
 /// `record file NAME PATH`.
 fn settings_file(root: &Path, _: &Kind, rest: &[String]) -> io::Result<String> {
     match rest {
         [name, path] => Ok(file(root, name, Path::new(path))?.display().to_string()),
-        _ => Err(bad(USAGE)),
+        _ => Err(wrong_line()),
     }
 }
 
 /// `record event JSON`.
 fn event(root: &Path, _: &Kind, rest: &[String]) -> io::Result<String> {
     let [text] = rest else {
-        return Err(bad(USAGE));
+        return Err(wrong_line());
     };
     let v: Value = serde_json::from_str(text).map_err(|e| bad(e.to_string()))?;
-    let Value::Object(map) = v else {
-        return Err(bad(USAGE));
+    let Value::Object(mut map) = v else {
+        return Err(bad("an event is a JSON object"));
     };
+    if map.get("event").is_some_and(|v| v == "flag")
+        && ["reason", "by", "flag_id", "evidence", "fix", "status"]
+            .iter()
+            .any(|k| map.contains_key(*k))
+    {
+        map.remove("event");
+        map.insert("dry_run".into(), json!(false));
+        return crate::strike::program(root, "flag", map).map(|doc| crate::canonical::text(&doc));
+    }
+    if [crate::strike::STRIKE, crate::strike::UNDO]
+        .iter()
+        .any(|kind| map.get("event").is_some_and(|e| e == kind))
+    {
+        // That one checks the run ID and brings the costs up to date.
+        return Err(bad("use aeon strike to leave a run out or let it count"));
+    }
+    if map
+        .get(crate::host::ID)
+        .is_some_and(|h| !crate::host::whole(h))
+    {
+        return Err(bad("host_id is ID#REVISION, as aeon host list shows it"));
+    }
+    use crate::host::EVENT as HOST;
+    use crate::identity::keyring::EVENT as KEYRING;
+    use crate::identity::{CREATED, DISPUTE, IDENTITY};
+    use crate::tools::EVENT as TOOL;
+    if let Some(kind) = [IDENTITY, CREATED, DISPUTE, HOST, KEYRING, TOOL]
+        .iter()
+        .find(|kind| map.get("event").is_some_and(|e| e == *kind))
+    {
+        return Err(bad(match *kind {
+            IDENTITY => "use aeon identity",
+            CREATED => "use aeon record created",
+            HOST => "use aeon host",
+            TOOL => "use aeon scan",
+            KEYRING => "use aeon identity keyring",
+            _ => "use aeon dispute",
+        }));
+    }
+    // It would get around who may set one.
+    if map.get("event").is_some_and(|e| e == crate::target::EVENT) {
+        return Err(bad("use aeon target or aeon apply"));
+    }
     append(root, map)
 }
 
 /// `record probe` and `record balance`.
 fn reading(root: &Path, kind: &Kind, rest: &[String]) -> io::Result<String> {
-    let mut flags = Map::new();
-    let mut it = rest.iter();
-    while let Some(flag) = it.next() {
-        if !kind.flags.contains(&flag.as_str()) {
-            return Err(bad(format!("unexpected {flag}")));
-        }
-        let value = it.next().ok_or_else(|| bad(USAGE))?;
-        let key = flag
-            .strip_prefix("--")
-            .ok_or_else(|| bad(USAGE))?
-            .replace('-', "_");
-        if flags.insert(key, json!(value)).is_some() {
-            return Err(bad(format!("{flag} given twice")));
-        }
-    }
-    let mut take = |k: &str| flags.remove(k).and_then(|v| v.as_str().map(str::to_owned));
-    let agent = take("agent").ok_or_else(|| bad("missing --agent"))?;
+    let mut flags = flags(kind, rest)?;
+    let mut take = |k: &str| flags.remove(k);
+    let agent = take("agent").ok_or_else(|| wrong_words("missing --agent"))?;
     let mut event = Map::new();
     event.insert("event".into(), json!(kind.name));
     event.insert("agent".into(), json!(agent));
@@ -309,24 +420,25 @@ fn reading(root: &Path, kind: &Kind, rest: &[String]) -> io::Result<String> {
     let at = take("at")
         .map(|t| time(&t))
         .transpose()?
-        .unwrap_or_else(now);
+        .unwrap_or_else(|| crate::clock::seconds(crate::clock::now()));
     event.insert("ts".into(), json!(at));
     if kind.name == "probe" {
-        let window = take("window").ok_or_else(|| bad("missing --window"))?;
+        let window = take("window").ok_or_else(|| wrong_words("missing --window"))?;
         if !matches!(window.as_str(), "5h" | "weekly" | "monthly") {
-            return Err(bad("--window is 5h, weekly or monthly"));
+            return Err(wrong_words("--window is 5h, weekly or monthly"));
         }
-        let used = number(&take("used_pct").ok_or_else(|| bad("missing --used-pct"))?)?;
+        let used = number(&take("used_pct").ok_or_else(|| wrong_words("missing --used-pct"))?)?;
         if used > 100. {
-            return Err(bad("--used-pct is at most 100"));
+            return Err(wrong_words("--used-pct is at most 100"));
         }
-        let reset = time(&take("resets_at").ok_or_else(|| bad("missing --resets-at"))?)?;
+        let reset = time(&take("resets_at").ok_or_else(|| wrong_words("missing --resets-at"))?)?;
         event.insert("window".into(), json!(window));
         event.insert("used_pct".into(), json!(used));
         event.insert("resets_at".into(), json!(reset));
         event.insert("observed_at".into(), json!(at));
     } else {
-        let usd = number(&take("usd_remaining").ok_or_else(|| bad("missing --usd-remaining"))?)?;
+        let usd =
+            number(&take("usd_remaining").ok_or_else(|| wrong_words("missing --usd-remaining"))?)?;
         event.insert("usd_remaining".into(), json!(usd));
         if let Some(note) = take("note") {
             event.insert("note".into(), json!(note));
@@ -338,11 +450,10 @@ fn reading(root: &Path, kind: &Kind, rest: &[String]) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
-    fn temp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("aeon-record-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        d
+    fn temp(name: &str) -> crate::scratch::Scratch {
+        crate::scratch::test_dir(&format!("record-{name}"))
     }
 
     fn words(w: &[&str]) -> Vec<String> {
@@ -385,7 +496,8 @@ mod tests {
         )
         .unwrap();
         let text = fs::read_to_string(crate::store::records_file(&d)).unwrap();
-        let lines: Vec<&str> = text.lines().collect();
+        // The chain's own first record stands before them.
+        let lines: Vec<&str> = text.lines().skip(1).collect();
         assert_eq!(lines.len(), 2);
         for l in &lines {
             let v: Value = serde_json::from_str(l).unwrap();
@@ -400,13 +512,14 @@ mod tests {
         let recorded =
             |p: &&crate::ledger::Pool| p.resets_at.as_deref() == Some("2026-12-21T08:00:00Z");
         assert_eq!(ledger.probes.keys().filter(recorded).count(), 1);
-        assert_eq!(ledger.balances["DeepSeek"].len(), 1);
+        assert_eq!(ledger.balances["DeepSeek-OR"].len(), 1);
         fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
     fn bad_records_write_nothing() {
-        let d = temp("bad");
+        let dir = temp("bad");
+        let d = dir.join("state");
         for bad in [
             &[
                 "probe",
@@ -455,6 +568,8 @@ mod tests {
         ] {
             assert!(run(&d, &words(bad)).is_err(), "{bad:?}");
         }
+        let why = run(&d, &words(&["event", "[1]"])).unwrap_err().to_string();
+        assert_eq!(why, "an event is a JSON object");
         assert!(!d.exists());
         run(
             &d,
@@ -472,7 +587,7 @@ mod tests {
     fn the_first_record_builds_records_db_when_missing() {
         let root = temp("autobuild");
         let db = crate::store::ledger_db(&root);
-        let probe = |at: &str| {
+        let probe = |at: &str, used: &str| {
             words(&[
                 "probe",
                 "--agent",
@@ -480,14 +595,14 @@ mod tests {
                 "--window",
                 "weekly",
                 "--used-pct",
-                "10",
+                used,
                 "--resets-at",
                 "2026-12-21T00:00:00Z",
                 "--at",
                 at,
             ])
         };
-        run(&root, &probe("2026-12-17T11:00:00Z")).unwrap();
+        run(&root, &probe("2026-12-17T11:00:00Z", "10")).unwrap();
         assert!(db.is_file());
         let count = || {
             rusqlite::Connection::open(&db)
@@ -499,13 +614,14 @@ mod tests {
                 )
                 .unwrap()
         };
-        assert_eq!(count(), 1);
+        // The record, and the one that begins the chain.
+        assert_eq!(count(), 2);
         // Present: later records do not rebuild it on every append.
-        run(&root, &probe("2026-12-17T12:00:00Z")).unwrap();
-        assert_eq!(count(), 1);
+        run(&root, &probe("2026-12-17T12:00:00Z", "11")).unwrap();
+        assert_eq!(count(), 2);
         fs::remove_file(&db).unwrap();
-        run(&root, &probe("2026-12-17T13:00:00Z")).unwrap();
-        assert_eq!(count(), 3);
+        run(&root, &probe("2026-12-17T13:00:00Z", "12")).unwrap();
+        assert_eq!(count(), 4);
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -623,8 +739,43 @@ mod tests {
         for name in ["../x.json", "a/b.json", "x.txt", ".json", "plans.txt"] {
             assert!(file_target(&d, name).is_none(), "{name}");
         }
+        // A list of projects with a name that is none is not taken.
+        fs::write(src.join("p"), "Website\na/b\n").unwrap();
+        let err = file(&d, "projects", &src.join("p")).unwrap_err();
+        assert!(err.to_string().contains("projects: line 2"), "{err}");
+        assert!(!crate::store::config(&d, "projects").exists());
+        fs::write(src.join("p"), "Website\n").unwrap();
+        file(&d, "projects", &src.join("p")).unwrap();
+        let known = |task| crate::protocol::project::check_id(task, &d);
+        assert!(known("T1::website").is_ok() && known("T1::Shop").is_err());
         fs::remove_dir_all(&d).unwrap();
         fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn an_end_with_its_output_gets_a_cause_and_loses_its_secrets() {
+        let s = temp("cause");
+        let end =
+            json!({"event":"end","run_id":"r","exit":1,"stderr_tail":"TOKEN=abc\nerror code: 429"});
+        let line = run(&s, &words(&["event", &end.to_string()])).unwrap();
+        let kept: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(kept["cause"], "limit");
+        let file = fs::read_to_string(crate::store::records_file(&s)).unwrap();
+        assert!(
+            file.contains("\"cause\":\"limit\"") && !file.contains("TOKEN=abc"),
+            "{file}"
+        );
+    }
+
+    #[test]
+    fn a_strike_is_written_by_its_own_command_only() {
+        let s = crate::scratch::test_dir("record-strike");
+        for kind in [crate::strike::STRIKE, crate::strike::UNDO] {
+            let event = json!({"event": kind, "run_id": "nobody", "reason": "x"}).to_string();
+            let err = run(&s, &words(&["event", &event])).unwrap_err();
+            assert!(err.to_string().contains("aeon strike"), "{err}");
+        }
+        assert!(!crate::store::records_file(&s).exists());
     }
 
     #[test]

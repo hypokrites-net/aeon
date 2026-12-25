@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: 0BSD
+// SPDX-License-Identifier: BSD-3-Clause
 const {run,plan}=require("../../../tools/book-fetch");
 const assert=require("node:assert/strict");
 const {createHash}=require("node:crypto");

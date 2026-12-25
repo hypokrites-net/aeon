@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-REPORTS tests. The hourly figures are compared with what planning
-//! tools/brief.py produced on the same fixture root
-//! (fixtures/hourly/expected-brief-py.json; until = 2026-12-17T18:00Z).
+//! The figures of the reports. Those of the hourly one for 2026-12-17T18:00Z
+//! are compared with an independent program's on the same records
+//! (fixtures/hourly/expected.json).
 
 use super::hourly::{
-    self, agent_name, document, ledger_figures, needs_you, pacing, parse_notes, read_records,
-    window,
+    self, document, ledger_figures, needs_you, pacing, parse_notes, read_records, window,
 };
 use super::*;
 use super::{gitlines, pace, value};
@@ -17,31 +16,21 @@ fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/report/fixtures/hourly")
 }
 fn expected() -> Value {
-    serde_json::from_str(&fs::read_to_string(fixture().join("expected-brief-py.json")).unwrap())
-        .unwrap()
+    serde_json::from_str(&fs::read_to_string(fixture().join("expected.json")).unwrap()).unwrap()
 }
 fn until() -> DateTime<Utc> {
     "2026-12-17T18:00:00Z".parse().unwrap()
 }
 
-struct Temp(PathBuf);
+fn day() -> chrono::NaiveDate {
+    until().date_naive()
+}
+
+struct Temp(crate::scratch::Scratch);
 impl Temp {
     fn new(tag: &str) -> Self {
-        let p = std::env::temp_dir().join(format!(
-            "aeon-report-{tag}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&p).unwrap();
+        let p = crate::scratch::test_dir(&format!("report-{tag}"));
         Temp(p)
-    }
-}
-impl Drop for Temp {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 use std::fs;
@@ -73,8 +62,8 @@ fn same(a: &Value, b: &Value, path: &str) {
 }
 
 #[test]
-fn windows_match_brief_py() {
-    let recs = read_records(&fixture()).unwrap();
+fn windows_match_the_independent_ones() {
+    let recs = read_records(&fixture()).unwrap().unwrap();
     let e = expected();
     same(
         &window(&recs, until() - Duration::hours(24), until()),
@@ -89,7 +78,7 @@ fn windows_match_brief_py() {
 }
 
 #[test]
-fn ledger_figures_match_brief_py() {
+fn ledger_figures_match_the_independent_ones() {
     let rep: Value =
         serde_json::from_str(&fs::read_to_string(fixture().join("ledger-report.json")).unwrap())
             .unwrap();
@@ -106,8 +95,8 @@ fn ledger_figures_match_brief_py() {
 }
 
 #[test]
-fn pacing_and_needs_you_match_brief_py() {
-    let recs = read_records(&fixture()).unwrap();
+fn pacing_and_needs_you_match_the_independent_ones() {
+    let recs = read_records(&fixture()).unwrap().unwrap();
     let e = expected();
     let p = pacing(&recs, until() - Duration::hours(168), until());
     same(&Value::Object(p), &e["pacing"], "pacing");
@@ -120,17 +109,8 @@ fn pacing_and_needs_you_match_brief_py() {
 }
 
 #[test]
-fn agent_names_follow_ledger_py() {
-    assert_eq!(agent_name(" deepseek "), "DeepSeek-OR");
-    assert_eq!(agent_name("Grok CLI"), "Grok");
-    assert_eq!(agent_name("codex"), "Codex");
-    assert_eq!(agent_name("grok bot"), "Cursor");
-    assert_eq!(agent_name("Someone"), "Someone");
-}
-
-#[test]
 fn hourly_document_sections() {
-    let d = document(&fixture(), until());
+    let d = document(&fixture(), day(), until()).unwrap();
     assert_eq!(d["schema_version"], 1);
     assert_eq!(d["report"], "hourly");
     assert_eq!(d["cover"]["date"], "2026-12-17");
@@ -176,7 +156,7 @@ fn hourly_document_sections() {
 #[test]
 fn hourly_marks_missing_sources_stale() {
     let t = Temp::new("empty");
-    let d = document(&t.0, until());
+    let d = document(&t.0, day(), until()).unwrap();
     for s in [
         "cover",
         "weekly",
@@ -193,20 +173,24 @@ fn hourly_marks_missing_sources_stale() {
 }
 
 #[test]
-fn hourly_day_ends_at_pacific_midnight() {
+fn a_day_ends_at_midnight_in_utc_and_names_the_report() {
     let t = Temp::new("day");
     let r = find("hourly").unwrap();
     let d = r.data(&t.0, Some("2026-12-17".parse().unwrap())).unwrap();
-    assert_eq!(d["generated_for"], "2026-12-18T08:00:00Z");
-    let d = r.data(&t.0, Some("2026-07-04".parse().unwrap())).unwrap();
-    assert_eq!(d["generated_for"], "2026-07-05T07:00:00Z");
-    assert!(r.html(&d).unwrap().contains("2026-07-05T07:00:00Z"));
+    assert_eq!(d["generated_for"], "2026-12-18T00:00:00Z");
+    assert_eq!(d["cover"]["date"], "2026-12-17");
+    assert!(r.html(&d).unwrap().contains("2026-12-18T00:00:00Z"));
+    let before = crate::clock::today().to_string();
+    let now = r.data(&t.0, None).unwrap();
+    let after = crate::clock::today().to_string();
+    let date = now["cover"]["date"].as_str().unwrap();
+    assert!(date == before || date == after, "{date}");
 }
 
 #[test]
 fn registry_and_args() {
     let names: Vec<_> = registry().iter().map(|r| r.name()).collect();
-    assert_eq!(names, ["hourly", "ledger", "weekly", "agent"]);
+    assert_eq!(names, ["hourly", "ledger", "weekly", "agent", "usage"]);
     assert!(list().starts_with("hourly\t"));
     let a = |w: &[&str]| parse(&w.iter().map(OsString::from).collect::<Vec<_>>());
     assert_eq!(a(&["list"]), Ok(Invocation::List));
@@ -218,7 +202,8 @@ fn registry_and_args() {
             name: "hourly".into(),
             format: Format::Json,
             root: "R".into(),
-            day: Some("2026-12-17".parse().unwrap())
+            day: Some("2026-12-17".parse().unwrap()),
+            of: Of::All,
         })
     );
     assert_eq!(a(&["hourly", "json"]), a(&["hourly", "--json"]));
@@ -259,7 +244,7 @@ fn ledger_report_is_the_ledger_module_document() {
         crate::ledger::report::text(&doc)
     );
     // the hourly report carries the same document and its figures
-    let h = document(&t.0, until());
+    let h = document(&t.0, day(), until()).unwrap();
     assert_eq!(h["ledger"]["report"], doc);
     assert!(h["ledger"]["stale_since"].is_null());
     assert_eq!(h["ledger"]["figures"], ledger_figures(&doc).unwrap());
@@ -280,29 +265,17 @@ fn by_agent_runs_count_ended_runs_in_the_day() {
         ),
     )
     .unwrap();
-    let d = document(&t.0, until());
+    let d = document(&t.0, day(), until()).unwrap();
     assert_eq!(d["by_agent"]["rows"][0]["agent"], "Codex");
     assert_eq!(d["by_agent"]["rows"][0]["runs"], 2);
-}
-
-fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
-    fs::create_dir_all(to).unwrap();
-    for e in fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
-        if e.file_type().unwrap().is_dir() {
-            copy_tree(&e.path(), &to.join(e.file_name()));
-        } else {
-            fs::copy(e.path(), to.join(e.file_name())).unwrap();
-        }
-    }
 }
 
 #[test]
 fn build_writes_json_and_native_hourly_html() {
     let t = Temp::new("build");
-    copy_tree(&fixture(), &t.0);
+    crate::scratch::copy_tree(&fixture(), &t.0);
     let day = NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
-    // Native rendering needs no brief page.
+    // Rendering needs no older page.
     let b = build::build("hourly", &t.0, Some(day)).unwrap();
     assert_eq!(b.json, t.0.join("reports/hourly/2026-12-17.json"));
     let html = t.0.join("reports/hourly/2026-12-17.html");
@@ -311,7 +284,7 @@ fn build_writes_json_and_native_hourly_html() {
     assert_eq!(written, hourly::Hourly.data(&t.0, Some(day)).unwrap());
     let expected = hourly::Hourly.html(&written).unwrap();
     assert_eq!(fs::read_to_string(&html).unwrap(), expected);
-    // An existing brief must not override the native rendering.
+    // An older page must not override the native rendering.
     fs::write(
         crate::store::reports(&t.0).join("2026-12-17.html"),
         "<p>17</p>",
@@ -348,16 +321,18 @@ fn build_args() {
             name: "hourly".into(),
             root: "R".into(),
             day: NaiveDate::from_ymd_opt(2026, 12, 17),
+            host: None,
         }
     );
     assert!(a(&["hourly", "build", "json"]).is_err());
     assert!(a(&["hourly", "json", "build"]).is_err());
     let t = Temp::new("build-exec");
-    copy_tree(&fixture(), &t.0);
+    crate::scratch::copy_tree(&fixture(), &t.0);
     let out = execute(&Invocation::Build {
         name: "hourly".into(),
         root: t.0.clone(),
         day: NaiveDate::from_ymd_opt(2026, 12, 17),
+        host: None,
     })
     .unwrap();
     let dir = t.0.join("reports").join("hourly");
@@ -402,7 +377,7 @@ fn close(a: &Value, b: &Value, path: &str) {
     }
 }
 
-const OURS: &str = "300025796+pcxmac-dev@users.noreply.github.com";
+const OURS: &str = "me@example.com";
 
 fn run_git(repo: &std::path::Path, args: &[&str], date: Option<&str>) {
     run_git_as(repo, args, date, OURS)
@@ -427,7 +402,7 @@ fn run_git_as(repo: &std::path::Path, args: &[&str], date: Option<&str>, author:
     );
 }
 
-/// The temp repo of fixtures/hourly/git-recipe.json (gen-expected.py builds the same).
+/// The repository of fixtures/hourly/git-recipe.json.
 fn build_recipe(repo: &std::path::Path) {
     let recipe: Value =
         serde_json::from_str(&fs::read_to_string(fixture().join("git-recipe.json")).unwrap())
@@ -490,90 +465,34 @@ fn day_coded_json(d: &std::collections::BTreeMap<(chrono::NaiveDate, String), u6
     )
 }
 
+/// The commits of the fixture's authors from `since` on.
+fn git_commits(repos: &[PathBuf], since: DateTime<Utc>) -> Vec<gitlines::Commit> {
+    let authors = crate::git::authors(&gitlines::config(&fixture()));
+    let scope = gitlines::Scope::Everywhere;
+    gitlines::commits(repos, scope, &authors, since, until())
+}
+
 #[test]
-fn git_figures_match_brief_py() {
+fn git_figures_match_the_independent_ones() {
     let (_t, repo) = recipe_repo();
     let e = expected();
     let repos = [repo];
+    let week = until() - Duration::hours(168);
+    let all = git_commits(&repos, week);
     for (key, hours) in [("git_24h", 24), ("git_7d", 168)] {
-        let w = gitlines::window(
-            &fixture(),
-            &repos,
-            until() - Duration::hours(hours),
-            until(),
-        );
+        let w = gitlines::window(&all, until() - Duration::hours(hours), until());
         same(&w, &e[key], key);
     }
-    let coded = gitlines::daily_coded("2026-12-17".parse().unwrap(), &repos, 14);
+    let coded = gitlines::landed_by_day(&repos, "2026-12-17".parse().unwrap(), 14);
     same(&day_coded_json(&coded), &e["day_coded"], "day_coded");
     // a repo that is not one, and a root that is not a repo: nothing, no repos
     let plain = Temp::new("plain");
-    let none = gitlines::window(
-        &fixture(),
-        std::slice::from_ref(&plain.0),
-        until() - Duration::hours(24),
-        until(),
-    );
-    assert_eq!(none["commits"], 0);
+    assert!(git_commits(std::slice::from_ref(&plain.0), week).is_empty());
     assert!(gitlines::line_repos(&fixture()).is_empty());
 }
 
-#[test]
-fn git_paths_and_trailers_follow_brief_py() {
-    assert_eq!(gitlines::new_path("{ => lib}/b2.py"), "lib/b2.py");
-    assert_eq!(gitlines::new_path("src/{a => b}/x.rs"), "src/b/x.rs");
-    assert_eq!(gitlines::new_path("old.rs => new.rs"), "new.rs");
-    assert_eq!(gitlines::new_path("a\\b.rs"), "a/b.rs");
-    assert!(!gitlines::counted_path("x/Vendor/y.c"));
-    assert!(!gitlines::counted_path("Cargo.lock"));
-    // T616: survival's source rules in every repo, not only planning
-    for p in [
-        "logs/a.txt",
-        "brief/x.md",
-        "ledger/2026.jsonl",
-        "target/debug/x.rs",
-        "a/b.jsonl",
-        "x.db",
-        "run.LOG",
-    ] {
-        assert!(!gitlines::counted_path(p), "{p}");
-    }
-    assert!(gitlines::counted_path("src/logs.rs"));
-    assert!(gitlines::our_author(
-        "300025796+pcxmac-dev@users.noreply.github.com"
-    ));
-    assert!(gitlines::our_author("noreply@anthropic.com"));
-    assert!(gitlines::our_author("Agent@Example.com"));
-    assert!(!gitlines::our_author("dev@wpt.org"));
-    assert_eq!(
-        gitlines::attributed("x", Some("dev@wpt.org"), Some("Claude")),
-        None
-    );
-    assert_eq!(
-        gitlines::attributed("x\nCoded-By: Codex", Some("dev@wpt.org"), Some("Claude")).as_deref(),
-        Some("Codex")
-    );
-    assert_eq!(
-        gitlines::attributed("x", Some("a@example.com"), Some("Claude")).as_deref(),
-        Some("Claude")
-    );
-    assert_eq!(
-        gitlines::coded_by(
-            "x\ncoded-by:  grok cli\nCoded-By: deepseek\n",
-            Some("Claude")
-        )
-        .as_deref(),
-        Some("DeepSeek-OR")
-    );
-    assert_eq!(
-        gitlines::coded_by("none", Some("Claude")).as_deref(),
-        Some("Claude")
-    );
-    assert_eq!(gitlines::coded_by("none", None), None);
-}
-
-/// The non-ranking value figures aeon shares with brief.py: committed
-/// dollars per agent and the totals (owner 2026-12-20: no ranking in aeon).
+/// The non-ranking value figures aeon shares with the independent reckoning: committed
+/// dollars per agent and the totals: no ranking in Aeon.
 const SHARED: [&str; 5] = ["used", "partial", "budget", "per_task", "tokens_per_line"];
 
 fn value_json(v: &Value) -> Value {
@@ -595,9 +514,9 @@ fn value_json(v: &Value) -> Value {
     Value::Object(out)
 }
 
-/// brief.py leaves cached reads out of market $ per line (T616); aeon
-/// prices them at the cache-read rate (T618). Check that one difference,
-/// then keep only the shared figures of brief.py's value.
+/// The independent reckoning leaves cached reads out of market $ per line; Aeon
+/// prices them at the cache-read rate. Check that one difference,
+/// then keep only the shared figures.
 fn cache_priced(v: &Value, e: &Value) -> Value {
     let m = value::market(&fixture()).unwrap();
     let rate_in = m["in"].as_f64().unwrap();
@@ -624,7 +543,7 @@ fn cache_priced(v: &Value, e: &Value) -> Value {
 }
 
 /// No ranking in aeon: no podium, σ, z, value % or value ratio anywhere in
-/// the value figures (ranking lives in the brief).
+/// the value figures.
 fn assert_no_ranking(v: &Value) {
     let text = v.to_string();
     for key in [
@@ -674,10 +593,9 @@ fn check_accepted_cost_window(with_run_id: bool) {
     let report = value::facts(
         &fixture(),
         &records,
-        since,
-        until(),
+        day(),
+        (since, until()),
         0,
-        &Default::default(),
         &Default::default(),
         None,
     );
@@ -709,10 +627,9 @@ fn accepted_cost_by_agent_and_model() {
         value::facts(
             &fixture(),
             records,
-            until() - Duration::days(1),
-            until(),
+            day(),
+            (until() - Duration::days(1), until()),
             0,
-            &Default::default(),
             &Default::default(),
             None,
         )["accepted_cost"]
@@ -744,30 +661,28 @@ fn accepted_cost_by_agent_and_model() {
 }
 
 #[test]
-fn value_matches_brief_py() {
+fn value_matches_the_independent_one() {
     let (_t, repo) = recipe_repo();
     let e = expected();
-    let recs = read_records(&fixture()).unwrap();
+    let recs = read_records(&fixture()).unwrap().unwrap();
     let since = until() - Duration::hours(24);
-    let w = gitlines::window(&fixture(), std::slice::from_ref(&repo), since, until());
+    let w = gitlines::window(&git_commits(&[repo], since), since, until());
     let coded: std::collections::BTreeMap<String, u64> = w["coded_lines"]
         .as_object()
         .unwrap()
         .iter()
         .map(|(k, v)| (k.clone(), v.as_u64().unwrap()))
         .collect();
-    let day_coded = gitlines::daily_coded("2026-12-17".parse().unwrap(), &[repo], 14);
     let landed = window(&recs, since, until())["landed"].as_u64().unwrap();
     let figs = &e["ledger_figures"];
     for (key, led) in [("value", Some(figs)), ("value_no_ledger", None)] {
         let v = value::facts(
             &fixture(),
             &recs,
-            since,
-            until(),
+            day(),
+            (since, until()),
             landed,
             &coded,
-            &day_coded,
             led,
         );
         close(&value_json(&v), &cache_priced(&v, &e[key]), key);
@@ -775,11 +690,10 @@ fn value_matches_brief_py() {
     let v = value::facts(
         &fixture(),
         &recs,
-        since,
-        until(),
+        day(),
+        (since, until()),
         landed,
         &coded,
-        &day_coded,
         Some(figs),
     );
     let costs = &v["accepted_cost"];
@@ -794,7 +708,7 @@ fn value_matches_brief_py() {
 }
 
 #[test]
-fn plans_follow_value_py() {
+fn plans_are_read_from_their_table() {
     let text = fs::read_to_string(crate::store::config(fixture(), "plans.md")).unwrap();
     let plans = value::read_plans(&text);
     let names: Vec<_> = plans.iter().map(|p| p.0.as_str()).collect();
@@ -812,7 +726,7 @@ fn plans_follow_value_py() {
         ]
     );
     let grok = &plans[2].1;
-    assert!(grok.approx && grok.price == Some(30.0));
+    assert_eq!(grok.price, Some(30.0));
     assert!(plans[4].1.shared && plans[4].1.price.is_none());
     assert_eq!(value::kind(&plans[5].1), "deposit");
     assert_eq!(value::kind(&plans[6].1), "free");
@@ -823,8 +737,8 @@ fn plans_follow_value_py() {
 }
 
 #[test]
-fn pace_chart_matches_pacing_py() {
-    let recs = read_records(&fixture()).unwrap();
+fn pace_chart_matches_the_independent_one() {
+    let recs = read_records(&fixture()).unwrap().unwrap();
     // Compare subscription data with the historical chart. The deposit is
     // no longer a quota pool and must not have a reset or series.
     let mut subscriptions = expected()["pace_chart"].clone();
@@ -845,7 +759,7 @@ fn pace_chart_matches_pacing_py() {
     );
     assert_eq!(pace::g(71.42857), "71.4286");
     assert_eq!(pace::g(15.0), "15");
-    // pacing.py band: 8 points for Grok, 5 for the rest (gap -6.6 at t=2)
+    // The band is 8 points for Grok, 5 for the rest (gap -6.6 at t=2)
     assert!(pace::line("Grok", &serde_json::json!(22), 2.0, None).contains("-6.6 inside band"));
     assert!(pace::line("Codex", &serde_json::json!(22), 2.0, None).contains("-6.6 behind"));
     assert_eq!(pace::g(-32.9), "-32.9");
@@ -854,7 +768,7 @@ fn pace_chart_matches_pacing_py() {
 #[test]
 fn hourly_document_carries_git_value_and_pace() {
     let (_t, repo) = recipe_repo();
-    let d = hourly::document_with(&fixture(), until(), &[repo]);
+    let d = hourly::document_with(&fixture(), day(), until(), &[repo]).unwrap();
     let e = expected();
     assert_eq!(d["not_ported"], serde_json::json!([]));
     same(
@@ -893,14 +807,64 @@ fn hourly_document_carries_git_value_and_pace() {
     assert_eq!(d["value"]["missing"], "records.db");
     assert!(d["pacing"]["chart"]["lines"].as_array().unwrap().len() == 5);
     // no repos: the git figures are null and named missing, never zero
-    let d = hourly::document_with(&fixture(), until(), &[]);
+    let d = hourly::document_with(&fixture(), day(), until(), &[]).unwrap();
     assert!(d["cover"]["commits"].is_null());
     assert_eq!(d["git"]["missing"], "git repos");
     assert_eq!(d["value"]["missing"], "records.db, git repos");
 }
 
-// T606: the weekly report on fixtures/weekly-ledger.jsonl, DAY 2026-12-17
-// (ISO week 2026-W51 from Monday 2026-12-14, Pacific).
+/// A run whose cost stands in its end, in the balance after it and in a
+/// correction costs one of them in every report.
+#[test]
+fn every_report_counts_a_run_once_and_as_corrected() {
+    use serde_json::json;
+    let t = Temp::new("once");
+    let records = [
+        json!({"ts":"2026-12-16T00:00:00Z","event":"balance","usd_remaining":60,"note":"opening"}),
+        json!({"ts":"2026-12-16T12:00:00Z","event":"balance","usd_remaining":40,"note":"deposit"}),
+        json!({"ts":"2026-12-17T10:00:00Z","event":"start","run_id":"r","agent":"GLM-OR"}),
+        json!({"ts":"2026-12-17T11:00:00Z","event":"end","run_id":"r","agent":"GLM-OR","cost_usd":7}),
+        json!({"ts":"2026-12-17T11:01:00Z","event":"balance","run_id":"r","agent":"GLM-OR","cost_usd":7}),
+        json!({"ts":"2026-12-19T11:00:00Z","event":"correction","run_id":"r","cost_usd":9}),
+    ];
+    let text: String = records.iter().map(|r| format!("{r}\n")).collect();
+    for dir in [
+        crate::store::ledger_dir(&t.0),
+        crate::store::config_dir(&t.0),
+    ] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    fs::write(crate::store::records_file(&t.0), text).unwrap();
+    let plans = "| Agent | Role | Price | Period |\n| GLM | coder | $40 | prepaid |\n";
+    fs::write(crate::store::config(&t.0, "plans.md"), plans).unwrap();
+    let d = document(&t.0, day(), until()).unwrap();
+    assert_eq!(
+        (&d["cover"]["usd"], &d["weekly"]["usd"]),
+        (&json!(9.), &json!(9.))
+    );
+    assert_eq!(d["value"]["committed"]["agents"]["GLM-OR"]["usd"], 9.);
+    assert_eq!(row(&weekly_doc(&t.0), "by_agent", "GLM-OR")["usd"], 9.);
+    let agent = agent_doc(&t.0, "GLM-OR").unwrap();
+    assert_eq!(
+        (&agent["runs"][0]["usd"], &agent["totals"]["usd"]),
+        (&json!(9.), &json!(9.))
+    );
+    // The chart counts from the money paid in last, whatever its note says.
+    let records = read_records(&t.0).unwrap().unwrap();
+    let (series, starts) = pace::current_week(&records, until());
+    assert_eq!(
+        starts["OpenRouter"].to_rfc3339(),
+        "2026-12-16T12:00:00+00:00"
+    );
+    assert_eq!(series["OpenRouter"].last().unwrap().1, 22.5);
+    assert_eq!(
+        pace::models(&records, &starts)["OpenRouter"],
+        "GLM-OR · $9.00 of $40.00"
+    );
+}
+
+// The weekly report on fixtures/weekly-ledger.jsonl, DAY 2026-12-17
+// (ISO week 2026-W51 from Monday 2026-12-14, UTC).
 fn weekly_root() -> Temp {
     let t = Temp::new("weekly");
     fs::create_dir_all(crate::store::ledger_dir(&t.0)).unwrap();
@@ -931,8 +895,8 @@ fn weekly_window_is_the_iso_week_to_day() {
     assert_eq!(d["schema_version"], 1);
     assert_eq!(d["date"], "2026-12-17");
     assert_eq!(d["week"]["iso_week"], "2026-W51");
-    assert_eq!(d["week"]["since"], "2026-12-14T08:00:00Z");
-    assert_eq!(d["week"]["until"], "2026-12-18T08:00:00Z");
+    assert_eq!(d["week"]["since"], "2026-12-14T00:00:00Z");
+    assert_eq!(d["week"]["until"], "2026-12-18T00:00:00Z");
     assert_eq!(
         weekly::monday("2026-12-20".parse().unwrap()).to_string(),
         "2026-12-14"
@@ -988,7 +952,7 @@ fn weekly_stale_without_ledger_and_listed() {
     let t = Temp::new("weekly-empty");
     let d = weekly_doc(&t.0);
     for k in ["week", "by_agent", "pacing"] {
-        assert_eq!(d[k]["stale_since"], "2026-12-18T08:00:00Z", "{k}");
+        assert_eq!(d[k]["stale_since"], "2026-12-18T00:00:00Z", "{k}");
         assert_eq!(d[k]["missing"], "records/*.jsonl", "{k}");
     }
     assert!(list().lines().any(|l| l.starts_with("weekly\t")));
@@ -999,7 +963,7 @@ fn weekly_stale_without_ledger_and_listed() {
     assert!(h.contains("2026-W51") && h.contains("Codex") && !h.contains("<script"));
 }
 
-// T607: the `agent` report.
+// The `agent` report.
 fn agent_root() -> Temp {
     let t = Temp::new("agent");
     fs::create_dir_all(crate::store::ledger_dir(&t.0)).unwrap();
@@ -1052,7 +1016,7 @@ fn agent_profile_by_role() {
     let t = agent_root();
     let d = agent_doc(&t.0, "Codex").unwrap();
     assert_eq!(d["profile_scope"], "all ledger records");
-    // T618: "codex" and "Codex" are one agent (report::hourly::agent_name)
+    // "codex" and "Codex" are one agent (names::agent_name)
     let ps = d["profile"].as_array().unwrap();
     assert_eq!(ps.len(), 1);
     let p = ps.iter().find(|p| p["agent"] == "Codex").unwrap();
@@ -1083,7 +1047,8 @@ fn agent_unknown_and_args() {
             name: "agent@Codex".into(),
             format: Format::Default,
             root: root.into(),
-            day: None
+            day: None,
+            of: Of::All,
         })
     );
     assert!(list().lines().any(|l| l.starts_with("agent\t")));
@@ -1106,7 +1071,7 @@ fn agent_html_is_plain() {
     assert!(h.contains("Codex") && h.contains("A3") && h.contains("tester"));
 }
 
-/// T616: a file over 1 MB at its commit is not a source line, by size alone.
+/// A file over 1 MB at its commit is not a source line, by size alone.
 #[test]
 fn git_lines_skip_files_over_one_megabyte() {
     let t = Temp::new("big");
@@ -1130,12 +1095,8 @@ fn git_lines_skip_files_over_one_megabyte() {
         &["commit", "-q", "-m", "d\n\nCoded-By: Codex"],
         Some("2026-12-17T13:00:00Z"),
     );
-    let w = gitlines::window(
-        &fixture(),
-        std::slice::from_ref(&repo),
-        until() - Duration::hours(24),
-        until(),
-    );
+    let since = until() - Duration::hours(24);
+    let w = gitlines::window(&git_commits(&[repo], since), since, until());
     assert_eq!(w["added"], 7, "{w}");
     assert_eq!(
         w["removed"], 0,
@@ -1144,11 +1105,11 @@ fn git_lines_skip_files_over_one_megabyte() {
     assert_eq!(w["coded_lines"]["Codex"], 7);
 }
 
-/// T616: by_agent (24 h) and by_agent_7d never list a run with no agent;
+/// By_agent (24 h) and by_agent_7d never list a run with no agent;
 /// such records are counted under `unattributed`.
 #[test]
 fn by_agent_has_seven_days_and_no_unknown_agent() {
-    let doc = hourly::document_with(&fixture(), until(), &[]);
+    let doc = hourly::document_with(&fixture(), day(), until(), &[]).unwrap();
     let e = expected();
     for (key, w) in [("by_agent", "last_24h"), ("by_agent_7d", "last_7d")] {
         let sec = &doc[key];
@@ -1157,7 +1118,7 @@ fn by_agent_has_seven_days_and_no_unknown_agent() {
         for bad in ["?", "(unknown)", ""] {
             assert!(!names.contains(&bad), "{key}: {names:?}");
         }
-        // every named agent of brief.py's ledger_window is a row with its figures
+        // every named agent of the window is a row with its figures
         for (a, f) in e[w]["agents"].as_object().unwrap() {
             if a == "?" {
                 let u = &sec["unattributed"];
@@ -1189,7 +1150,7 @@ fn by_agent_has_seven_days_and_no_unknown_agent() {
     assert_eq!(gem["rating"], 5.0);
 }
 
-/// T635: a ledger with one active and one dropped agent.
+/// Records of three agents.
 fn roster_fixture(t: &Temp) -> crate::profile::Inputs {
     fs::create_dir_all(crate::store::ledger_dir(&t.0)).unwrap();
     fs::create_dir_all(t.0.join("briefs")).unwrap();
@@ -1205,7 +1166,6 @@ fn roster_fixture(t: &Temp) -> crate::profile::Inputs {
     crate::profile::Inputs {
         ledger: crate::store::ledger_dir(&t.0),
         benchmarks: t.0.join("benchmarks"),
-        bench: t.0.join("bench"),
     }
 }
 
@@ -1222,29 +1182,20 @@ fn profile_agents(v: &Value) -> Vec<String> {
 fn profile_export_drops_retired_agents() {
     let t = Temp::new("roster");
     let inp = roster_fixture(&t);
-    let v = crate::profile::build(&inp, None).unwrap();
-    assert_eq!(profile_agents(&v), vec!["Codex"]);
-    let heat = serde_json::to_string(&v["brief"]).unwrap();
+    let build = |agent, retired: &[&str]| {
+        let v = crate::profile::build_with(&inp, agent, retired).unwrap();
+        (profile_agents(&v), v["brief"].to_string())
+    };
+    let all = ["Codex", "Nemotron-OR", "NemotronVL-OR"];
+    assert_eq!(build(None, &[]).0, all, "none is left out unasked");
+    let (agents, heat) = build(None, &["nemotron", "NemotronVL-OR"]);
+    assert_eq!(agents, ["Codex"]);
     assert!(!heat.contains("Nemotron"), "{heat}");
-    // History stays readable: the names still resolve, and asking for one works.
-    assert_eq!(agent_name("nemotron"), "Nemotron-OR");
-    let one = crate::profile::build(&inp, Some("Nemotron-OR")).unwrap();
-    assert_eq!(profile_agents(&one), vec!["Nemotron-OR"]);
+    // History stays readable for who asks for the agent.
+    assert_eq!(build(Some("nemotron"), &["Nemotron-OR"]).0, ["Nemotron-OR"]);
 }
 
-#[test]
-fn profile_roster_follows_fixture_retired_list() {
-    let t = Temp::new("roster2");
-    let inp = roster_fixture(&t);
-    let v = crate::profile::build_with(&inp, None, &["codex", "NemotronVL-OR"]).unwrap();
-    assert_eq!(profile_agents(&v), vec!["Nemotron-OR"]);
-    let all = crate::profile::build_with(&inp, None, &[]).unwrap();
-    assert_eq!(profile_agents(&all).len(), 3);
-    assert!(hourly::is_retired("NEMOTRON", hourly::RETIRED));
-    assert!(!hourly::is_retired("Codex", hourly::RETIRED));
-}
-
-/// A1-WATCHDOG: a run that exited 0 two hours ago or more with no verdict or
+/// A run that exited 0 two hours ago or more with no verdict or
 /// outcome is listed on the cover; reviewed, failed, young or older-than-a-week
 /// runs are not, and a run is listed once.
 #[test]
@@ -1272,7 +1223,7 @@ fn cover_lists_finished_unreviewed_runs() {
     assert_eq!(got[0]["task"], "T-old");
 }
 
-/// T1570: the BUILT hourly cover carries the finished-unreviewed runs
+/// The BUILT hourly cover carries the finished-unreviewed runs
 /// (oldest first, once each); reviewed, failed, running and young runs are absent.
 #[test]
 fn built_cover_lists_finished_unreviewed_runs() {
@@ -1293,7 +1244,7 @@ fn built_cover_lists_finished_unreviewed_runs() {
     l += "{\"event\":\"verdict\",\"run_id\":\"judged\",\"ts\":\"2026-12-17T11:00:00Z\"}\n";
     l += "{\"event\":\"start\",\"run_id\":\"running\",\"ts\":\"2026-12-17T08:00:00Z\",\"agent\":\"Codex\"}\n";
     fs::write(crate::store::ledger_dir(&t.0).join("day.jsonl"), l).unwrap();
-    let d = document(&t.0, until());
+    let d = document(&t.0, day(), until()).unwrap();
     let got = d["cover"]["unreviewed"]
         .as_array()
         .expect("cover.unreviewed");

@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: BSD-3-Clause -->
 
-# Queue to landing (D79)
+# Queue to landing
 
 Replace uppercase placeholders. ROOT is the state dir, LOGS the
 run log directory and DIR a fresh attempt directory under LOGS. Use absolute

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Offline contract checks for the installed skill.
+//! Offline contract checks for the README, manual and installed skill.
+#[path = "skill/markdown.rs"]
+mod markdown;
+
 use aeon::{history, ledger, market, report, run, sessions};
 use serde_json::{Value, json};
 use std::{
@@ -45,22 +48,58 @@ fn examples() -> BTreeMap<String, Value> {
     examples
 }
 
-fn documents() -> Vec<(PathBuf, String)> {
-    let mut paths = vec![PathBuf::from("skill/SKILL.md")];
-    for entry in fs::read_dir("skill/references").unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|ext| ext == "md") {
-            paths.push(path);
+fn markdown_paths(dir: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            paths.extend(markdown_paths(&entry.path()));
+        } else if entry.path().extension().is_some_and(|ext| ext == "md") {
+            paths.push(entry.path());
         }
     }
+    paths.sort();
+    paths
+}
+
+fn read_documents(paths: Vec<PathBuf>) -> Vec<(PathBuf, String)> {
     paths
         .into_iter()
         .map(|p| {
-            let text = fs::read_to_string(&p).unwrap();
+            // A checkout may hold either line ending.
+            let text = fs::read_to_string(&p).unwrap().replace("\r\n", "\n");
             assert!(!text.trim().is_empty(), "{p:?}");
             (p, text)
         })
         .collect()
+}
+
+fn documents() -> Vec<(PathBuf, String)> {
+    read_documents(markdown_paths(Path::new("skill")))
+}
+
+fn manual_documents() -> Vec<(PathBuf, String)> {
+    let mut paths = vec![PathBuf::from("README.md")];
+    paths.extend(markdown_paths(Path::new("docs/manual")));
+    read_documents(paths)
+}
+
+/// A task number of the makers says nothing to a reader.
+#[test]
+fn the_ledger_pages_name_no_task_numbers() {
+    for (page, text) in [
+        ("ledger.md", include_str!("../docs/manual/ledger.md")),
+        ("hosts.md", include_str!("../docs/manual/hosts.md")),
+        ("json.md", include_str!("../skill/references/json.md")),
+    ] {
+        let words = text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+        let numbers: Vec<_> = words
+            .filter_map(|w| Some((w, w.strip_prefix('T')?)))
+            .filter(|(_, n)| (3..=4).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+            .map(|(w, _)| w)
+            .collect();
+        assert!(numbers.is_empty(), "{page}: {numbers:?}");
+    }
 }
 
 // Keep operational instructions executable. The usage test checks each
@@ -129,7 +168,11 @@ fn operational_references_match_outputs() {
 // those into individual routes, retaining the flags of each usage line.
 #[test]
 fn documented_commands_match_usage() {
-    let main = include_str!("../src/main.rs");
+    let parser = concat!(
+        include_str!("../src/cli.rs"),
+        include_str!("../src/cli/run.rs"),
+        include_str!("../src/cli/ledger.rs")
+    );
     // USAGE lives beside the zsh completion table it shares with the parser.
     let usage = include_str!("../src/completions.rs")
         .split_once("const USAGE:")
@@ -138,13 +181,6 @@ fn documented_commands_match_usage() {
         .split_once("\";")
         .unwrap()
         .0;
-    let parser = main
-        .split_once("fn parse(")
-        .unwrap()
-        .1
-        .split("#[cfg(test)]")
-        .next()
-        .unwrap();
     let mut routes = BTreeMap::new();
     for line in usage.split("aeon ").skip(1) {
         let mut words = line.split_whitespace();
@@ -172,7 +208,7 @@ fn documented_commands_match_usage() {
         }
     }
     let mut seen = BTreeSet::new();
-    let mut readme_seen = BTreeSet::new();
+    let mut manual_seen = BTreeSet::new();
     let docs = documents();
     for reference in ["commands", "rules", "recipes", "json", "mcp"] {
         assert!(
@@ -190,19 +226,27 @@ fn documented_commands_match_usage() {
             )));
         }
     }
-    // README is checked like the skill, but only its code: prose names Aeon too.
-    // Its Release section is the command list and must hold every command.
-    let readme = fs::read_to_string("README.md").unwrap();
-    let list = readme.split_once("\n## Release").unwrap().1;
-    let list = readme_commands(list.split("\n## ").next().unwrap());
+    // Prose names Aeon too. Only code in the README and manual is CLI usage.
+    let manual: Vec<_> = manual_documents()
+        .into_iter()
+        .map(|(path, source)| {
+            let commands = manual_commands(&path, &source);
+            (path, commands)
+        })
+        .collect();
+    let command_reference = Path::new("docs/manual/commands.md");
+    let list = &manual
+        .iter()
+        .find(|(path, _)| path == command_reference)
+        .unwrap()
+        .1;
     for switch in ["aeon --help", "aeon -h"] {
-        assert!(list.lines().any(|l| l == switch), "README list: {switch}");
+        assert!(
+            list.lines().any(|l| l == switch),
+            "{command_reference:?}: {switch}"
+        );
     }
-    let readme = [
-        (PathBuf::from("README.md"), readme_commands(&readme)),
-        (PathBuf::from("README.md command list"), list),
-    ];
-    for (path, text) in docs.iter().chain(&readme) {
+    for (path, text) in docs.iter().chain(&manual) {
         for line in text.lines() {
             // Includes fenced shell recipes and the embedded MCP invocation.
             for example in line.split("aeon ").skip(1) {
@@ -222,9 +266,11 @@ fn documented_commands_match_usage() {
                     assert!(parser.contains(&format!("\"{cmd}\"")));
                     continue;
                 }
-                // README prose may name a command group alone (`aeon record`).
-                if path == Path::new("README.md")
+                // In prose, the README and manual may name a group by itself.
+                if !path.starts_with("skill")
+                    && path != command_reference
                     && example == cmd
+                    && !routes.contains_key(&(cmd, ""))
                     && routes.keys().any(|route| route.0 == cmd)
                 {
                     continue;
@@ -238,17 +284,42 @@ fn documented_commands_match_usage() {
                     .get(&(cmd, sub))
                     .unwrap_or_else(|| panic!("{path:?}: unknown command {example}"));
                 let module = match cmd {
-                    "bench" => include_str!("../src/bench.rs"),
+                    "bench" => concat!(
+                        include_str!("../src/bench.rs"),
+                        include_str!("../src/book/mod.rs"),
+                        include_str!("../src/bench/rate.rs")
+                    ),
                     "market" => include_str!("../src/market/storage.rs"),
                     "record" => include_str!("../src/store/record.rs"),
                     "prompt" | "queue" | "tune" => include_str!("../src/prompt/mod.rs"),
                     "profile" => include_str!("../src/profile/mod.rs"),
                     "agents" => include_str!("../src/agents/registry.rs"),
                     "mcp" => include_str!("../src/mcp.rs"),
-                    "completions" => include_str!("../src/completions.rs"),
+                    "completions" => "\"zsh\"",
+                    "log" => include_str!("../src/run/scrub.rs"),
+                    "strike" | "flag" | "validate" | "invalidate" | "dispute" => {
+                        include_str!("../src/strike/feedback.rs")
+                    }
+                    "identity" => concat!(
+                        include_str!("../src/identity/cli.rs"),
+                        include_str!("../src/identity/keyring.rs"),
+                        include_str!("../src/identity/lookup.rs")
+                    ),
+                    "host" => include_str!("../src/host/cli.rs"),
+                    "config" => include_str!("../src/settings/cli.rs"),
+                    "setup" => include_str!("../src/setup.rs"),
+                    "install" => include_str!("../src/install.rs"),
+                    "target" | "sign" | "apply" => include_str!("../src/target.rs"),
                     "report" => include_str!("../src/report.rs"),
+                    "tools" => include_str!("../src/tools.rs"),
                     "ledger" if matches!(sub, "audit" | "nightly") => {
                         include_str!("../src/ledger/audit.rs")
+                    }
+                    "ledger" if matches!(sub, "verify" | "head") => {
+                        concat!(include_str!("../src/chain/cli.rs"), "\"verify\" \"head\"")
+                    }
+                    "ledger" if sub == "anchor" => {
+                        concat!(include_str!("../src/chain/anchor/cli.rs"), "\"anchor\"")
                     }
                     _ => parser,
                 };
@@ -272,6 +343,9 @@ fn documented_commands_match_usage() {
                         line.split(|c: char| !(c.is_alphanumeric() || c == '-'))
                             .any(|w| w == *flag)
                             && (source.contains(&format!("\"{flag}\""))
+                                || cmd == "bench"
+                                    && include_str!("../src/book/runner.rs")
+                                        .contains(&format!("\"{flag}\""))
                                 || passes
                                     && include_str!("../src/log.rs")
                                         .contains(&format!("== \"{flag}\"")))
@@ -289,10 +363,10 @@ fn documented_commands_match_usage() {
                         );
                     }
                 }
-                if path.ends_with("commands.md") {
+                if path == Path::new("skill/references/commands.md") {
                     seen.insert((cmd, sub));
-                } else if path.ends_with("README.md command list") {
-                    readme_seen.insert((cmd, sub));
+                } else if path == command_reference {
+                    manual_seen.insert((cmd, sub));
                 }
             }
         }
@@ -312,34 +386,44 @@ fn documented_commands_match_usage() {
         }
     }
     for (file, seen) in [
-        ("commands.md", seen),
-        ("README.md command list", readme_seen),
+        (Path::new("skill/references/commands.md"), seen),
+        (command_reference, manual_seen),
     ] {
         let missing: Vec<_> = routes
             .keys()
             .filter(|route| route.1 != "NAME" && !seen.contains(*route))
             .collect();
-        assert!(missing.is_empty(), "missing from {file}: {missing:?}");
+        assert!(missing.is_empty(), "missing from {file:?}: {missing:?}");
     }
 }
 
-/// README's `aeon ...` code spans and fenced lines, one invocation per line.
+/// Manual and README `aeon ...` code spans and examples, one invocation per line.
 /// `a|b` alternatives of a subcommand become one invocation each.
-fn readme_commands(readme: &str) -> String {
+fn manual_commands(path: &Path, source: &str) -> String {
     let mut found = Vec::new();
     let mut fenced = false;
     let mut prose = String::new();
-    for line in readme.lines() {
-        if line.starts_with("```") {
+    for line in source.lines() {
+        if line.trim_start().starts_with("```") {
             fenced = !fenced;
         } else if fenced {
+            found.push(line.trim().to_owned());
+            // A JSON configuration can embed its shell command as a string.
+            found.extend(
+                line.split('"')
+                    .skip(1)
+                    .step_by(2)
+                    .filter(|field| field.starts_with("aeon "))
+                    .map(str::to_owned),
+            );
+        } else if line.starts_with("    aeon ") {
             found.push(line.trim().to_owned());
         } else {
             prose.push_str(line);
             prose.push('\n');
         }
     }
-    assert!(!fenced, "unclosed fence in README.md");
+    assert!(!fenced, "unclosed fence in {path:?}");
     for span in prose.split('`').skip(1).step_by(2) {
         // A span may wrap over lines.
         found.push(span.split_whitespace().collect::<Vec<_>>().join(" "));
@@ -374,8 +458,9 @@ fn version_is_the_same_everywhere() {
     );
     let newest = include_str!("../CHANGELOG.md")
         .lines()
-        .find_map(|l| l.strip_prefix("## "))
-        .and_then(|l| l.split_whitespace().next());
+        .filter_map(|l| l.strip_prefix("## "))
+        .filter_map(|l| l.split_whitespace().next())
+        .find(|v| *v != "Unreleased");
     let shown = env!("AEON_VERSION");
     assert_eq!(shown, version.replacen('-', "", 1));
     assert_eq!(newest, Some(shown), "newest CHANGELOG.md section");
@@ -411,19 +496,6 @@ fn mcp_tools_and_arguments_match_server() {
         }
     }
     assert_eq!(names.len(), tools.len());
-}
-
-fn copy(from: &std::path::Path, to: &std::path::Path) {
-    fs::create_dir_all(to).unwrap();
-    for e in fs::read_dir(from).unwrap() {
-        let p = e.unwrap().path();
-        let dest = to.join(p.file_name().unwrap());
-        if p.is_dir() {
-            copy(&p, &dest)
-        } else {
-            fs::copy(&p, &dest).unwrap();
-        }
-    }
 }
 
 // Some optional shapes (calibration, benchmark jobs, archive manifests)
@@ -505,9 +577,33 @@ fn inline_json_fields_match_producers() {
             let modules: &[&str] = match title {
                 "records.db" => &["ledger/archive"],
                 "queue list" => &["prompt/mod", "prompt/tags"],
-                "bench run" => &["bench"],
+                "bench run" => &["bench", "bench/pass", "bench/attempt"],
+                "ledger verify" => &[
+                    "chain/check",
+                    "chain/cli",
+                    "chain/follow",
+                    "chain/anchor",
+                    "chain/anchor/judge",
+                    "identity",
+                    "identity/audit",
+                    "identity/who",
+                ],
+                "left_out" | "strike" => &["strike", "strike/feedback"],
+                "identity" => &[
+                    "identity",
+                    "identity/cli",
+                    "identity/lookup",
+                    "identity/keyring",
+                    "identity/online",
+                    "identity/source",
+                ],
+                "host" => &["host", "host/cli", "machine/parts"],
+                "doctor" => &["identity/cli", "sign/chip"],
+                "config" => &["settings/cli"],
+                "setup" => &["setup/look", "settings/cli"],
+                "run record" => &["run/record", "run/explain", "identity/who"],
                 "bench import" => &["prompt/tune/evidence"],
-                "bench verify --json" => &["bench"],
+                "bench verify --json" => &["bench/grade"],
                 "bench schedule" => &["bench/schedule"],
                 "bench report" => &["bench/report"],
                 "profile" => &["profile/mod"],
@@ -516,8 +612,16 @@ fn inline_json_fields_match_producers() {
                 _ if title.starts_with("prompt ab ") => &["prompt/ab"],
                 _ if title.starts_with("prompt select ") => &["prompt/mod", "prompt/ab"],
                 _ if title.starts_with("prompt tune-step ") => &["prompt/pid"],
-                _ if title.starts_with("tune ") => &["prompt/tune", "prompt/pid", "prompt/effort"],
-                _ if path.ends_with("mcp.md") => &["mcp/tools", "mcp"],
+                _ if title.starts_with("tune ") => &[
+                    "prompt/tune",
+                    "prompt/tune/measure",
+                    "prompt/tune/probation",
+                    "prompt/tune/spend",
+                    "prompt/tune/sweeps",
+                    "prompt/pid",
+                    "prompt/effort",
+                ],
+                _ if path.ends_with("mcp.md") => &["mcp/tools", "mcp", "strike"],
                 _ => &[],
             };
             let mut keys = BTreeSet::new();
@@ -525,7 +629,15 @@ fn inline_json_fields_match_producers() {
                 let src = fs::read_to_string(format!("src/{module}.rs")).unwrap();
                 keys.extend(output_keys(&src).into_iter().map(str::to_owned));
                 // Roster fields are inputs. Report windows are dynamic keys.
-                if matches!(*module, "bench/schedule" | "bench/report") {
+                if matches!(
+                    *module,
+                    "bench/schedule"
+                        | "bench/report"
+                        | "run/record"
+                        | "strike"
+                        | "strike/feedback"
+                        | "machine/parts"
+                ) {
                     keys.extend(literals(&src).into_iter().map(str::to_owned));
                 }
             }
@@ -559,11 +671,11 @@ fn inline_json_fields_match_producers() {
             // deletions as well as renames, including both compiler outcomes.
             let expression = match title {
                 "bench run" => Some(
-                    include_str!("../src/bench.rs")
+                    include_str!("../src/bench/pass.rs")
                         .split_once("let mut header = json!({")
                         .unwrap()
                         .1
-                        .split_once("let tmp = dir.join")
+                        .split_once("crate::files::replace(")
                         .unwrap()
                         .0,
                 ),
@@ -596,30 +708,64 @@ fn inline_json_fields_match_producers() {
     }
     // Backticked field mentions outside the shapes must also resolve.
     for module in [
+        "git",
         "sessions/mod",
         "mcp",
-        "main",
+        "cli",
+        "cli/run",
         "bench",
+        "bench/attempt",
+        "bench/grade",
+        "bench/launch",
+        "bench/outcome",
+        "bench/pass",
+        "bench/spend",
+        "bench/suites",
         "brief",
         "ledger/db",
         "ledger/cost",
         "ledger/archive",
+        "chain/check",
+        "chain/anchor",
+        "chain/anchor/judge",
         "run",
-        "run/supervise",
+        "run/evaluate",
+        "run/policy",
+        "run/log",
+        "run/condition",
         "mcp/tools",
         "mcp/reports",
         "prompt/tune",
         "prompt/tune/evidence",
+        "prompt/tune/measure",
+        "prompt/tune/probation",
+        "prompt/tune/runner",
+        "prompt/tune/spend",
+        "prompt/tune/sweeps",
         "prompt/context",
         "prompt/pid",
         "prompt/mod",
         "prompt/tags",
         "profile/mod",
+        "report/figures",
         "report/hourly",
         "report/gitlines",
         "report/value",
         "report/pace",
         "log",
+        "cause",
+        "strike",
+        "strike/feedback",
+        "identity",
+        "identity/cli",
+        "identity/audit",
+        "identity/who",
+        "identity/lookup",
+        "identity/keyring",
+        "identity/online",
+        "identity/source",
+        "run/explain",
+        "target",
     ] {
         let src = fs::read_to_string(format!("src/{module}.rs")).unwrap();
         known.extend(literals(&src).into_iter().map(str::to_owned));
@@ -645,6 +791,7 @@ fn inline_json_fields_match_producers() {
                     | "mcpServers"
                     | "mcphost"
                     | "ollmcp"
+                    | "percent"
                     | "plan_usd"
                     | "pool_key"
                     | "repo_commit"
@@ -662,15 +809,10 @@ fn inline_json_fields_match_producers() {
     assert!(errors.is_empty(), "unrecognized skill names: {errors:?}");
 }
 
-struct Scratch(PathBuf);
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
-    }
-}
+struct Scratch(aeon::scratch::Scratch);
 
-// The private runs/watch formatter and brief row builder have no public
-// decoder. Check their emitted keys in both directions, scoped to the
+// The private brief row builder has no public decoder. Check its emitted keys
+// in both directions, scoped to the
 // serializer expression so unrelated uses cannot mask a field rename.
 fn keys(value: &Value, expression: &str) {
     let parts: Vec<_> = expression.split('"').skip(1).collect();
@@ -692,34 +834,18 @@ fn keys(value: &Value, expression: &str) {
     assert_eq!(expected, actual);
 }
 
+fn names(value: &Value) -> BTreeSet<&String> {
+    value.as_object().unwrap().keys().collect()
+}
+
 #[test]
 fn reference_json_matches_crate() {
     let docs = examples();
-    let path = std::env::temp_dir().join(format!(
-        "skill-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir(&path).unwrap();
+    let path = aeon::scratch::test_dir("skill");
     let dir = Scratch(path);
     let root = &dir.0;
-    let supervisor = include_str!("../src/run/supervise.rs");
-    let format = supervisor
-        .split("fn json(&self")
-        .nth(1)
-        .unwrap()
-        .split("r#\"")
-        .nth(1)
-        .unwrap()
-        .split("\"#")
-        .next()
-        .unwrap();
     assert_eq!(docs["runs"].as_array().unwrap().len(), 1);
     for row in [&docs["runs"][0], &docs["watch"]] {
-        keys(row, format);
         assert_eq!(row["schema"], run::SCHEMA);
         row["last_progress"]
             .as_str()
@@ -730,10 +856,6 @@ fn reference_json_matches_crate() {
     }
     let policy = root.join("policy.json");
     fs::write(&policy, docs["policy"].to_string()).unwrap();
-    run::supervise::Command::Runs
-        .execute(root, Some(&policy))
-        .unwrap();
-
     let action = &docs["action"];
     let actions = format!(
         r#"{{"type":"start","schema":1,"agent":"Codex","task":"T1","run_id":"r1"}}
@@ -743,6 +865,13 @@ fn reference_json_matches_crate() {
 "#
     );
     fs::write(root.join("actions.jsonl"), actions).unwrap();
+    let mut out = Vec::new();
+    // Its own folder is the state dir too, so the user's is not read.
+    run::supervise::runs(root, root, Some(&policy), &mut out).unwrap();
+    let mut rows: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(names(&docs["runs"][0]), names(&rows[0]));
+    rows[0].as_object_mut().unwrap().remove("flag_details");
+    assert_eq!(names(&docs["watch"]), names(&rows[0]));
     let summary = run::summarize(root, &[]).unwrap();
     assert_eq!(
         docs["summary"],
@@ -825,7 +954,7 @@ fn reference_json_matches_crate() {
     );
 
     let costs = root.join("costs");
-    copy(std::path::Path::new("tests/fixtures/ledger-cost"), &costs);
+    aeon::scratch::copy_tree(std::path::Path::new("tests/fixtures/ledger-cost"), &costs);
     assert_eq!(
         docs["ledger cost"],
         aeon::ledger::cost::report(&costs).unwrap()
@@ -851,16 +980,19 @@ fn reference_json_matches_crate() {
         output: 4e-6,
         cache_read: None,
     };
-    let ledger_report = ledger::report::compute(&ledger, Some(&market)).unwrap();
+    let ledger_report =
+        ledger::report::compute(&ledger, Some(&market), &Default::default()).unwrap();
     assert_eq!(docs["ledger report"], ledger_report);
 
     // report hourly: the example's keys are the document's, section by section
     // (fixture root, no records.db, so value and ledger name it missing).
     let hourly = aeon::report::hourly::document_with(
         std::path::Path::new("src/report/fixtures/hourly"),
+        "2026-12-17".parse().unwrap(),
         "2026-12-17T18:00:00Z".parse().unwrap(),
         &[],
-    );
+    )
+    .unwrap();
     let ex = &docs["report hourly"];
     let mut nested = BTreeSet::new();
     fields(ex, &mut nested);
@@ -924,8 +1056,10 @@ fn reference_json_matches_crate() {
     )
     .unwrap();
     let day = "2026-12-15".parse().unwrap();
-    let weekly = report::weekly::document(root, day);
+    let weekly = report::weekly::document(root, day).unwrap();
     let agent = report::agent::document(root, "Codex", day).unwrap();
+    let usage = report::find("usage").unwrap();
+    let usage = usage.data(root, Some(day)).unwrap();
     for entry in report::registry() {
         let name = entry.name();
         let title = match name {
@@ -937,12 +1071,19 @@ fn reference_json_matches_crate() {
             "hourly" => &hourly,
             "weekly" => &weekly,
             "agent" => &agent,
+            "usage" => &usage,
             _ => panic!("add a fixture for report {name}"),
         };
         let example = docs
             .get(&title)
             .unwrap_or_else(|| panic!("missing {title} in json.md"));
         assert_eq!(names(example), names(actual), "{title}");
+    }
+    let account = |of: &Value| of["accounts"][0].clone();
+    let [example, actual] = [&docs["report usage"], &usage].map(account);
+    assert_eq!(names(&example), names(&actual));
+    for of in ["people", "orchestrators", "os_accounts"] {
+        assert_eq!(names(&example[of][0]), names(&actual[of][0]), "{of}");
     }
     assert_eq!(docs["report weekly"], weekly);
     assert_eq!(docs["report agent"], agent);
@@ -962,7 +1103,19 @@ fn reference_json_matches_crate() {
     fields(&docs["quota"], &mut shown);
     fields(&quota, &mut written);
     assert_eq!(shown, written);
-    assert_eq!(docs.len(), 16, "each example needs a contract check");
+    // One tool, as the ledger has it.
+    let other = aeon::scratch::test_dir("skill-tools");
+    fs::create_dir(aeon::store::ledger_dir(&other)).unwrap();
+    fs::write(
+        aeon::store::records_file(&other),
+        r#"{"event":"tool","ts":"2026-12-24T08:00:00Z","tool":"claude","os_account":"a-3fa9c1"}"#,
+    )
+    .unwrap();
+    let args = ["--json".into(), "--root".into(), other.as_os_str().into()];
+    let tools: Value = serde_json::from_str(&aeon::tools::execute(args.into()).unwrap()).unwrap();
+    assert_eq!(names(&docs["tools"]), names(&tools));
+    assert_eq!(names(&docs["tools"]["tools"][0]), names(&tools["tools"][0]));
+    assert_eq!(docs.len(), 18, "each example needs a contract check");
 
     let brief = include_str!("../src/brief.rs");
     let row = brief

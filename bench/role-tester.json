@@ -1,8 +1,8 @@
 {
   "suite": "role-tester",
   "role": "tester",
-  "version": 1,
-  "template": "tester-v1",
+  "version": 2,
+  "template": "tester-v2",
   "tasks": [
     {
       "id": "fits_page",
@@ -13,7 +13,8 @@
       "task": "A page of capacity bytes can hold used bytes plus an incoming record if their mathematical sum is at most capacity. Inputs are arbitrary u32 values.",
       "correct": "pub fn fits_page(capacity: u32, used: u32, incoming: u32) -> bool {\n    used.checked_add(incoming).is_some_and(|total| total <= capacity)\n}\n",
       "defect": "pub fn fits_page(capacity: u32, used: u32, incoming: u32) -> bool {\n    used.saturating_add(incoming) <= capacity\n}\n",
-      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert!(!fits_page(u32::MAX, u32::MAX, 1));\n}\n"
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert!(!fits_page(u32::MAX, u32::MAX, 1));\n}\n",
+      "wrong": "mod solution;\nuse solution::*;\n#[test]\nfn example() {\n    assert!(fits_page(6, 2, 3));\n}\n"
     },
     {
       "id": "last_slot",
@@ -24,7 +25,8 @@
       "task": "Return the zero-based position of the last occurrence of key, or None if absent.",
       "correct": "pub fn last_slot(slots: &[u16], key: u16) -> Option<usize> {\n    slots.iter().rposition(|&v| v == key)\n}\n",
       "defect": "pub fn last_slot(slots: &[u16], key: u16) -> Option<usize> {\n    slots.iter().position(|&v| v == key)\n}\n",
-      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(last_slot(&[2, 4, 2], 2), Some(2));\n}\n"
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(last_slot(&[2, 4, 2], 2), Some(2));\n}\n",
+      "wrong": "mod solution;\nuse solution::*;\n#[test]\nfn example() {\n    assert_eq!(last_slot(&[1,3],3), Some(1));\n}\n"
     },
     {
       "id": "file_stem",
@@ -35,7 +37,8 @@
       "task": "Remove only the last dot and everything after it from a single filename. A dot in the first position alone does not introduce an extension.",
       "correct": "pub fn file_stem(name: &str) -> &str {\n    name.rsplit_once('.').filter(|(s, _)| !s.is_empty()).map_or(name, |(s, _)| s)\n}\n",
       "defect": "pub fn file_stem(name: &str) -> &str {\n    name.rsplit_once('.').map_or(name, |(s, _)| s)\n}\n",
-      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(file_stem(\".env\"), \".env\");\n}\n"
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(file_stem(\".env\"), \".env\");\n}\n",
+      "wrong": "mod solution;\nuse solution::*;\n#[test]\nfn example() {\n    assert_eq!(file_stem(\"mail.txt\"),\"mail\");\n}\n"
     },
     {
       "id": "overlaps",
@@ -46,7 +49,8 @@
       "task": "Two half-open intervals [a,b) and [c,d) overlap if they share at least one integer. An empty or reversed interval contains no integers.",
       "correct": "pub fn overlaps(a: i32, b: i32, c: i32, d: i32) -> bool {\n    a.max(c) < b.min(d)\n}\n",
       "defect": "pub fn overlaps(a: i32, b: i32, c: i32, d: i32) -> bool {\n    a < d && c < b\n}\n",
-      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert!(!overlaps(2, 2, 1, 3));\n}\n"
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert!(!overlaps(2, 2, 1, 3));\n}\n",
+      "wrong": "mod solution;\nuse solution::*;\n#[test]\nfn example() {\n    assert!(overlaps(1,4,3,5));\n}\n"
     },
     {
       "id": "first_chars",
@@ -57,7 +61,8 @@
       "task": "Return at most the first n Unicode scalar values of text, preserving their order.",
       "correct": "pub fn first_chars(text: &str, n: usize) -> String {\n    text.chars().take(n).collect()\n}\n",
       "defect": "pub fn first_chars(text: &str, n: usize) -> String {\n    text.char_indices().take_while(|&(i, _)| i < n).map(|(_, c)| c).collect()\n}\n",
-      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(first_chars(\"éab\", 2), \"éa\");\n}\n"
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(first_chars(\"éab\", 2), \"éa\");\n}\n",
+      "wrong": "mod solution;\nuse solution::*;\n#[test]\nfn example() {\n    assert_eq!(first_chars(\"dock\",2),\"do\");\n}\n"
     },
     {
       "id": "page_count",
@@ -68,7 +73,8 @@
       "task": "Return the number of pages needed to store entries, packing up to size entries per page. Return None for size zero.",
       "correct": "pub fn page_count(entries: u32, size: u32) -> Option<u32> {\n    (size != 0).then(|| entries.div_ceil(size))\n}\n",
       "defect": "pub fn page_count(entries: u32, size: u32) -> Option<u32> {\n    (size != 0).then(|| entries / size + 1)\n}\n",
-      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(page_count(8, 4), Some(2));\n}\n"
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(page_count(8, 4), Some(2));\n}\n",
+      "wrong": "mod solution;\nuse solution::*;\n#[test]\nfn example() {\n    assert_eq!(page_count(7,3),Some(3));\n}\n"
     },
     {
       "id": "day_index",
@@ -79,7 +85,8 @@
       "task": "Return the zero-based day containing a timestamp in whole seconds relative to midnight on day zero. Each day lasts exactly 86400 seconds.",
       "correct": "pub fn day_index(seconds: i64) -> i64 {\n    seconds.div_euclid(86400)\n}\n",
       "defect": "pub fn day_index(seconds: i64) -> i64 {\n    seconds / 86400\n}\n",
-      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(day_index(-1), -1);\n}\n"
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(day_index(-1), -1);\n}\n",
+      "wrong": "mod solution;\nuse solution::*;\n#[test]\nfn example() {\n    assert_eq!(day_index(100000),1);\n}\n"
     },
     {
       "id": "compact_runs",
@@ -90,7 +97,8 @@
       "task": "Collapse each consecutive run of identical bytes to one byte. Preserve the order of runs.",
       "correct": "pub fn compact_runs(bytes: &[u8]) -> Vec<u8> {\n    let mut out = bytes.to_vec(); out.dedup(); out\n}\n",
       "defect": "pub fn compact_runs(bytes: &[u8]) -> Vec<u8> {\n    let mut out = Vec::new(); for &b in bytes { if !out.contains(&b) { out.push(b); } } out\n}\n",
-      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(compact_runs(&[1, 1, 2, 1]), [1, 2, 1]);\n}\n"
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(compact_runs(&[1, 1, 2, 1]), [1, 2, 1]);\n}\n",
+      "wrong": "mod solution;\nuse solution::*;\n#[test]\nfn example() {\n    assert_eq!(compact_runs(&[2,2,5]),[2,5]);\n}\n"
     },
     {
       "id": "leap_year",
@@ -101,7 +109,8 @@
       "task": "Determine whether a positive year in the Gregorian calendar is a leap year. Multiples of four qualify except centuries that are not divisible by 400.",
       "correct": "pub fn leap_year(year: u32) -> bool {\n    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)\n}\n",
       "defect": "pub fn leap_year(year: u32) -> bool {\n    year % 4 == 0 && year % 100 != 0\n}\n",
-      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert!(leap_year(2000));\n}\n"
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert!(leap_year(2000));\n}\n",
+      "wrong": "mod solution;\nuse solution::*;\n#[test]\nfn example() {\n    assert!(leap_year(2024));\n}\n"
     },
     {
       "id": "parse_pair",
@@ -112,7 +121,8 @@
       "task": "Split text at the first equals sign. Return the two untrimmed pieces, including empty pieces, or None if there is no equals sign.",
       "correct": "pub fn parse_pair(text: &str) -> Option<(&str, &str)> {\n    text.split_once('=')\n}\n",
       "defect": "pub fn parse_pair(text: &str) -> Option<(&str, &str)> {\n    text.rsplit_once('=')\n}\n",
-      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(parse_pair(\"tag=a=b\"), Some((\"tag\", \"a=b\")));\n}\n"
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(parse_pair(\"tag=a=b\"), Some((\"tag\", \"a=b\")));\n}\n",
+      "wrong": "mod solution;\nuse solution::*;\n#[test]\nfn example() {\n    assert_eq!(parse_pair(\"x=y\"),Some((\"x\",\"y\")));\n}\n"
     },
     {
       "id": "window_sums",
@@ -123,7 +133,8 @@
       "task": "Return sums of all contiguous windows of width n, in order, including overlapping windows. A zero or oversized width yields an empty vector.",
       "correct": "pub fn window_sums(items: &[i16], n: usize) -> Vec<i64> {\n    if n == 0 { return vec![]; } items.windows(n).map(|w| w.iter().map(|&x| i64::from(x)).sum()).collect()\n}\n",
       "defect": "pub fn window_sums(items: &[i16], n: usize) -> Vec<i64> {\n    if n == 0 { return vec![]; } items.chunks_exact(n).map(|w| w.iter().map(|&x| i64::from(x)).sum()).collect()\n}\n",
-      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(window_sums(&[1, 2, 4], 2), [3, 6]);\n}\n"
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(window_sums(&[1, 2, 4], 2), [3, 6]);\n}\n",
+      "wrong": "mod solution;\nuse solution::*;\n#[test]\nfn example() {\n    assert_eq!(window_sums(&[1,2],2),[3]);\n}\n"
     },
     {
       "id": "rotate_left",
@@ -134,7 +145,8 @@
       "task": "Return a copy rotated left by count positions, wrapping around as many times as needed. Empty input stays empty.",
       "correct": "pub fn rotate_left(xs: &[u8], count: usize) -> Vec<u8> {\n    let mut out = xs.to_vec(); if !xs.is_empty() { out.rotate_left(count % xs.len()); } out\n}\n",
       "defect": "pub fn rotate_left(xs: &[u8], count: usize) -> Vec<u8> {\n    let mut out = xs.to_vec(); if !xs.is_empty() { out.rotate_left(count.min(xs.len())); } out\n}\n",
-      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(rotate_left(&[1, 2, 3], 4), [2, 3, 1]);\n}\n"
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(rotate_left(&[1, 2, 3], 4), [2, 3, 1]);\n}\n",
+      "wrong": "mod solution;\nuse solution::*;\n#[test]\nfn example() {\n    assert_eq!(rotate_left(&[1,2,3],1),[2,3,1]);\n}\n"
     },
     {
       "id": "trim_line",
@@ -145,7 +157,8 @@
       "task": "Remove at most one trailing LF, optionally preceded by a single CR. Preserve all other characters.",
       "correct": "pub fn trim_line(s: &str) -> &str {\n    s.strip_suffix('\\n').map_or(s, |line| line.strip_suffix('\\r').unwrap_or(line))\n}\n",
       "defect": "pub fn trim_line(s: &str) -> &str {\n    s.trim_end_matches(['\\r', '\\n'])\n}\n",
-      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(trim_line(\"a\\n\\n\"), \"a\\n\");\n}\n"
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(trim_line(\"a\\n\\n\"), \"a\\n\");\n}\n",
+      "wrong": "mod solution;\nuse solution::*;\n#[test]\nfn example() {\n    assert_eq!(trim_line(\"a\\r\\n\"),\"a\");\n}\n"
     },
     {
       "id": "winner",
@@ -156,7 +169,8 @@
       "task": "Return the id of the highest scoring (id, score) entry. Break ties in favor of the earliest entry. Return None if there are no entries.",
       "correct": "pub fn winner(entries: &[(u8, i32)]) -> Option<u8> {\n    entries.iter().rev().max_by_key(|e| e.1).map(|e| e.0)\n}\n",
       "defect": "pub fn winner(entries: &[(u8, i32)]) -> Option<u8> {\n    entries.iter().max_by_key(|e| e.1).map(|e| e.0)\n}\n",
-      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(winner(&[(7, 2), (3, 2)]), Some(7));\n}\n"
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(winner(&[(7, 2), (3, 2)]), Some(7));\n}\n",
+      "wrong": "mod solution;\nuse solution::*;\n#[test]\nfn example() {\n    assert_eq!(winner(&[(1,7),(2,8)]),Some(2));\n}\n"
     },
     {
       "id": "read_word",
@@ -167,7 +181,8 @@
       "task": "Decode the first two bytes as an unsigned little-endian 16-bit word. Ignore trailing bytes and return None for short input.",
       "correct": "pub fn read_word(data: &[u8]) -> Option<u16> {\n    Some(u16::from_le_bytes([*data.first()?, *data.get(1)?]))\n}\n",
       "defect": "pub fn read_word(data: &[u8]) -> Option<u16> {\n    Some(u16::from_be_bytes([*data.first()?, *data.get(1)?]))\n}\n",
-      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(read_word(&[1, 2]), Some(513));\n}\n"
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(read_word(&[1, 2]), Some(513));\n}\n",
+      "wrong": "mod solution;\nuse solution::*;\n#[test]\nfn example() {\n    assert_eq!(read_word(&[0,0]),Some(0));\n}\n"
     },
     {
       "id": "is_slug",
@@ -178,7 +193,8 @@
       "task": "A slug contains one or more nonempty lowercase ASCII alphanumeric segments separated by single hyphens.",
       "correct": "pub fn is_slug(text: &str) -> bool {\n    text.split('-').all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))\n}\n",
       "defect": "pub fn is_slug(text: &str) -> bool {\n    !text.is_empty() && !text.starts_with('-') && !text.ends_with('-') && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')\n}\n",
-      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert!(!is_slug(\"a--b\"));\n}\n"
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert!(!is_slug(\"a--b\"));\n}\n",
+      "wrong": "mod solution;\nuse solution::*;\n#[test]\nfn example() {\n    assert!(is_slug(\"a-3\"));\n}\n"
     },
     {
       "id": "insert_index",
@@ -189,7 +205,8 @@
       "task": "For a sorted nondecreasing slice, return the index where value would be inserted before any existing equal entries.",
       "correct": "pub fn insert_index(xs: &[i32], value: i32) -> usize {\n    xs.partition_point(|&x| x < value)\n}\n",
       "defect": "pub fn insert_index(xs: &[i32], value: i32) -> usize {\n    xs.partition_point(|&x| x <= value)\n}\n",
-      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(insert_index(&[1, 3, 3], 3), 1);\n}\n"
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(insert_index(&[1, 3, 3], 3), 1);\n}\n",
+      "wrong": "mod solution;\nuse solution::*;\n#[test]\nfn example() {\n    assert_eq!(insert_index(&[1,4],3),1);\n}\n"
     },
     {
       "id": "longest_streak",
@@ -200,7 +217,8 @@
       "task": "Return the length of the longest consecutive run of true values. Return zero when there are none.",
       "correct": "pub fn longest_streak(flags: &[bool]) -> usize {\n    flags.split(|&b| !b).map(|s| s.len()).max().unwrap_or(0)\n}\n",
       "defect": "pub fn longest_streak(flags: &[bool]) -> usize {\n    let (mut best, mut run) = (0, 0); for &b in flags { if b { run += 1; } else { best = best.max(run); run = 0; } } best\n}\n",
-      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(longest_streak(&[true, false, true, true]), 2);\n}\n"
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(longest_streak(&[true, false, true, true]), 2);\n}\n",
+      "wrong": "mod solution;\nuse solution::*;\n#[test]\nfn example() {\n    assert_eq!(longest_streak(&[true,false]),1);\n}\n"
     },
     {
       "id": "parse_bytes",
@@ -211,7 +229,8 @@
       "task": "Parse each comma-separated field as a decimal u8 using Rust parse after trimming whitespace. Return None if any field fails to parse.",
       "correct": "pub fn parse_bytes(text: &str) -> Option<Vec<u8>> {\n    text.split(',').map(|s| s.trim().parse().ok()).collect()\n}\n",
       "defect": "pub fn parse_bytes(text: &str) -> Option<Vec<u8>> {\n    text.split(',').filter(|s| !s.trim().is_empty()).map(|s| s.trim().parse().ok()).collect()\n}\n",
-      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(parse_bytes(\"1,,2\"), None);\n}\n"
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(parse_bytes(\"1,,2\"), None);\n}\n",
+      "wrong": "mod solution;\nuse solution::*;\n#[test]\nfn example() {\n    assert_eq!(parse_bytes(\"1, 2\"),Some(vec![1,2]));\n}\n"
     },
     {
       "id": "second_largest",
@@ -222,7 +241,1600 @@
       "task": "Return the second largest distinct integer in any order of input. Return None for fewer than two distinct integers.",
       "correct": "pub fn second_largest(xs: &[i32]) -> Option<i32> {\n    let mut v = xs.to_vec(); v.sort_unstable(); v.dedup(); v.pop(); v.pop()\n}\n",
       "defect": "pub fn second_largest(xs: &[i32]) -> Option<i32> {\n    let mut v = xs.to_vec(); v.sort_unstable(); v.pop(); v.pop()\n}\n",
-      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(second_largest(&[2, 7, 7]), Some(2));\n}\n"
+      "answer": "mod solution;\nuse solution::*;\n#[test]\nfn regression() {\n    assert_eq!(second_largest(&[2, 7, 7]), Some(2));\n}\n",
+      "wrong": "mod solution;\nuse solution::*;\n#[test]\nfn example() {\n    assert_eq!(second_largest(&[1,8,3]),Some(3));\n}\n"
+    },
+    {
+      "id": "stamp_roll",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "small",
+      "task": "Turn an iterable of pairs (stamp, count) into a tuple of stamps in feed order, repeating each stamp the specified number of times. Counts are nonnegative.",
+      "correct": "def stamp_roll(feed):\n    return tuple(mark for mark, n in feed for _ in range(n))\n",
+      "defects": [
+        {
+          "solution.py": "def stamp_roll(feed):\n    return tuple(mark for mark, n in dict(feed).items() for _ in range(n))\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check(('R','R'), [('R',2)])\n    check(('x','q','x'), [('x',1),('q',1),('x',1)])\n",
+      "wrong": "def tests(check):\n    check(('R','R'), [('R',2)])\n"
+    },
+    {
+      "id": "bell_slot",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "small",
+      "task": "Return the first scheduled minute at or after arrival on a repeating 60-minute dial. The nonempty set of marks contains integers from 0 through 59. Arrival is an absolute minute.",
+      "correct": "def bell_slot(marks, arrival):\n    return arrival + min((m - arrival) % 60 for m in marks)\n",
+      "defects": [
+        {
+          "solution.py": "def bell_slot(marks, arrival):\n    return arrival + (min(marks) - arrival) % 60\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check(65, {5,35}, 58)\n    check(35, {5,35}, 16)\n",
+      "wrong": "def tests(check):\n    check(65, {5,35}, 58)\n"
+    },
+    {
+      "id": "canopy",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "small",
+      "task": "Each positive height in a list has a clear view from the left if strictly taller than all earlier heights. Return visible indices.",
+      "correct": "def canopy(row):\n    high = 0\n    seen = []\n    for i, h in enumerate(row):\n        if h > high:\n            seen.append(i)\n            high = h\n    return seen\n",
+      "defects": [],
+      "refactors": [
+        {
+          "solution.py": "def canopy(row):\n    return [i for i, h in enumerate(row) if h > max(row[:i], default=0)]\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check([0,2], [3,2,4])\n    check([0], [3,3])\n",
+      "wrong": "def tests(check):\n    check([0,1], [3,3])\n"
+    },
+    {
+      "id": "tag_trim",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "small",
+      "task": "Remove at most one matching wrapping pair of square brackets from a label. Preserve the interior verbatim.",
+      "correct": "def tag_trim(label):\n    if label.startswith('[') and label.endswith(']'):\n        return label[1:-1]\n    return label\n",
+      "defects": [
+        {
+          "solution.py": "def tag_trim(label):\n    if label.startswith('[') and label.endswith(']'):\n        return label.strip('[]')\n    return label\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check('ink', '[ink]')\n    check('[ink]', '[[ink]]')\n",
+      "wrong": "def tests(check):\n    check('ink', '[ink]')\n"
+    },
+    {
+      "id": "shelf_cost",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "small",
+      "task": "Bundles of three items cost the price of the two most expensive items. Arrange nonnegative prices to maximize the discount. Charge full price for leftovers. Return total cost.",
+      "correct": "def shelf_cost(prices):\n    ordered = sorted(prices, reverse=True)\n    return sum(ordered) - sum(ordered[2::3])\n",
+      "defects": [
+        {
+          "solution.py": "def shelf_cost(prices):\n    ordered = sorted(prices, reverse=False)\n    return sum(ordered) - sum(ordered[2::3])\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check(7, [3,1,4])\n    check(15, [6,7,2,5])\n",
+      "wrong": "def tests(check):\n    check(7, [3,4])\n"
+    },
+    {
+      "id": "lab_code",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "small",
+      "task": "Recognize a two-letter uppercase ASCII bench code followed by a colon and one or more ASCII digits. Match the whole string.",
+      "correct": "import re\n\ndef lab_code(text):\n    return re.fullmatch(r'[A-Z]{2}:[0-9]+', text) is not None\n",
+      "defects": [
+        {
+          "solution.py": "import re\n\ndef lab_code(text):\n    return re.match(r'[A-Z]{2}:[0-9]+', text) is not None\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check(True, 'AZ:05')\n    check(False, 'LP:20b')\n",
+      "wrong": "def tests(check):\n    check(True, 'AZ:05')\n"
+    },
+    {
+      "id": "pencil",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "small",
+      "task": "Overlay a sparse row on a base row. None preserves a cell. Output has the length of the base. Both inputs are lists.",
+      "correct": "def pencil(base, overlay):\n    out = base.copy()\n    for i, value in enumerate(overlay[:len(base)]):\n        if value is not None:\n            out[i] = value\n    return out\n",
+      "defects": [
+        {
+          "solution.py": "def pencil(base, overlay):\n    out = base.copy()\n    for i, value in enumerate(overlay[:len(base)]):\n        if value:\n            out[i] = value\n    return out\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check([2,5], [1,5], [2,None])\n    check([0], [7], [0,8])\n",
+      "wrong": "def tests(check):\n    check([2,5], [1,5], [2,None])\n"
+    },
+    {
+      "id": "lane",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "small",
+      "task": "Return a new array with each label moved one place towards the front if the immediately preceding slot is null. All moves happen simultaneously.",
+      "correct": "export function lane(slots) {\n  const out = slots.slice();\n  for (let i = 1; i < slots.length; i++) {\n    if (slots[i-1] === null && slots[i] !== null) {\n      out[i-1] = slots[i];\n      out[i] = null;\n    }\n  }\n  return out;\n}\n",
+      "defects": [
+        {
+          "solution.mjs": "export function lane(slots) {\n  const out = slots.slice();\n  for (let i = 1; i < slots.length; i++) {\n    if (out[i-1] === null && slots[i] !== null) {\n      out[i-1] = slots[i];\n      out[i] = null;\n    }\n  }\n  return out;\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([\"a\",null], [null,\"a\"]);\n  check([\"a\",null,\"b\"], [null,\"a\",\"b\"]);\n}\n",
+      "wrong": "export function tests(check) {\n  check([\"a\",null], [null,\"a\"]);\n}\n"
+    },
+    {
+      "id": "parcel",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "small",
+      "task": "Quote a parcel label as one CSV field. Double embedded double quotes and wrap the field in double quotes if it contains a comma, quote, CR or LF.",
+      "correct": "export function parcel(label) {\n  return /[\",\\r\\n]/.test(label) ? '\"' + label.replace(/\"/g, '\"\"') + '\"' : label;\n}\n",
+      "defects": [
+        {
+          "solution.mjs": "export function parcel(label) {\n  return /[\",\\r\\n]/.test(label) ? '\"' + label.replace(/\"/, '\"\"') + '\"' : label;\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check('\"Oak, Bay\"', 'Oak, Bay');\n  check('\"a\"\"b\"\"c\"', 'a\"b\"c');\n}\n",
+      "wrong": "export function tests(check) {\n  check('\"Oak, Bay\"', 'Oak, Bay');\n}\n"
+    },
+    {
+      "id": "mixer",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "small",
+      "task": "Given sample pairs [left,right], return the peak magnitude of their mono averages, or zero for silence.",
+      "correct": "export function mixer(pairs) {\n  let peak = 0;\n  for (const [a,b] of pairs) peak = Math.max(peak, Math.abs((a+b)/2));\n  return peak;\n}\n",
+      "defects": [
+        {
+          "solution.mjs": "export function mixer(pairs) {\n  let peak = 0;\n  for (const [a,b] of pairs) peak = Math.max(peak, (Math.abs(a)+Math.abs(b))/2);\n  return peak;\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check(4, [[3,5]]);\n  check(1, [[-5,5],[-1,-1]]);\n}\n",
+      "wrong": "export function tests(check) {\n  check(4, [[3,5]]);\n}\n"
+    },
+    {
+      "id": "ribbon",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "small",
+      "task": "Interleave the Unicode code points of two strings starting with the first and append the remainder.",
+      "correct": "export function ribbon(left, right) {\n  const a = [...left], b = [...right];\n  let text = \"\";\n  for (let i = 0; i < Math.max(a.length, b.length); i++) {\n    text += (a[i] ?? \"\") + (b[i] ?? \"\");\n  }\n  return text;\n}\n",
+      "defects": [
+        {
+          "solution.mjs": "export function ribbon(left, right) {\n  const a = left, b = right;\n  let text = \"\";\n  for (let i = 0; i < Math.max(a.length, b.length); i++) {\n    text += (a[i] ?? \"\") + (b[i] ?? \"\");\n  }\n  return text;\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check(\"axb\", \"ab\",\"x\");\n  check(\"🚲x!\", \"🚲!\",\"x\");\n}\n",
+      "wrong": "export function tests(check) {\n  check(\"axb\", \"ab\",\"x\");\n}\n"
+    },
+    {
+      "id": "depot",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "small",
+      "task": "For each stop name return the first matching fare from a list of [name, fare] pairs, or null if absent. Fares are nonnegative integers.",
+      "correct": "export function depot(stops, fares) {\n  const table = new Map();\n  for (const [stop, fee] of fares) {\n    if (!table.has(stop)) table.set(stop, fee);\n  }\n  return stops.map(stop => table.get(stop) ?? null);\n}\n",
+      "defects": [],
+      "refactors": [
+        {
+          "solution.mjs": "export function depot(stops, fares) {\n  const table = new Map(fares.slice().reverse());\n  return stops.map(stop => table.get(stop) ?? null);\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([0,null], [\"x\",\"y\"], [[\"x\",0]]);\n  check([2], [\"b\"], [[\"b\",2],[\"b\",4]]);\n}\n",
+      "wrong": "export function tests(check) {\n  check([4], [\"b\"], [[\"b\",2],[\"b\",4]]);\n}\n"
+    },
+    {
+      "id": "swatch",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "small",
+      "task": "Return a six-digit lowercase RGB string without a prefix. Clamp each integer channel to the byte range.",
+      "correct": "export function swatch(r, g, b) {\n  return [r,g,b].map(x => Math.max(0, Math.min(255,x))\n    .toString(16).padStart(2,\"0\")).join(\"\");\n}\n",
+      "defects": [
+        {
+          "solution.mjs": "export function swatch(r, g, b) {\n  return [r,g,b].map(x => (x & 255)\n    .toString(16).padStart(2,\"0\")).join(\"\");\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check(\"09ff0c\", 9,255,12);\n  check(\"00ff55\", -1,300,85);\n}\n",
+      "wrong": "export function tests(check) {\n  check(\"09ff0c\", 9,255,12);\n}\n"
+    },
+    {
+      "id": "placard",
+      "role": "tester",
+      "language": "shell",
+      "skill": "test",
+      "size": "small",
+      "task": "Print the supplied words as a single colon-separated line. Empty arguments occupy a field.",
+      "correct": "placard() {\n    local IFS=:\n    printf '%s\\n' \"$*\"\n}\n",
+      "defects": [
+        {
+          "solution.sh": "placard() {\n    local IFS=:\n    printf '%s\\n' $*\n}\n"
+        }
+      ],
+      "answer": "tests() {\n    check 'hall' hall\n    check 'a::b c' a '' 'b c'\n}\n",
+      "wrong": "tests() {\n    check 'hall' hall\n}\n"
+    },
+    {
+      "id": "silo",
+      "role": "tester",
+      "language": "shell",
+      "skill": "test",
+      "size": "small",
+      "task": "Given a nonempty list of decimal readings, print the number of rises between consecutive readings. Use ordinary signed integers without leading zeros.",
+      "correct": "silo() {\n    local last=$1 rises=0 value\n    shift\n    for value; do\n        if (( value > last )); then (( rises += 1 )); fi\n        last=$value\n    done\n    printf '%d\\n' \"$rises\"\n}\n",
+      "defects": [
+        {
+          "solution.sh": "silo() {\n    local last=$1 rises=0 value\n    shift\n    for value; do\n        if (( value >= last )); then (( rises += 1 )); fi\n        last=$value\n    done\n    printf '%d\\n' \"$rises\"\n}\n"
+        }
+      ],
+      "answer": "tests() {\n    check 1 2 5 1\n    check 0 4 4\n}\n",
+      "wrong": "tests() {\n    check 1 2 5 1\n}\n"
+    },
+    {
+      "id": "palette",
+      "role": "tester",
+      "language": "shell",
+      "skill": "test",
+      "size": "small",
+      "task": "Replace every literal occurrence of the nonempty second argument in the first argument with an underscore.",
+      "correct": "palette() {\n    printf '%s\\n' \"${1//\"$2\"/_}\"\n}\n",
+      "defects": [
+        {
+          "solution.sh": "palette() {\n    printf '%s\\n' \"${1//$2/_}\"\n}\n"
+        }
+      ],
+      "answer": "tests() {\n    check a_b a.b .\n    check 'a_b' 'a*b' '*'\n}\n",
+      "wrong": "tests() {\n    check a_b a.b .\n}\n"
+    },
+    {
+      "id": "shift_name",
+      "role": "tester",
+      "language": "shell",
+      "skill": "test",
+      "size": "small",
+      "task": "Print the name of the most recent shift to start by hour H (0 through 23). Dawn starts at 6, swing at 14 and night at 22. Use lowercase names. Give the hour without leading zeros.",
+      "correct": "shift_name() {\n    case $1 in\n        6|7|8|9|1[0-3]) echo dawn ;;\n        1[4-9]|2[01]) echo swing ;;\n        *) echo night ;;\n    esac\n}\n",
+      "defects": [],
+      "refactors": [
+        {
+          "solution.sh": "shift_name() {\n    local hour=$1\n    if (( hour < 6 || hour >= 22 )); then\n        echo night\n    elif (( hour < 14 )); then\n        echo dawn\n    else\n        echo swing\n    fi\n}\n"
+        }
+      ],
+      "answer": "tests() {\n    check night 2\n    check swing 14\n    check dawn 9\n}\n",
+      "wrong": "tests() {\n    check dawn 14\n}\n"
+    },
+    {
+      "id": "badge",
+      "role": "tester",
+      "language": "shell",
+      "skill": "test",
+      "size": "small",
+      "task": "Convert a nonempty string of up to six decimal digits to a number and print it in uppercase hexadecimal padded to at least four places.",
+      "correct": "badge() {\n    printf '%04X\\n' \"$((10#$1))\"\n}\n",
+      "defects": [
+        {
+          "solution.sh": "badge() {\n    printf '%04X\\n' \"$(($1))\"\n}\n"
+        }
+      ],
+      "answer": "tests() {\n    check 001A 26\n    check 0010 0016\n}\n",
+      "wrong": "tests() {\n    check 001A 26\n}\n"
+    },
+    {
+      "id": "binder",
+      "role": "tester",
+      "language": "shell",
+      "skill": "test",
+      "size": "small",
+      "task": "Print the arguments preceding the first standalone double dash, one per line. Arguments are nonempty single-line strings.",
+      "correct": "binder() {\n    local arg\n    for arg; do\n        [[ $arg == -- ]] && break\n        printf '%s\\n' \"$arg\"\n    done\n}\n",
+      "defects": [
+        {
+          "solution.sh": "binder() {\n    local arg\n    for arg; do\n        [[ $arg == --* ]] && break\n        printf '%s\\n' \"$arg\"\n    done\n}\n"
+        }
+      ],
+      "answer": "tests() {\n    check x x -- y\n    check $'a\\n--dry' a --dry -- x\n}\n",
+      "wrong": "tests() {\n    check x x -- y\n}\n"
+    },
+    {
+      "id": "chime",
+      "role": "tester",
+      "language": "shell",
+      "skill": "test",
+      "size": "small",
+      "task": "Print a timestamp in minutes and two-digit seconds for an elapsed nonnegative integer second count. Use a plus sign for each complete hour before the remainder. The input has no leading zeros.",
+      "correct": "chime() {\n    local n=$1\n    while (( n >= 3600 )); do\n        printf '+'\n        (( n -= 3600 ))\n    done\n    printf '%d:%02d\\n' \"$((n / 60))\" \"$((n % 60))\"\n}\n",
+      "defects": [
+        {
+          "solution.sh": "chime() {\n    local n=$1\n    while (( n > 3600 )); do\n        printf '+'\n        (( n -= 3600 ))\n    done\n    printf '%d:%02d\\n' \"$((n / 60))\" \"$((n % 60))\"\n}\n"
+        }
+      ],
+      "answer": "tests() {\n    check 1:30 90\n    check ++0:00 7200\n}\n",
+      "wrong": "tests() {\n    check 1:30 90\n}\n"
+    },
+    {
+      "id": "quay",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "medium",
+      "task": "A dock has one berth. Jobs (arrival, duration) are served in order of arrival, breaking ties by input order. Return (finish minute, total waiting minutes). Times are nonnegative.",
+      "correct": "def arrivals(jobs):\n    return sorted(jobs, key=lambda job: job[0])\n\ndef quay(jobs):\n    clock = waiting = 0\n    for start, span in arrivals(jobs):\n        waiting += max(0, clock - start)\n        clock = max(start, clock) + span\n    return clock, waiting\n",
+      "defects": [
+        {
+          "solution.py": "def arrivals(jobs):\n    return sorted(jobs)\n\ndef quay(jobs):\n    clock = waiting = 0\n    for start, span in arrivals(jobs):\n        waiting += max(0, clock - start)\n        clock = max(start, clock) + span\n    return clock, waiting\n"
+        },
+        {
+          "solution.py": "def arrivals(jobs):\n    return sorted(jobs, key=lambda job: job[0])\n\ndef quay(jobs):\n    clock = waiting = 0\n    for start, span in arrivals(jobs):\n        waiting += max(0, clock - start)\n        clock = start + span\n    return clock, waiting\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check((6,0), [(4,2)])\n    check((10,10), [(4,1),(2,5),(2,2)])\n",
+      "wrong": "def tests(check):\n    check((6,0), [(4,2)])\n"
+    },
+    {
+      "id": "outbox",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "medium",
+      "task": "Group addresses by lowercase domain, trimming surrounding whitespace and preserving the case of the mailbox. Ignore entries without exactly one @ or with an empty part. Keep each mailbox once per domain, in arrival order.",
+      "correct": "def address(raw):\n    pieces = raw.strip().split('@')\n    if len(pieces) == 2 and all(pieces):\n        return pieces[0], pieces[1].lower()\n\ndef outbox(lines):\n    groups = {}\n    for line in lines:\n        pair = address(line)\n        if pair:\n            user, host = pair\n            names = groups.setdefault(host, [])\n            if user not in names:\n                names.append(user)\n    return groups\n",
+      "defects": [
+        {
+          "solution.py": "def address(raw):\n    pieces = raw.strip().lower().split('@')\n    if len(pieces) == 2 and all(pieces):\n        return pieces[0], pieces[1].lower()\n\ndef outbox(lines):\n    groups = {}\n    for line in lines:\n        pair = address(line)\n        if pair:\n            user, host = pair\n            names = groups.setdefault(host, [])\n            if user not in names:\n                names.append(user)\n    return groups\n"
+        },
+        {
+          "solution.py": "def address(raw):\n    pieces = raw.strip().split('@')\n    if len(pieces) == 2 and all(pieces):\n        return pieces[0], pieces[1].lower()\n\ndef outbox(lines):\n    groups = {}\n    for line in lines:\n        pair = address(line)\n        if pair:\n            user, host = pair\n            names = groups.setdefault(host, [])\n            if user:\n                names.append(user)\n    return groups\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check({'z':['a']}, ['a@z'])\n    check({'x':['A','a']}, [' A@X','a@x','A@x','@x'])\n",
+      "wrong": "def tests(check):\n    check({'z':['a']}, ['a@z'])\n"
+    },
+    {
+      "id": "reed",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "medium",
+      "task": "Return the earliest starting index of a passage equal to a given nonempty melody after adding a single integer offset to every note. Return None if absent.",
+      "correct": "def intervals(notes):\n    return [b - a for a, b in zip(notes, notes[1:])]\n\ndef reed(score, melody):\n    pattern = intervals(melody)\n    for i in range(len(score) - len(melody) + 1):\n        if intervals(score[i:i+len(melody)]) == pattern:\n            return i\n    return None\n",
+      "defects": [
+        {
+          "solution.py": "def intervals(notes):\n    return [abs(b - a) for a, b in zip(notes, notes[1:])]\n\ndef reed(score, melody):\n    pattern = intervals(melody)\n    for i in range(len(score) - len(melody) + 1):\n        if intervals(score[i:i+len(melody)]) == pattern:\n            return i\n    return None\n"
+        },
+        {
+          "solution.py": "def intervals(notes):\n    return [b - a for a, b in zip(notes, notes[1:])]\n\ndef reed(score, melody):\n    pattern = intervals(melody)\n    for i in range(len(score) - len(melody)):\n        if intervals(score[i:i+len(melody)]) == pattern:\n            return i\n    return None\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check(0, [2,4,5], [3,5])\n    check(1, [6,4,6], [0,2])\n",
+      "wrong": "def tests(check):\n    check(0, [2,4,5], [3,5])\n"
+    },
+    {
+      "id": "valves",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "medium",
+      "task": "Given a map from valve to downstream valves, return sorted reachable names from a feed, including the feed. Closed valves are inaccessible. Cycles are allowed.",
+      "correct": "def outlets(graph, valve, closed):\n    return set(graph.get(valve, [])) - closed\n\ndef valves(graph, feed, closed):\n    seen = set()\n    pending = {feed} - set(closed)\n    while pending:\n        name = pending.pop()\n        seen.add(name)\n        pending.update(outlets(graph, name, set(closed)) - seen)\n    return sorted(seen)\n",
+      "defects": [
+        {
+          "solution.py": "def outlets(graph, valve, closed):\n    return set(graph.get(valve, [])) - closed\n\ndef valves(graph, feed, closed):\n    seen = set()\n    pending = {feed}\n    while pending:\n        name = pending.pop()\n        seen.add(name)\n        pending.update(outlets(graph, name, set(closed)) - seen)\n    return sorted(seen)\n"
+        },
+        {
+          "solution.py": "def outlets(graph, valve, closed):\n    return set(graph.get(valve, []))\n\ndef valves(graph, feed, closed):\n    seen = set()\n    pending = {feed} - set(closed)\n    while pending:\n        name = pending.pop()\n        seen.add(name)\n        pending.update(outlets(graph, name, set(closed)) - seen)\n    return sorted(seen)\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check(['a'], {}, 'a', [])\n    check([], {}, 'a', ['a'])\n    check(['a','c'], {'a':['b','c'],'b':['a']}, 'a', ['b'])\n",
+      "wrong": "def tests(check):\n    check([], {}, 'a', ['a'])\n"
+    },
+    {
+      "id": "drift",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "medium",
+      "task": "Given integer samples, report the median absolute deviation from their median as a float. Average the middle two values for even counts and return None on no data.",
+      "correct": "def center(values):\n    a = sorted(values)\n    k = len(a) // 2\n    return (a[k] + a[(len(a)-1)//2]) / 2\n\ndef drift(samples):\n    if not samples:\n        return None\n    mid = center(samples)\n    return center([abs(x - mid) for x in samples])\n",
+      "defects": [
+        {
+          "solution.py": "def center(values):\n    a = sorted(values)\n    k = len(a) // 2\n    return (a[k] + a[k]) / 2\n\ndef drift(samples):\n    if not samples:\n        return None\n    mid = center(samples)\n    return center([abs(x - mid) for x in samples])\n"
+        },
+        {
+          "solution.py": "def center(values):\n    a = sorted(values)\n    k = len(a) // 2\n    return (a[k] + a[(len(a)-1)//2]) / 2\n\ndef drift(samples):\n    if not samples:\n        return None\n    mid = center(samples)\n    return center([x - mid for x in samples])\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check(0.0, [4])\n    check(2.5, [1,2,6,20])\n",
+      "wrong": "def tests(check):\n    check(0.0, [4])\n"
+    },
+    {
+      "id": "mailroom",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "medium",
+      "task": "Process a list of bundle deliveries (id, count) in order. Add only the first delivery for each id. Return the total and the ids whose later quantities differed from their first, sorted with no duplicates.",
+      "correct": "def record(first, key, amount):\n    original = first.setdefault(key, amount)\n    return original != amount\n\ndef mailroom(bundles):\n    first = {}\n    flagged = set()\n    for key, amount in bundles:\n        if record(first, key, amount):\n            flagged.add(key)\n    return sum(first.values()), sorted(flagged)\n",
+      "defects": [],
+      "refactors": [
+        {
+          "solution.py": "def record(first, key, amount):\n    if key not in first:\n        first[key] = amount\n    original = first[key]\n    return original != amount\n\ndef mailroom(bundles):\n    first = {}\n    flagged = set()\n    for key, amount in bundles:\n        if record(first, key, amount):\n            flagged.add(key)\n    return sum(first.values()), sorted(flagged)\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check((4, []), [('a',4),('a',4)])\n    check((9, ['b']), [('b',4),('x',5),('b',1)])\n",
+      "wrong": "def tests(check):\n    check((6, ['b']), [('b',4),('x',5),('b',1)])\n"
+    },
+    {
+      "id": "rollover",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "medium",
+      "task": "Read chronological clock labels HH:MM. Assume the first is on day zero and a new day starts whenever the clock decreases. Return minutes elapsed since the first label for each reading.",
+      "correct": "def dial(label):\n    h, m = label.split(':')\n    return 60 * int(h) + int(m)\n\ndef rollover(labels):\n    elapsed = []\n    offset = previous = 0\n    for label in labels:\n        minute = dial(label)\n        if minute < previous:\n            offset += 1440\n        elapsed.append(offset + minute - dial(labels[0]))\n        previous = minute\n    return elapsed\n",
+      "defects": [
+        {
+          "solution.py": "def dial(label):\n    h, m = label.split(':')\n    return 60 * int(h) + int(m)\n\ndef rollover(labels):\n    elapsed = []\n    offset = previous = 0\n    for label in labels:\n        minute = dial(label)\n        if minute <= previous:\n            offset += 1440\n        elapsed.append(offset + minute - dial(labels[0]))\n        previous = minute\n    return elapsed\n"
+        },
+        {
+          "solution.py": "def dial(label):\n    h, m = label.split(':')\n    return 60 * int(h) + int(m)\n\ndef rollover(labels):\n    elapsed = []\n    offset = previous = 0\n    for label in labels:\n        minute = dial(label)\n        if minute < previous:\n            offset = 1440\n        elapsed.append(offset + minute - dial(labels[0]))\n        previous = minute\n    return elapsed\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check([0,10], ['10:40','10:50'])\n    check([0,0,2,1441], ['23:59','23:59','00:01','00:00'])\n",
+      "wrong": "def tests(check):\n    check([0,0], ['10:00','10:00'])\n"
+    },
+    {
+      "id": "track_mix",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "medium",
+      "task": "Merge lists of [minute, level] changes from several tracks. A track starts silent and holds each level until its next change. Apply simultaneous changes together and emit [minute, total] only when the combined level changes. Each track has strictly increasing times.",
+      "correct": "def timeline(tracks):\n    changes = {}\n    for track in tracks:\n        previous = 0\n        for t, value in track:\n            changes[t] = changes.get(t, 0) + value - previous\n            previous = value\n    return changes\n\ndef track_mix(tracks):\n    level = 0\n    out = []\n    for t, delta in sorted(timeline(tracks).items()):\n        if delta:\n            level += delta\n            out.append([t, level])\n    return out\n",
+      "defects": [
+        {
+          "solution.py": "def timeline(tracks):\n    changes = {}\n    for track in tracks:\n        previous = 0\n        for t, value in track:\n            changes[t] = changes.get(t, 0) + value\n            previous = value\n    return changes\n\ndef track_mix(tracks):\n    level = 0\n    out = []\n    for t, delta in sorted(timeline(tracks).items()):\n        if delta:\n            level += delta\n            out.append([t, level])\n    return out\n"
+        },
+        {
+          "solution.py": "def timeline(tracks):\n    changes = {}\n    for track in tracks:\n        previous = 0\n        for t, value in track:\n            changes[t] = changes.get(t, 0) + value - previous\n            previous = value\n    return changes\n\ndef track_mix(tracks):\n    level = 0\n    out = []\n    for t, delta in sorted(timeline(tracks).items()):\n        if delta is not None:\n            level += delta\n            out.append([t, level])\n    return out\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check([[1,2]], [[[1,2]]])\n    check([[0,3],[4,1]], [[[0,3],[2,1]],[[2,2],[4,0]]])\n",
+      "wrong": "def tests(check):\n    check([[1,2]], [[[1,2]]])\n"
+    },
+    {
+      "id": "nesting",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "medium",
+      "task": "A parts list maps assemblies to lists of (component, quantity) pairs forming an acyclic graph. Missing keys are raw parts. Expand one requested unit into total raw quantities.",
+      "correct": "from collections import Counter\n\ndef expand(book, part, count):\n    if part not in book:\n        yield part, count\n    else:\n        for component, qty in book[part]:\n            yield from expand(book, component, count * qty)\n\ndef nesting(book, root):\n    needs = Counter()\n    for name, qty in expand(book, root, 1):\n        needs[name] += qty\n    return dict(needs)\n",
+      "defects": [
+        {
+          "solution.py": "from collections import Counter\n\ndef expand(book, part, count):\n    if part not in book:\n        yield part, count\n    else:\n        for component, qty in book[part]:\n            yield from expand(book, component, qty)\n\ndef nesting(book, root):\n    needs = Counter()\n    for name, qty in expand(book, root, 1):\n        needs[name] += qty\n    return dict(needs)\n"
+        },
+        {
+          "solution.py": "from collections import Counter\n\ndef expand(book, part, count):\n    if part not in book:\n        yield part, count\n    else:\n        for component, qty in book[part]:\n            yield from expand(book, component, count * qty)\n\ndef nesting(book, root):\n    needs = Counter()\n    for name, qty in expand(book, root, 1):\n        needs[name] = qty\n    return dict(needs)\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check({'x':1}, {}, 'x')\n    check({'p':7}, {'c':[('p',2)],'r':[('c',3),('p',1)]}, 'r')\n",
+      "wrong": "def tests(check):\n    check({'x':1}, {}, 'x')\n"
+    },
+    {
+      "id": "loom",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "medium",
+      "task": "Given rows of equal length made of dots and stars, remove the blank margins around the outermost stars. Return a list of strings, or [] when there is no ink.",
+      "correct": "def bounds(grid):\n    points = [(y, x) for y, line in enumerate(grid)\n              for x, mark in enumerate(line) if mark == '*']\n    if points:\n        ys, xs = zip(*points)\n        return min(ys), max(ys), min(xs), max(xs)\n\ndef loom(grid):\n    box = bounds(grid)\n    if not box:\n        return []\n    top, bottom, left, right = box\n    return [s[left:right+1] for s in grid[top:bottom+1]]\n",
+      "defects": [
+        {
+          "solution.py": "def bounds(grid):\n    points = [(y, x) for y, line in enumerate(grid)\n              for x, mark in enumerate(line) if mark == '*']\n    if points:\n        ys, xs = zip(*points)\n        return min(ys), max(ys), min(xs), max(xs)\n\ndef loom(grid):\n    box = bounds(grid)\n    if not box:\n        return []\n    top, bottom, left, right = box\n    return [s.strip('.') for s in grid[top:bottom+1]]\n"
+        },
+        {
+          "solution.py": "def bounds(grid):\n    points = [(y, x) for y, line in enumerate(grid)\n              for x, mark in enumerate(line) if mark == '*']\n    if points:\n        ys, xs = zip(*points)\n        return min(ys), max(ys), min(xs), max(xs)\n\ndef loom(grid):\n    box = bounds(grid)\n    if not box:\n        return []\n    top, bottom, left, right = box\n    return [s[left:right+1] for s in grid[top:bottom+1] if '*' in s]\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check(['*'], ['.*.'])\n    check(['.*','..','*.'], ['..*.','....','.*..'])\n",
+      "wrong": "def tests(check):\n    check(['*'], ['.*.'])\n"
+    },
+    {
+      "id": "overtone",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "medium",
+      "task": "Group consecutive loud readings into bursts, allowing one intervening quiet reading. A value at or above the threshold is loud. Return (first loud index, last loud index, sum of loud values) per burst.",
+      "correct": "def peaks(samples, threshold):\n    for i, v in enumerate(samples):\n        if v >= threshold:\n            yield i, v\n\ndef overtone(samples, threshold):\n    runs = []\n    for i, value in peaks(samples, threshold):\n        if runs and i - runs[-1][1] <= 2:\n            start, _, total = runs.pop()\n            runs.append((start, i, total + value))\n        else:\n            runs.append((i, i, value))\n    return runs\n",
+      "defects": [
+        {
+          "solution.py": "def peaks(samples, threshold):\n    for i, v in enumerate(samples):\n        if v > threshold:\n            yield i, v\n\ndef overtone(samples, threshold):\n    runs = []\n    for i, value in peaks(samples, threshold):\n        if runs and i - runs[-1][1] <= 2:\n            start, _, total = runs.pop()\n            runs.append((start, i, total + value))\n        else:\n            runs.append((i, i, value))\n    return runs\n"
+        },
+        {
+          "solution.py": "def peaks(samples, threshold):\n    for i, v in enumerate(samples):\n        if v >= threshold:\n            yield i, v\n\ndef overtone(samples, threshold):\n    runs = []\n    for i, value in peaks(samples, threshold):\n        if runs and i - runs[-1][1] < 2:\n            start, _, total = runs.pop()\n            runs.append((start, i, total + value))\n        else:\n            runs.append((i, i, value))\n    return runs\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check([(1,1,6)], [0,6], 4)\n    check([(0,2,9)], [4,1,5], 4)\n",
+      "wrong": "def tests(check):\n    check([(1,1,6)], [0,6], 4)\n"
+    },
+    {
+      "id": "recall",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "medium",
+      "task": "A print queue processes names, a dash to remove the oldest job and a caret to undo the last successful removal by restoring that job at the front. Ignore impossible operations. Return the remaining queue.",
+      "correct": "from collections import deque\n\ndef apply(queue, history, word):\n    if word == '-':\n        if queue:\n            history.append(queue.popleft())\n    elif word == '^':\n        if history:\n            queue.appendleft(history.pop())\n    else:\n        queue.append(word)\n\ndef recall(words):\n    jobs = deque()\n    undo = []\n    for word in words:\n        apply(jobs, undo, word)\n    return list(jobs)\n",
+      "defects": [
+        {
+          "solution.py": "from collections import deque\n\ndef apply(queue, history, word):\n    if word == '-':\n        if queue:\n            history.append(queue.popleft())\n    elif word == '^':\n        if history:\n            queue.appendleft(history.pop(0))\n    else:\n        queue.append(word)\n\ndef recall(words):\n    jobs = deque()\n    undo = []\n    for word in words:\n        apply(jobs, undo, word)\n    return list(jobs)\n"
+        },
+        {
+          "solution.py": "from collections import deque\n\ndef apply(queue, history, word):\n    if word == '-':\n        if queue:\n            history.append(queue.popleft())\n    elif word == '^':\n        if history:\n            queue.append(history.pop())\n    else:\n        queue.append(word)\n\ndef recall(words):\n    jobs = deque()\n    undo = []\n    for word in words:\n        apply(jobs, undo, word)\n    return list(jobs)\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check(['b'], ['a','b','-'])\n    check(['b','c'], ['a','b','c','-','-','^'])\n",
+      "wrong": "def tests(check):\n    check(['b'], ['a','b','-'])\n"
+    },
+    {
+      "id": "grout",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "medium",
+      "task": "Calculate material units for a list of rectangular panels given as (width, height). Tile each panel separately with square tiles of side n. Use a regular grid and discard offcuts. A sealed pack contains p tiles. Return (packs to buy, spare whole tiles). All dimensions, n and p are positive integers.",
+      "correct": "def tiles(w, h, n):\n    columns = (w+n-1)//n\n    rows = (h+n-1)//n\n    return columns * rows\n\ndef grout(panels, n, p):\n    total = sum(tiles(w, h, n) for w, h in panels)\n    packs, remainder = divmod(total, p)\n    packs += bool(remainder)\n    return packs, packs*p - total\n",
+      "defects": [],
+      "refactors": [
+        {
+          "solution.py": "def tiles(w, h, n):\n    columns = (w+n-1)//n\n    rows = (h+n-1)//n\n    return columns * rows\n\ndef grout(panels, n, p):\n    total = sum(tiles(w, h, n) for w, h in panels)\n    packs = -(-total // p)\n    return packs, packs*p - total\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check((2,2), [(3,3)], 2, 3)\n    check((1,0), [(1,2),(2,1)], 2, 2)\n",
+      "wrong": "def tests(check):\n    check((1,1), [(1,2),(2,1)], 2, 2)\n"
+    },
+    {
+      "id": "pinboard",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "medium",
+      "task": "Choose up to k cards from a list of (title, score) in descending score order, preferring earlier cards for equal scores. Limit each case-insensitive title to one selection. Return chosen titles with their original spelling.",
+      "correct": "def ranked(cards):\n    return sorted(cards, key=lambda pair: -pair[1])\n\ndef pinboard(cards, k):\n    chosen = {}\n    for title, score in ranked(cards):\n        if len(chosen) == k:\n            break\n        chosen.setdefault(title.casefold(), title)\n    return list(chosen.values())\n",
+      "defects": [
+        {
+          "solution.py": "def ranked(cards):\n    return sorted(cards, key=lambda pair: -pair[1])\n\ndef pinboard(cards, k):\n    chosen = {}\n    for title, score in ranked(cards):\n        if len(chosen) == k:\n            break\n        chosen.setdefault(title, title)\n    return list(chosen.values())\n"
+        },
+        {
+          "solution.py": "def ranked(cards):\n    return sorted(cards, key=lambda pair: (-pair[1],pair[0]))\n\ndef pinboard(cards, k):\n    chosen = {}\n    for title, score in ranked(cards):\n        if len(chosen) == k:\n            break\n        chosen.setdefault(title.casefold(), title)\n    return list(chosen.values())\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check(['a'], [('b',1),('a',2)], 1)\n    check(['Z','B'], [('Z',8),('B',8),('z',7)], 3)\n",
+      "wrong": "def tests(check):\n    check(['a'], [('b',1),('a',2)], 1)\n"
+    },
+    {
+      "id": "dovetail",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "medium",
+      "task": "Join a list of nonempty fragments from left to right. At each step overlap the longest suffix of the accumulated string matching a prefix of the next fragment. Return the assembled string.",
+      "correct": "def shared(left, right):\n    for n in range(min(len(left),len(right)), 0, -1):\n        if left.endswith(right[:n]):\n            return n\n    return 0\n\ndef dovetail(parts):\n    text = ''\n    for part in parts:\n        cut = shared(text, part)\n        text += part[cut:]\n    return text\n",
+      "defects": [
+        {
+          "solution.py": "def shared(left, right):\n    for n in range(1, min(len(left),len(right))+1):\n        if left.endswith(right[:n]):\n            return n\n    return 0\n\ndef dovetail(parts):\n    text = ''\n    for part in parts:\n        cut = shared(text, part)\n        text += part[cut:]\n    return text\n"
+        },
+        {
+          "solution.py": "def shared(left, right):\n    for n in range(min(len(left),len(right)), 0, -1):\n        if left.endswith(right[:n]):\n            return n\n    return 0\n\ndef dovetail(parts):\n    text = ''\n    for part in parts:\n        cut = shared(text, part) if part not in text else len(part)\n        text += part[cut:]\n    return text\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check('abc', ['ab','bc'])\n    check('ababa', ['aba','ababa'])\n    check('abcdb', ['abcd','b'])\n",
+      "wrong": "def tests(check):\n    check('abc', ['ab','bc'])\n"
+    },
+    {
+      "id": "scrip",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "medium",
+      "task": "Convert signed integer cents to a ledger string. Separate thousands with spaces, use two fractional digits and enclose negative amounts in parentheses.",
+      "correct": "def group(n):\n    pieces = []\n    while n >= 1000:\n        n, tail = divmod(n, 1000)\n        pieces.append(f'{tail:03}')\n    return ' '.join([str(n)] + pieces[::-1])\n\ndef scrip(cents):\n    units, part = divmod(abs(cents), 100)\n    text = f'{group(units)}.{part:02}'\n    return f'({text})' if cents < 0 else text\n",
+      "defects": [
+        {
+          "solution.py": "def group(n):\n    pieces = []\n    while n >= 1000:\n        n, tail = divmod(n, 1000)\n        pieces.append(f'{tail:03}')\n    return ' '.join([str(n)] + pieces)\n\ndef scrip(cents):\n    units, part = divmod(abs(cents), 100)\n    text = f'{group(units)}.{part:02}'\n    return f'({text})' if cents < 0 else text\n"
+        },
+        {
+          "solution.py": "def group(n):\n    pieces = []\n    while n >= 1000:\n        n, tail = divmod(n, 1000)\n        pieces.append(f'{tail:03}')\n    return ' '.join([str(n)] + pieces[::-1])\n\ndef scrip(cents):\n    units, part = divmod(abs(cents), 100)\n    text = f'{group(units)}.{part:02}'\n    return f'({text})' if cents < 0 and units else text\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check('12.34', 1234)\n    check('(0.03)', -3)\n    check('1 023 456.78', 102345678)\n",
+      "wrong": "def tests(check):\n    check('12.34', 1234)\n"
+    },
+    {
+      "id": "staging",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "medium",
+      "task": "Compute parallel installation waves for a map of package names to prerequisite lists. Include referenced names with no entry. Install all ready packages in alphabetical order in each wave. Return None for a cycle.",
+      "correct": "def packages(plan):\n    names = set(plan)\n    for deps in plan.values():\n        names.update(deps)\n    return names\n\ndef staging(plan):\n    pending = packages(plan)\n    waves = []\n    while pending:\n        ready = sorted(k for k in pending if pending.isdisjoint(plan.get(k, [])))\n        if not ready:\n            return None\n        pending.difference_update(ready)\n        waves.append(ready)\n    return waves\n",
+      "defects": [
+        {
+          "solution.py": "def packages(plan):\n    names = set(plan)\n    for deps in plan.values():\n        names.update(deps)\n    return names\n\ndef staging(plan):\n    pending = set(plan)\n    waves = []\n    while pending:\n        ready = sorted(k for k in pending if pending.isdisjoint(plan.get(k, [])))\n        if not ready:\n            return None\n        pending.difference_update(ready)\n        waves.append(ready)\n    return waves\n"
+        },
+        {
+          "solution.py": "def packages(plan):\n    names = set(plan)\n    for deps in plan.values():\n        names.update(deps)\n    return names\n\ndef staging(plan):\n    pending = packages(plan)\n    waves = []\n    while pending:\n        ready = sorted(k for k in pending if pending.isdisjoint(plan.get(k, [])))\n        if not ready:\n            return waves\n        pending.difference_update(ready)\n        waves.append(ready)\n    return waves\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check([['x']], {'x':[]})\n    check([['a'],['b']], {'b':['a']})\n    check(None, {'b':['b']})\n",
+      "wrong": "def tests(check):\n    check([['x']], {'x':[]})\n"
+    },
+    {
+      "id": "relay",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "medium",
+      "task": "Simulate a two-button panel starting off. A press toggles power only on a rising edge of the combined input. Each tick supplies two booleans. Return the power state after each tick.",
+      "correct": "function pressed([a,b]) {\n  return a || b;\n}\n\nexport function relay(ticks) {\n  let last = false, on = false;\n  return ticks.map(pair => {\n    const now = pressed(pair);\n    if (now && !last) on = !on;\n    last = now;\n    return on;\n  });\n}\n",
+      "defects": [
+        {
+          "solution.mjs": "function pressed([a,b]) {\n  return a && b;\n}\n\nexport function relay(ticks) {\n  let last = false, on = false;\n  return ticks.map(pair => {\n    const now = pressed(pair);\n    if (now && !last) on = !on;\n    last = now;\n    return on;\n  });\n}\n"
+        },
+        {
+          "solution.mjs": "function pressed([a,b]) {\n  return a || b;\n}\n\nexport function relay(ticks) {\n  let last = false, on = false;\n  return ticks.map(pair => {\n    const now = pressed(pair);\n    if (now) on = !on;\n    last = now;\n    return on;\n  });\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([true], [[true,true]]);\n  check([true,true], [[true,false],[false,true]]);\n}\n",
+      "wrong": "export function tests(check) {\n  check([true], [[true,true]]);\n}\n"
+    },
+    {
+      "id": "binder_clip",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "medium",
+      "task": "A deck of named cards is stored front first. A command [name, position] removes that card if present, then inserts it at the requested zero-based position in the remaining deck, clamped to the ends. Return the final deck. Initial names are unique.",
+      "correct": "function place(cards, name, pos) {\n  const prior = cards.indexOf(name);\n  if (prior >= 0) cards.splice(prior, 1);\n  cards.splice(Math.max(0,pos), 0, name);\n}\n\nexport function binder_clip(deck, commands) {\n  const cards = deck.slice();\n  for (const [name,pos] of commands) place(cards, name, pos);\n  return cards;\n}\n",
+      "defects": [
+        {
+          "solution.mjs": "function place(cards, name, pos) {\n  const prior = cards.indexOf(name);\n  if (prior > 0) cards.splice(prior, 1);\n  cards.splice(Math.max(0,pos), 0, name);\n}\n\nexport function binder_clip(deck, commands) {\n  const cards = deck.slice();\n  for (const [name,pos] of commands) place(cards, name, pos);\n  return cards;\n}\n"
+        },
+        {
+          "solution.mjs": "function place(cards, name, pos) {\n  const prior = cards.indexOf(name);\n  if (prior >= 0) cards.splice(prior, 1);\n  cards.splice(pos, 0, name);\n}\n\nexport function binder_clip(deck, commands) {\n  const cards = deck.slice();\n  for (const [name,pos] of commands) place(cards, name, pos);\n  return cards;\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([\"a\",\"b\"], [\"a\"], [[\"b\",1]]);\n  check([\"c\",\"b\",\"a\"], [\"a\",\"b\"], [[\"a\",1],[\"c\",-1]]);\n}\n",
+      "wrong": "export function tests(check) {\n  check([\"a\",\"b\"], [\"a\"], [[\"b\",1]]);\n}\n"
+    },
+    {
+      "id": "buckets",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "medium",
+      "task": "Each ticket grants a nonnegative integer weight. Allocate seats proportionally using integer floors, distributing remaining seats by descending fractional remainder with ties going to lower indices. Total weight is positive.",
+      "correct": "function shares(weights, seats) {\n  const total = weights.reduce((a,b) => a+b, 0);\n  return weights.map((w,i) => ({i, base:Math.floor(w*seats/total), rest:w*seats%total}));\n}\n\nexport function buckets(weights, seats) {\n  const parts = shares(weights,seats);\n  const counts = parts.map(p => p.base);\n  let left = seats - counts.reduce((a,b) => a+b,0);\n  parts.sort((a,b) => b.rest-a.rest);\n  for (const p of parts.slice(0,left)) counts[p.i]++;\n  return counts;\n}\n",
+      "defects": [
+        {
+          "solution.mjs": "function shares(weights, seats) {\n  const total = weights.reduce((a,b) => a+b, 0);\n  return weights.map((w,i) => ({i, base:Math.floor(w*seats/total), rest:w*seats%total}));\n}\n\nexport function buckets(weights, seats) {\n  const parts = shares(weights,seats);\n  const counts = parts.map(p => p.base);\n  let left = seats - counts.reduce((a,b) => a+b,0);\n  parts.sort((a,b) => a.rest-b.rest);\n  for (const p of parts.slice(0,left)) counts[p.i]++;\n  return counts;\n}\n"
+        },
+        {
+          "solution.mjs": "function shares(weights, seats) {\n  const total = weights.reduce((a,b) => a+b, 0);\n  return weights.map((w,i) => ({i, base:Math.floor(w*seats/total), rest:w*seats%total}));\n}\n\nexport function buckets(weights, seats) {\n  const parts = shares(weights,seats);\n  const counts = parts.map(p => p.base);\n  let left = seats - counts.reduce((a,b) => a+b,0);\n  parts.sort((a,b) => b.rest-a.rest || b.i-a.i);\n  for (const p of parts.slice(0,left)) counts[p.i]++;\n  return counts;\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([1,1], [1,1], 2);\n  check([1,0,0], [2,2,1], 1);\n}\n",
+      "wrong": "export function tests(check) {\n  check([1,1], [1,1], 2);\n}\n"
+    },
+    {
+      "id": "catwalk",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "medium",
+      "task": "Commands L and R turn a walker 90 degrees and F moves one step forward. Start facing north at (0,0), with north increasing y. Stay inside the square from -n to n on both axes. Return [x,y].",
+      "correct": "const directions = [[0,1],[1,0],[0,-1],[-1,0]];\nfunction step(p, delta, n) {\n  return Math.max(-n,Math.min(n,p+delta));\n}\n\nexport function catwalk(n, moves) {\n  let x=0, y=0, d=0;\n  for (const m of moves) {\n    if (m === 'F') {\n      x = step(x,directions[d][0],n);\n      y = step(y,directions[d][1],n);\n    } else d = (d + (m === 'R' ? 1 : 3)) % 4;\n  }\n  return [x,y];\n}\n",
+      "defects": [
+        {
+          "solution.mjs": "const directions = [[0,1],[1,0],[0,-1],[-1,0]];\nfunction step(p, delta, n) {\n  return Math.max(-n,p+delta);\n}\n\nexport function catwalk(n, moves) {\n  let x=0, y=0, d=0;\n  for (const m of moves) {\n    if (m === 'F') {\n      x = step(x,directions[d][0],n);\n      y = step(y,directions[d][1],n);\n    } else d = (d + (m === 'R' ? 1 : 3)) % 4;\n  }\n  return [x,y];\n}\n"
+        },
+        {
+          "solution.mjs": "const directions = [[0,1],[1,0],[0,-1],[-1,0]];\nfunction step(p, delta, n) {\n  return Math.max(-n,Math.min(n,p+delta));\n}\n\nexport function catwalk(n, moves) {\n  let x=0, y=0, d=0;\n  for (const m of moves) {\n    if (m === 'F') {\n      x = step(x,directions[d][0],n);\n      y = step(y,directions[d][1],n);\n    } else d = (d + (m === 'R' ? 1 : 1)) % 4;\n  }\n  return [x,y];\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([0,1], 2, \"F\");\n  check([-1,1], 1, \"FFLF\");\n}\n",
+      "wrong": "export function tests(check) {\n  check([0,1], 2, \"F\");\n}\n"
+    },
+    {
+      "id": "slip",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "medium",
+      "task": "Expand placeholders of the form {name} from a string dictionary. Names contain lowercase letters only. Preserve unknown placeholders and insert values literally in one pass.",
+      "correct": "function substitute(values, name, token) {\n  return Object.hasOwn(values, name) ? values[name] : token;\n}\n\nexport function slip(pattern, values) {\n  return pattern.replace(/\\{([a-z]+)\\}/g, (token, name) =>\n    substitute(values, name, token));\n}\n",
+      "defects": [],
+      "refactors": [
+        {
+          "solution.mjs": "function substitute(values, name, token) {\n  if (!Object.hasOwn(values, name)) return token;\n  return values[name];\n}\n\nexport function slip(pattern, values) {\n  return pattern.replace(/\\{([a-z]+)\\}/g, (token, name) =>\n    substitute(values, name, token));\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check(\"x-{b}\", \"{a}-{b}\", {a:\"x\"});\n  check(\"{b}!\", \"{a}{b}!\", {a:\"{b}\",b:\"\"});\n}\n",
+      "wrong": "export function tests(check) {\n  check(\"!\", \"{a}{b}!\", {a:\"{b}\",b:\"\"});\n}\n"
+    },
+    {
+      "id": "tapes",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "medium",
+      "task": "Given a list of edit groups [start, count, text] referring to original UTF-16 positions in a string, replace each indicated range. Edits are valid, disjoint and at distinct offsets. Return the result regardless of input order.",
+      "correct": "function ordered(edits) {\n  return edits.slice().sort((a,b) => a[0]-b[0]);\n}\n\nexport function tapes(source, edits) {\n  let pos = 0, output = '';\n  for (const [i,n,s] of ordered(edits)) {\n    output += source.slice(pos,i) + s;\n    pos = i+n;\n  }\n  return output + source.slice(pos);\n}\n",
+      "defects": [
+        {
+          "solution.mjs": "function ordered(edits) {\n  return edits.slice();\n}\n\nexport function tapes(source, edits) {\n  let pos = 0, output = '';\n  for (const [i,n,s] of ordered(edits)) {\n    output += source.slice(pos,i) + s;\n    pos = i+n;\n  }\n  return output + source.slice(pos);\n}\n"
+        },
+        {
+          "solution.mjs": "function ordered(edits) {\n  return edits.slice().sort((a,b) => a[0]-b[0]);\n}\n\nexport function tapes(source, edits) {\n  let pos = 0, output = '';\n  for (const [i,n,s] of ordered(edits)) {\n    output += source.slice(pos,i) + s;\n    pos = i+s.length;\n  }\n  return output + source.slice(pos);\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check(\"xbc\", \"abc\", [[0,1,\"x\"]]);\n  check(\"bxyc\", \"abc\", [[2,0,\"xy\"],[0,1,\"\"]]);\n}\n",
+      "wrong": "export function tests(check) {\n  check(\"xbc\", \"abc\", [[0,1,\"x\"]]);\n}\n"
+    },
+    {
+      "id": "orbit",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "medium",
+      "task": "A route maps each stop to at most one next stop. Starting at a given name, follow the route until it ends or revisits a stop. Return [visited names without repeats, loop length]. Routes use own keys only.",
+      "correct": "function onward(route, at) {\n  return Object.hasOwn(route,at) ? route[at] : null;\n}\n\nexport function orbit(route, start) {\n  const seen = new Map();\n  let at = start;\n  while (at !== null && !seen.has(at)) {\n    seen.set(at,seen.size);\n    at = onward(route,at);\n  }\n  return [[...seen.keys()], at === null ? 0 : seen.size-seen.get(at)];\n}\n",
+      "defects": [
+        {
+          "solution.mjs": "function onward(route, at) {\n  return Object.hasOwn(route,at) ? route[at] : null;\n}\n\nexport function orbit(route, start) {\n  const seen = new Map();\n  let at = start;\n  while (at !== null && !seen.has(at)) {\n    seen.set(at,seen.size);\n    at = onward(route,at);\n  }\n  return [[...seen.keys()], at === null ? 0 : seen.size];\n}\n"
+        },
+        {
+          "solution.mjs": "function onward(route, at) {\n  return Object.hasOwn(route,at) ? route[at] || null : null;\n}\n\nexport function orbit(route, start) {\n  const seen = new Map();\n  let at = start;\n  while (at !== null && !seen.has(at)) {\n    seen.set(at,seen.size);\n    at = onward(route,at);\n  }\n  return [[...seen.keys()], at === null ? 0 : seen.size-seen.get(at)];\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([[\"a\",\"b\"],0], {a:\"b\"}, \"a\");\n  check([[\"a\",\"\"],1], {a:\"\",\"\":\"\"}, \"a\");\n}\n",
+      "wrong": "export function tests(check) {\n  check([[\"a\",\"b\"],0], {a:\"b\"}, \"a\");\n}\n"
+    },
+    {
+      "id": "postage",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "medium",
+      "task": "Each item [grams, zone] goes in a parcel for its zone. Fill parcels per zone in arrival order, starting another when the current parcel cannot fit the item. All items fit alone. Return the number of parcels.",
+      "correct": "function pack(bin, weight, limit) {\n  if (bin.used + weight > limit) {\n    bin.count++;\n    bin.used = 0;\n  }\n  bin.used += weight;\n}\n\nexport function postage(items, limit) {\n  const bins = new Map();\n  for (const [weight,zone] of items) {\n    if (!bins.has(zone)) bins.set(zone,{count:1,used:0});\n    pack(bins.get(zone),weight,limit);\n  }\n  return [...bins.values()].reduce((n,bin) => n+bin.count,0);\n}\n",
+      "defects": [
+        {
+          "solution.mjs": "function pack(bin, weight, limit) {\n  if (bin.used + weight >= limit) {\n    bin.count++;\n    bin.used = 0;\n  }\n  bin.used += weight;\n}\n\nexport function postage(items, limit) {\n  const bins = new Map();\n  for (const [weight,zone] of items) {\n    if (!bins.has(zone)) bins.set(zone,{count:1,used:0});\n    pack(bins.get(zone),weight,limit);\n  }\n  return [...bins.values()].reduce((n,bin) => n+bin.count,0);\n}\n"
+        },
+        {
+          "solution.mjs": "function pack(bin, weight, limit) {\n  if (bin.used + weight > limit) {\n    bin.count++;\n    bin.used = weight;\n  }\n  bin.used += weight;\n}\n\nexport function postage(items, limit) {\n  const bins = new Map();\n  for (const [weight,zone] of items) {\n    if (!bins.has(zone)) bins.set(zone,{count:1,used:0});\n    pack(bins.get(zone),weight,limit);\n  }\n  return [...bins.values()].reduce((n,bin) => n+bin.count,0);\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check(1, [[2,\"N\"]], 5);\n  check(2, [[3,\"N\"],[2,\"N\"],[3,\"N\"],[1,\"N\"]], 5);\n}\n",
+      "wrong": "export function tests(check) {\n  check(1, [[2,\"N\"]], 5);\n}\n"
+    },
+    {
+      "id": "visor",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "medium",
+      "task": "In a rectangular image of ASCII strings, replace every dot orthogonally adjacent to an original plus sign with a plus sign. Preserve all other cells. Return rows of strings.",
+      "correct": "function near(image,r,c) {\n  return [[1,0],[-1,0],[0,1],[0,-1]].some(([y,x]) =>\n    image[r+y]?.[c+x] === '+');\n}\n\nexport function visor(image) {\n  return image.map((line,r) => line.split('').map((v,c) =>\n    v === '.' && near(image,r,c) ? '+' : v\n  ).join(''));\n}\n",
+      "defects": [
+        {
+          "solution.mjs": "function near(image,r,c) {\n  return [[1,0],[1,1],[-1,0],[0,1],[0,-1]].some(([y,x]) =>\n    image[r+y]?.[c+x] === '+');\n}\n\nexport function visor(image) {\n  return image.map((line,r) => line.split('').map((v,c) =>\n    v === '.' && near(image,r,c) ? '+' : v\n  ).join(''));\n}\n"
+        },
+        {
+          "solution.mjs": "function near(image,r,c) {\n  return [[1,0],[-1,0],[0,1],[0,-1]].some(([y,x]) =>\n    image[r+y]?.[c+x] === '+');\n}\n\nexport function visor(image) {\n  return image.map((line,r) => line.split('').map((v,c) =>\n    near(image,r,c) ? '+' : v\n  ).join(''));\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([\"++\"], [\"+.\"]);\n  check([\".#.\",\"+++\"], [\".#.\",\".+.\"]);\n}\n",
+      "wrong": "export function tests(check) {\n  check([\"++\"], [\"+.\"]);\n}\n"
+    },
+    {
+      "id": "awning",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "medium",
+      "task": "Compute total sheltered length along a street given [start, end] canopy spans. Either endpoint may come first. Treat overlapping spans as a single covering.",
+      "correct": "function spans(rows) {\n  return rows.map(([a,b]) => [Math.min(a,b),Math.max(a,b)])\n    .sort(([a],[b]) => a-b);\n}\n\nexport function awning(rows) {\n  let edge = -Infinity, length = 0;\n  for (const [a,b] of spans(rows)) {\n    length += Math.max(0,b-Math.max(edge,a));\n    edge = Math.max(edge,b);\n  }\n  return length;\n}\n",
+      "defects": [
+        {
+          "solution.mjs": "function spans(rows) {\n  return rows.map(([a,b]) => [a,b])\n    .sort(([a],[b]) => a-b);\n}\n\nexport function awning(rows) {\n  let edge = -Infinity, length = 0;\n  for (const [a,b] of spans(rows)) {\n    length += Math.max(0,b-Math.max(edge,a));\n    edge = Math.max(edge,b);\n  }\n  return length;\n}\n"
+        },
+        {
+          "solution.mjs": "function spans(rows) {\n  return rows.map(([a,b]) => [Math.min(a,b),Math.max(a,b)])\n    .sort(([a],[b]) => a-b);\n}\n\nexport function awning(rows) {\n  let edge = -Infinity, length = 0;\n  for (const [a,b] of spans(rows)) {\n    length += Math.max(0,b-Math.max(edge,a));\n    edge = b;\n  }\n  return length;\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check(2, [[3,5]]);\n  check(8, [[9,1],[3,4],[5,7]]);\n}\n",
+      "wrong": "export function tests(check) {\n  check(2, [[3,5]]);\n}\n"
+    },
+    {
+      "id": "braid",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "medium",
+      "task": "Schedule one item per nonempty lane per round until all lanes drain. Visit lanes in ascending order on the first round and reverse direction after each round. Return the resulting list.",
+      "correct": "function order(n, round) {\n  const indices = Array.from({length:n}, (_,i) => i);\n  return round % 2 ? indices.reverse() : indices;\n}\n\nexport function braid(lanes) {\n  const out = [];\n  for (let r=0; lanes.some(a => r < a.length); r++) {\n    for (const i of order(lanes.length,r)) {\n      if (r < lanes[i].length) out.push(lanes[i][r]);\n    }\n  }\n  return out;\n}\n",
+      "defects": [
+        {
+          "solution.mjs": "function order(n, round) {\n  const indices = Array.from({length:n}, (_,i) => i);\n  return indices;\n}\n\nexport function braid(lanes) {\n  const out = [];\n  for (let r=0; lanes.some(a => r < a.length); r++) {\n    for (const i of order(lanes.length,r)) {\n      if (r < lanes[i].length) out.push(lanes[i][r]);\n    }\n  }\n  return out;\n}\n"
+        },
+        {
+          "solution.mjs": "function order(n, round) {\n  const indices = Array.from({length:n}, (_,i) => i);\n  return round % 2 ? indices.reverse() : indices;\n}\n\nexport function braid(lanes) {\n  const out = [];\n  for (let r=0; lanes.every(a => r < a.length); r++) {\n    for (const i of order(lanes.length,r)) {\n      if (r < lanes[i].length) out.push(lanes[i][r]);\n    }\n  }\n  return out;\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([1,2], [[1],[2]]);\n  check([1,4,5,2,3], [[1,2,3],[4,5]]);\n}\n",
+      "wrong": "export function tests(check) {\n  check([1,2], [[1],[2]]);\n}\n"
+    },
+    {
+      "id": "lanterns",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "medium",
+      "task": "Bits of a nonnegative integer encode lit positions on a ring of width 1 through 16, least significant bit first. Count connected groups of lit positions, joining the ends. Higher bits are unused.",
+      "correct": "function lights(bits,width) {\n  return Array.from({length:width},(_,i) => (bits >> i) & 1);\n}\n\nexport function lanterns(bits,width) {\n  const ring = lights(bits,width);\n  if (ring.every(Boolean)) return 1;\n  return ring.filter((v,i) => v && !ring.at(i-1)).length;\n}\n",
+      "defects": [],
+      "refactors": [
+        {
+          "solution.mjs": "function lights(bits,width) {\n  return Array.from({length:width},(_,i) => (bits >> i) & 1);\n}\n\nexport function lanterns(bits,width) {\n  const ring = lights(bits,width);\n  if (!ring.includes(0)) return 1;\n  return ring.filter((v,i) => v && !ring.at(i-1)).length;\n}\n"
+        },
+        {
+          "solution.mjs": "function lights(bits,width) {\n  return Array.from({length:width},(_,i) => (bits >> i) & 1);\n}\n\nexport function lanterns(bits,width) {\n  const ring = lights(bits,width);\n  if (ring.every(Boolean)) return 1;\n  return ring.filter((v,i) => v && !ring[(i+width-1)%width]).length;\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check(1, 9,4);\n  check(1, 7,3);\n  check(0, 0,6);\n}\n",
+      "wrong": "export function tests(check) {\n  check(2, 9,4);\n}\n"
+    },
+    {
+      "id": "intake",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "medium",
+      "task": "Use a rolling quota of k accepted events in any interval (now - width, now]. Return accepted event indices for nondecreasing integer event times. Width and k are positive.",
+      "correct": "function expire(live, cutoff) {\n  while (live.length && live[0] <= cutoff) live.shift();\n}\n\nexport function intake(times, width, k) {\n  const live=[], kept=[];\n  times.forEach((t,i) => {\n    expire(live,t-width);\n    if (live.length < k) {\n      kept.push(i);\n      live.push(t);\n    }\n  });\n  return kept;\n}\n",
+      "defects": [
+        {
+          "solution.mjs": "function expire(live, cutoff) {\n  while (live.length && live[0] < cutoff) live.shift();\n}\n\nexport function intake(times, width, k) {\n  const live=[], kept=[];\n  times.forEach((t,i) => {\n    expire(live,t-width);\n    if (live.length < k) {\n      kept.push(i);\n      live.push(t);\n    }\n  });\n  return kept;\n}\n"
+        },
+        {
+          "solution.mjs": "function expire(live, cutoff) {\n  while (live.length && live[0] <= cutoff) live.shift();\n}\n\nexport function intake(times, width, k) {\n  const live=[], kept=[];\n  times.forEach((t,i) => {\n    expire(live,t-width);\n    if (live.length < k) {\n      kept.push(i);\n      }\n    live.push(t);\n  });\n  return kept;\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([0], [0], 4,1);\n  check([0,2], [0,2,4], 4,1);\n}\n",
+      "wrong": "export function tests(check) {\n  check([0,1], [0,4], 4,1);\n}\n"
+    },
+    {
+      "id": "contour",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "medium",
+      "task": "Find every strict local high plateau in an elevation series. A plateau is a maximal constant run with lower readings on both sides. Return its leftmost index for each peak in order.",
+      "correct": "function runs(line) {\n  const blocks=[];\n  line.forEach((h,i) => {\n    if (!i || h !== line[i-1]) blocks.push({h,i});\n  });\n  return blocks;\n}\n\nexport function contour(line) {\n  const blocks=runs(line), out=[];\n  for (let j=1; j+1<blocks.length; j++) {\n    const {h,i}=blocks[j];\n    if (blocks[j-1].h<h && h>blocks[j+1].h) out.push(i);\n  }\n  return out;\n}\n",
+      "defects": [
+        {
+          "solution.mjs": "function runs(line) {\n  const blocks=[];\n  line.forEach((h,i) => {\n    if (!i || true) blocks.push({h,i});\n  });\n  return blocks;\n}\n\nexport function contour(line) {\n  const blocks=runs(line), out=[];\n  for (let j=1; j+1<blocks.length; j++) {\n    const {h,i}=blocks[j];\n    if (blocks[j-1].h<h && h>blocks[j+1].h) out.push(i);\n  }\n  return out;\n}\n"
+        },
+        {
+          "solution.mjs": "function runs(line) {\n  const blocks=[];\n  line.forEach((h,i) => {\n    if (!i || h !== line[i-1]) blocks.push({h,i});\n  });\n  return blocks;\n}\n\nexport function contour(line) {\n  const blocks=runs(line), out=[];\n  for (let j=1; j+1<blocks.length; j++) {\n    const {h,i}=blocks[j];\n    if (blocks[j-1].h<h || h>blocks[j+1].h) out.push(i);\n  }\n  return out;\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([1], [0,1,0]);\n  check([2], [1,2,4,4,3,1]);\n}\n",
+      "wrong": "export function tests(check) {\n  check([1], [0,1,0]);\n}\n"
+    },
+    {
+      "id": "capsule",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "medium",
+      "task": "Interpret dot-separated property paths in a JSON object. A backslash escapes the next character. Paths have no dangling escapes. Return null when a component is missing or its parent is not an object.",
+      "correct": "function keys(path) {\n  const parts = [''];\n  for (let i=0; i<path.length; i++) {\n    if (path[i] === '.') parts.push('');\n    else parts[parts.length-1] += path[i] === '\\\\' ? path[++i] : path[i];\n  }\n  return parts;\n}\n\nexport function capsule(obj,path) {\n  for (const k of keys(path)) {\n    if (!obj || typeof obj !== 'object' || !Object.hasOwn(obj,k)) return null;\n    obj = obj[k];\n  }\n  return obj;\n}\n",
+      "defects": [
+        {
+          "solution.mjs": "function keys(path) {\n  const parts = [''];\n  for (let i=0; i<path.length; i++) {\n    if (path[i] === '.') parts.push('');\n    else parts[parts.length-1] += path[i] === '\\\\' ? path[i++] : path[i];\n  }\n  return parts;\n}\n\nexport function capsule(obj,path) {\n  for (const k of keys(path)) {\n    if (!obj || typeof obj !== 'object' || !Object.hasOwn(obj,k)) return null;\n    obj = obj[k];\n  }\n  return obj;\n}\n"
+        },
+        {
+          "solution.mjs": "function keys(path) {\n  const parts = [''];\n  for (let i=0; i<path.length; i++) {\n    if (path[i] === '.') parts.push('');\n    else parts[parts.length-1] += path[i] === '\\\\' ? path[++i] : path[i];\n  }\n  return parts;\n}\n\nexport function capsule(obj,path) {\n  for (const k of keys(path)) {\n    if (!obj || typeof obj !== 'object' || !Object.hasOwn(obj,k)) return null;\n    obj = obj[k];\n  }\n  return obj || null;\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check(3, {a:{b:3}}, \"a.b\");\n  check(0, {\"a.b\":0}, \"a\\\\.b\");\n}\n",
+      "wrong": "export function tests(check) {\n  check(3, {a:{b:3}}, \"a.b\");\n}\n"
+    },
+    {
+      "id": "switchboard",
+      "role": "tester",
+      "language": "shell",
+      "skill": "test",
+      "size": "medium",
+      "task": "Parse command words until a standalone double dash. Each -v increases verbosity and -q resets it. Count all other words as operands, including everything after the separator. Print verbosity and operand count separated by a space.",
+      "correct": "switchboard() {\n    local level=0 files=0\n    while (( $# )); do\n        case $1 in\n            -v) ((level++)) ;;\n            -q) level=0 ;;\n            --) shift; break ;;\n            *) ((files++)) ;;\n        esac\n        shift\n    done\n    printf '%d %d\\n' \"$level\" \"$((files + $#))\"\n}\n",
+      "defects": [
+        {
+          "solution.sh": "switchboard() {\n    local level=0 files=0\n    while (( $# )); do\n        case $1 in\n            -v) ((level++)) ;;\n            -q) level=1 ;;\n            --) shift; break ;;\n            *) ((files++)) ;;\n        esac\n        shift\n    done\n    printf '%d %d\\n' \"$level\" \"$((files + $#))\"\n}\n"
+        },
+        {
+          "solution.sh": "switchboard() {\n    local level=0 files=0\n    while (( $# )); do\n        case $1 in\n            -v) ((level++)) ;;\n            -q) level=0 ;;\n            --) break ;;\n            *) ((files++)) ;;\n        esac\n        shift\n    done\n    printf '%d %d\\n' \"$level\" \"$((files + $#))\"\n}\n"
+        }
+      ],
+      "answer": "tests() {\n    check '1 1' -v src\n    check '0 2' -v -q -- -v 'a b'\n}\n",
+      "wrong": "tests() {\n    check '1 1' -v src\n}\n"
+    },
+    {
+      "id": "lockers",
+      "role": "tester",
+      "language": "shell",
+      "skill": "test",
+      "size": "medium",
+      "task": "Print the first free locker number between 1 and the first argument inclusive, or full. Remaining arguments are occupied numbers or inclusive ranges like 2-4. All numbers are positive decimal integers without leading zeros.",
+      "correct": "holds() {\n    local id=$1 low=${2%-*} high=${2#*-}\n    (( low <= id && id <= high ))\n}\n\nlockers() {\n    local n=$1 i slot taken\n    shift\n    for ((i=1; i<=n; i++)); do\n        taken=no\n        for slot; do\n            if holds \"$i\" \"$slot\"; then taken=yes; break; fi\n        done\n        if [[ $taken == no ]]; then echo \"$i\"; return; fi\n    done\n    echo full\n}\n",
+      "defects": [
+        {
+          "solution.sh": "holds() {\n    local id=$1 low=${2%-*} high=${2#*-}\n    (( low <= id && id < high ))\n}\n\nlockers() {\n    local n=$1 i slot taken\n    shift\n    for ((i=1; i<=n; i++)); do\n        taken=no\n        for slot; do\n            if holds \"$i\" \"$slot\"; then taken=yes; break; fi\n        done\n        if [[ $taken == no ]]; then echo \"$i\"; return; fi\n    done\n    echo full\n}\n"
+        },
+        {
+          "solution.sh": "holds() {\n    local id=$1 low=${2%-*} high=${2#*-}\n    (( low <= id && id <= high ))\n}\n\nlockers() {\n    local n=$1 i slot taken\n    shift\n    for ((i=1; i<n; i++)); do\n        taken=no\n        for slot; do\n            if holds \"$i\" \"$slot\"; then taken=yes; break; fi\n        done\n        if [[ $taken == no ]]; then echo \"$i\"; return; fi\n    done\n    echo full\n}\n"
+        }
+      ],
+      "answer": "tests() {\n    check 1 5 3-4\n    check 3 3 1-2\n}\n",
+      "wrong": "tests() {\n    check 3 5 1-2\n}\n"
+    },
+    {
+      "id": "route_label",
+      "role": "tester",
+      "language": "shell",
+      "skill": "test",
+      "size": "medium",
+      "task": "Normalize a relative route made of slash-separated segments. Drop empty and dot segments and cancel the previous segment for a double dot. Print invalid if cancellation would escape the root. Print a dot for the empty route. Inputs have no newlines.",
+      "correct": "route_label() {\n    local IFS=/ part\n    local -a parts stack=()\n    read -ra parts <<< \"$1\"\n    for part in \"${parts[@]}\"; do\n        case $part in\n            .|'') continue ;;\n            ..)\n                if (( ${#stack[@]} == 0 )); then echo invalid; return; fi\n                unset 'stack[-1]' ;;\n            *) stack+=(\"$part\") ;;\n        esac\n    done\n    printf '%s\\n' \"${stack[*]:-.}\"\n}\n",
+      "defects": [
+        {
+          "solution.sh": "route_label() {\n    local IFS=/ part\n    local -a parts stack=()\n    read -ra parts <<< \"$1\"\n    for part in \"${parts[@]}\"; do\n        case $part in\n            .|'') continue ;;\n            ..)\n                if (( ${#stack[@]} == 0 )); then echo invalid; return; fi\n                unset 'stack[0]' ;;\n            *) stack+=(\"$part\") ;;\n        esac\n    done\n    printf '%s\\n' \"${stack[*]:-.}\"\n}\n"
+        },
+        {
+          "solution.sh": "route_label() {\n    local IFS=/ part\n    local -a parts stack=()\n    read -ra parts <<< \"$1\"\n    for part in \"${parts[@]}\"; do\n        case $part in\n            .|'') continue ;;\n            ..)\n                if (( ${#stack[@]} == 0 )); then continue; fi\n                unset 'stack[-1]' ;;\n            *) stack+=(\"$part\") ;;\n        esac\n    done\n    printf '%s\\n' \"${stack[*]:-.}\"\n}\n"
+        }
+      ],
+      "answer": "tests() {\n    check a/b a/./b\n    check a a/b/..\n    check invalid ../cache\n}\n",
+      "wrong": "tests() {\n    check a/b a/./b\n}\n"
+    },
+    {
+      "id": "flags",
+      "role": "tester",
+      "language": "shell",
+      "skill": "test",
+      "size": "medium",
+      "task": "Build a comma-separated lowercase list from the supplied ASCII words. Keep the earliest spelling position for each distinct case-insensitive word. Words contain only letters.",
+      "correct": "flags() {\n    local -A seen=()\n    local name key out=\n    for name; do\n        key=${name,,}\n        if [[ -z ${seen[$key]} ]]; then\n            seen[$key]=yes\n            out+=\"${out:+,}$key\"\n        fi\n    done\n    printf '%s\\n' \"$out\"\n}\n",
+      "defects": [],
+      "refactors": [
+        {
+          "solution.sh": "flags() {\n    local IFS=, word\n    local -a out=()\n    for word; do\n        word=${word,,}\n        case ,${out[*]}, in\n            *,\"$word\",*) continue ;;\n        esac\n        out+=(\"$word\")\n    done\n    echo \"${out[*]}\"\n}\n"
+        }
+      ],
+      "answer": "tests() {\n    check 'red,blue' Red blue RED\n    check a A a\n}\n",
+      "wrong": "tests() {\n    check 'blue,red' Red blue RED\n}\n"
+    },
+    {
+      "id": "bargraph",
+      "role": "tester",
+      "language": "shell",
+      "skill": "test",
+      "size": "medium",
+      "task": "Given a width then nonnegative integer readings, print one line per reading with one star per unit up to the width, followed by a plus if truncated. Prefix each line with its one-based index and a colon. Use nonnegative decimal integers without leading zeros.",
+      "correct": "bar() {\n    local i\n    for ((i=0; i<$1 && i<$2; i++)); do printf '*'; done\n    if (( $1 > $2 )); then printf '+'; fi\n}\n\nbargraph() {\n    local width=$1 line=1 n\n    shift\n    for n; do\n        printf '%d:' \"$line\"\n        bar \"$n\" \"$width\"\n        echo\n        ((line+=1))\n    done\n}\n",
+      "defects": [
+        {
+          "solution.sh": "bar() {\n    local i\n    for ((i=0; i<$1 && i<$2; i++)); do printf '*'; done\n    if (( $1 >= $2 )); then printf '+'; fi\n}\n\nbargraph() {\n    local width=$1 line=1 n\n    shift\n    for n; do\n        printf '%d:' \"$line\"\n        bar \"$n\" \"$width\"\n        echo\n        ((line+=1))\n    done\n}\n"
+        },
+        {
+          "solution.sh": "bar() {\n    local i\n    for ((i=0; i<$1; i++)); do printf '*'; done\n    if (( $1 > $2 )); then printf '+'; fi\n}\n\nbargraph() {\n    local width=$1 line=1 n\n    shift\n    for n; do\n        printf '%d:' \"$line\"\n        bar \"$n\" \"$width\"\n        echo\n        ((line+=1))\n    done\n}\n"
+        }
+      ],
+      "answer": "tests() {\n    check '1:*' 3 1\n    check $'1:**\\n2:**+' 2 2 4\n}\n",
+      "wrong": "tests() {\n    check '1:*' 3 1\n}\n"
+    },
+    {
+      "id": "wire",
+      "role": "tester",
+      "language": "shell",
+      "skill": "test",
+      "size": "medium",
+      "task": "Decode arguments of the form count:payload. Repeat each payload count times and concatenate. Accept counts 0 through 9 as single digits. Print error instead of partial output on a malformed argument. Payloads are single-line strings.",
+      "correct": "wire() {\n    local word out= n i text\n    for word; do\n        if [[ $word != [0-9]:* ]]; then\n            echo error\n            return\n        fi\n        n=${word%%:*}\n        text=${word#*:}\n        for ((i=0; i<n; i++)); do out+=$text; done\n    done\n    printf '%s\\n' \"$out\"\n}\n",
+      "defects": [
+        {
+          "solution.sh": "wire() {\n    local word out= n i text\n    for word; do\n        if [[ $word != [0-9]:* ]]; then\n            echo error\n            return\n        fi\n        n=${word%%:*}\n        text=${word##*:}\n        for ((i=0; i<n; i++)); do out+=$text; done\n    done\n    printf '%s\\n' \"$out\"\n}\n"
+        },
+        {
+          "solution.sh": "wire() {\n    local word out= n i text\n    for word; do\n        if [[ $word != [0-9]:* ]]; then\n            echo \"$out\"error\n            return\n        fi\n        n=${word%%:*}\n        text=${word#*:}\n        for ((i=0; i<n; i++)); do out+=$text; done\n    done\n    printf '%s\\n' \"$out\"\n}\n"
+        }
+      ],
+      "answer": "tests() {\n    check xx 2:x\n    check 'a:ba:b' 2:a:b\n    check error 1:x 10:y\n}\n",
+      "wrong": "tests() {\n    check xx 2:x\n}\n"
+    },
+    {
+      "id": "chart",
+      "role": "tester",
+      "language": "shell",
+      "skill": "test",
+      "size": "medium",
+      "task": "Group a stream of integers into rows of the requested positive width (first argument). Print the sum of each row on its own line, including any partial row. Use decimal integers without leading zeros.",
+      "correct": "chart() {\n    local width=$1 sum=0 n=0 v\n    shift\n    for v; do\n        ((sum+=v, n++))\n        if (( n == width )); then\n            echo \"$sum\"\n            sum=0\n            n=0\n        fi\n    done\n    if (( n )); then echo \"$sum\"; fi\n}\n",
+      "defects": [
+        {
+          "solution.sh": "chart() {\n    local width=$1 sum=0 n=0 v\n    shift\n    for v; do\n        ((sum+=v, n++))\n        if (( n == width )); then\n            echo \"$sum\"\n            sum=0\n            n=0\n        fi\n    done\n    if (( sum )); then echo \"$sum\"; fi\n}\n"
+        },
+        {
+          "solution.sh": "chart() {\n    local width=$1 sum=0 n=0 v\n    shift\n    for v; do\n        ((sum+=v, n++))\n        if (( n == width )); then\n            echo \"$sum\"\n            sum=1\n            n=0\n        fi\n    done\n    if (( n )); then echo \"$sum\"; fi\n}\n"
+        }
+      ],
+      "answer": "tests() {\n    check 3 2 1 2\n    check $'4\\n0' 2 3 1 0\n}\n",
+      "wrong": "tests() {\n    check 3 2 1 2\n}\n"
+    },
+    {
+      "id": "tracks",
+      "role": "tester",
+      "language": "shell",
+      "skill": "test",
+      "size": "medium",
+      "task": "Read an initial track number followed by operations +N, -N and =N to advance, rewind or set it. Clamp to zero after each operation. Return the final position and maximum position reached. Numbers are unsigned decimal without leading zeros.",
+      "correct": "move_head() {\n    case $2 in\n        =*) echo ${2#=} ;;\n        *) echo \"$(($1 $2))\" ;;\n    esac\n}\n\ntracks() {\n    local at=$1 peak=$1 op\n    shift\n    for op; do\n        at=$(move_head \"$at\" \"$op\")\n        if (( at < 0 )); then at=0; fi\n        if (( at > peak )); then peak=$at; fi\n    done\n    printf '%d %d\\n' \"$at\" \"$peak\"\n}\n",
+      "defects": [
+        {
+          "solution.sh": "move_head() {\n    case $2 in\n        =*) echo ${2#=} ;;\n        *) echo \"$(($1 $2))\" ;;\n    esac\n}\n\ntracks() {\n    local at=$1 peak=$1 op\n    shift\n    for op; do\n        at=$(move_head \"$at\" \"$op\")\n        if (( at < 0 )); then at=$((-at)); fi\n        if (( at > peak )); then peak=$at; fi\n    done\n    printf '%d %d\\n' \"$at\" \"$peak\"\n}\n"
+        },
+        {
+          "solution.sh": "move_head() {\n    case $2 in\n        =*) echo ${2#=} ;;\n        *) echo \"$(($1 $2))\" ;;\n    esac\n}\n\ntracks() {\n    local at=$1 peak=0 op\n    shift\n    for op; do\n        at=$(move_head \"$at\" \"$op\")\n        if (( at < 0 )); then at=0; fi\n        if (( at > peak )); then peak=$at; fi\n    done\n    printf '%d %d\\n' \"$at\" \"$peak\"\n}\n"
+        }
+      ],
+      "answer": "tests() {\n    check '6 6' 2 +4\n    check '2 5' 5 -8 +2\n    check '1 9' 3 =9 =1\n}\n",
+      "wrong": "tests() {\n    check '6 6' 2 +4\n}\n"
+    },
+    {
+      "id": "crate_run",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "large",
+      "task": "Process orders (name, requested units) against an inventory map. Ship only complete orders, taking stock in FIFO lot order. Report (shipped costs in order, remaining positive lots by name). Use None for unavailable orders and omit exhausted names. Each lot is a pair (quantity, unit cost) of positive integers. Requests are positive integers.",
+      "correct": "from inventory import prepare, remaining\nfrom picking import fill\n\ndef crate_run(lots, orders):\n    bins = prepare(lots)\n    charges = []\n    for name, quantity in orders:\n        charges.append(fill(bins.get(name, []), quantity))\n    return charges, remaining(bins)\n",
+      "files": {
+        "inventory.py": "def prepare(lots):\n    return {name:list(items) for name, items in lots.items()}\n\ndef remaining(bins):\n    return {name:queue for name, queue in bins.items() if queue}\n",
+        "picking.py": "def fill(queue, count):\n    if sum(n for n, _ in queue) < count:\n        return None\n    price = 0\n    while count:\n        n, rate = queue.pop(0)\n        used = min(count, n)\n        price += used * rate\n        count -= used\n        if n > used:\n            queue.insert(0, (n-used, rate))\n    return price\n"
+      },
+      "defects": [
+        {
+          "picking.py": "def fill(queue, count):\n    if sum(n for n, _ in queue) <= count:\n        return None\n    price = 0\n    while count:\n        n, rate = queue.pop(0)\n        used = min(count, n)\n        price += used * rate\n        count -= used\n        if n > used:\n            queue.insert(0, (n-used, rate))\n    return price\n"
+        },
+        {
+          "picking.py": "def fill(queue, count):\n    if sum(n for n, _ in queue) < count:\n        return None\n    price = 0\n    while count:\n        n, rate = queue.pop()\n        used = min(count, n)\n        price += used * rate\n        count -= used\n        if n > used:\n            queue.insert(0, (n-used, rate))\n    return price\n"
+        },
+        {
+          "inventory.py": "def prepare(lots):\n    return {name:list(items) for name, items in lots.items()}\n\ndef remaining(bins):\n    return {name:queue for name, queue in bins.items() if queue is not None}\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check(([4], {'x':[(1,2)]}), {'x':[(3,2)]}, [('x',2)])\n    check(([None,7,5], {}), {'a':[(2,1),(2,5)]}, [('a',5),('a',3),('a',1)])\n",
+      "wrong": "def tests(check):\n    check(([4], {'x':[(1,2)]}), {'x':[(3,2)]}, [('x',2)])\n"
+    },
+    {
+      "id": "proofsheet",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "large",
+      "task": "Lay out a list of paragraphs in lines of at most width characters. Collapse internal whitespace, wrap greedily at word boundaries and split words longer than the width into consecutive pieces first. Separate nonempty paragraphs by one blank line. Return a list of lines. Width is positive.",
+      "correct": "from tokenize_text import pieces\nfrom lines import wrap\n\ndef proofsheet(paragraphs, width):\n    page = []\n    for raw in paragraphs:\n        rows = wrap(pieces(raw, width), width)\n        if rows:\n            if page:\n                page.append('')\n            page.extend(rows)\n    return page\n",
+      "files": {
+        "tokenize_text.py": "def pieces(text, width):\n    for word in text.split():\n        for start in range(0, len(word), width):\n            yield word[start:start+width]\n",
+        "lines.py": "def wrap(words, width):\n    rows = []\n    line = ''\n    for word in words:\n        next_line = (line + ' ' + word).strip()\n        if line and len(next_line) > width:\n            rows.append(line)\n            line = word\n        else:\n            line = next_line\n    if line:\n        rows.append(line)\n    return rows\n"
+      },
+      "defects": [
+        {
+          "tokenize_text.py": "def pieces(text, width):\n    for word in text.split():\n        for start in range(0, 1, width):\n            yield word[start:start+width]\n"
+        },
+        {
+          "lines.py": "def wrap(words, width):\n    rows = []\n    line = ''\n    for word in words:\n        next_line = (line + ' ' + word).strip()\n        if line and len(next_line) >= width:\n            rows.append(line)\n            line = word\n        else:\n            line = next_line\n    if line:\n        rows.append(line)\n    return rows\n"
+        },
+        {
+          "solution.py": "from tokenize_text import pieces\nfrom lines import wrap\n\ndef proofsheet(paragraphs, width):\n    page = []\n    for raw in paragraphs:\n        rows = wrap(pieces(raw, width), width)\n        if raw:\n            if page:\n                page.append('')\n            page.extend(rows)\n    return page\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check(['dog'], ['dog'], 4)\n    check(['a bc','','abcd','ef g'], ['a  bc','  ','abcdef g'], 4)\n",
+      "wrong": "def tests(check):\n    check(['dog'], ['dog'], 4)\n"
+    },
+    {
+      "id": "beacon",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "large",
+      "task": "Given a rectangular map of walls (#), open cells (.) and signal sources (S), return a matrix of shortest walking distances to any source. Orthogonal steps cost one. Use None for walls and unreachable cells.",
+      "correct": "from terrain import neighbors, sources\nfrom wave import flood\n\ndef beacon(grid):\n    distances = flood(sources(grid), lambda cell: neighbors(grid, cell))\n    return [[distances.get((r,c)) for c in range(len(row))]\n            for r,row in enumerate(grid)]\n",
+      "files": {
+        "terrain.py": "def sources(grid):\n    return [(r,c) for r,row in enumerate(grid)\n            for c in range(len(row)) if row[c] == \"S\"]\n\ndef neighbors(grid, cell):\n    r,c = cell\n    for y,x in [(r,c+1),(r,c-1),(r+1,c),(r-1,c)]:\n        if 0 <= y < len(grid) and 0 <= x < len(grid[y]) and grid[y][x] != \"#\":\n            yield y,x\n",
+        "wave.py": "from collections import deque\n\ndef flood(starts, edges):\n    queue = deque(starts)\n    distances = dict.fromkeys(starts, 0)\n    while queue:\n        cell = queue.popleft()\n        for to in edges(cell):\n            if to not in distances:\n                distances[to] = distances[cell] + 1\n                queue.append(to)\n    return distances\n"
+      },
+      "defects": [
+        {
+          "terrain.py": "def sources(grid):\n    return [(r,c) for r,row in enumerate(grid)\n            for c in range(len(row)) if row[c] == \"S\" and c == row.index(\"S\")]\n\ndef neighbors(grid, cell):\n    r,c = cell\n    for y,x in [(r,c+1),(r,c-1),(r+1,c),(r-1,c)]:\n        if 0 <= y < len(grid) and 0 <= x < len(grid[y]) and grid[y][x] != \"#\":\n            yield y,x\n"
+        },
+        {
+          "terrain.py": "def sources(grid):\n    return [(r,c) for r,row in enumerate(grid)\n            for c in range(len(row)) if row[c] == \"S\"]\n\ndef neighbors(grid, cell):\n    r,c = cell\n    for y,x in [(r,c+1),(r,c-1),(r+1,c),(r-1,c)]:\n        if 0 <= y < len(grid) and 0 <= x < len(grid[y]) and True:\n            yield y,x\n"
+        },
+        {
+          "wave.py": "from collections import deque\n\ndef flood(starts, edges):\n    queue = deque(starts)\n    distances = dict.fromkeys(starts, 0)\n    while queue:\n        cell = queue.popleft()\n        for to in edges(cell):\n            if to not in distances:\n                distances[to] = 1\n                queue.append(to)\n    return distances\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check([[0,1]], [\"S.\"])\n    check([[0,1,2,1,0],[None,None,None,None,None],[None,None,None,None,None]], [\"S...S\",\"#####\",\".....\"])\n",
+      "wrong": "def tests(check):\n    check([[0,1]], [\"S.\"])\n"
+    },
+    {
+      "id": "page_cache",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "large",
+      "task": "Simulate an initially empty cache with positive capacity. Requests are (key, write) pairs. Access makes a page most recently used. Writes leave it dirty until eviction. Return (miss count, list of dirty keys evicted in order).",
+      "correct": "from pages import touch\nfrom eviction import trim\n\ndef page_cache(capacity, requests):\n    pages = {}\n    misses = 0\n    flushed = []\n    for key, write in requests:\n        if not touch(pages, key, write):\n            misses += 1\n        flushed.extend(trim(pages, capacity))\n    return misses, flushed\n",
+      "files": {
+        "pages.py": "def touch(pages, key, write):\n    hit = key in pages\n    dirty = pages.pop(key, False)\n    pages[key] = dirty or write\n    return hit\n",
+        "eviction.py": "def trim(pages, limit):\n    while len(pages) > limit:\n        key = next(iter(pages))\n        dirty = pages.pop(key)\n        if dirty:\n            yield key\n"
+      },
+      "defects": [
+        {
+          "pages.py": "def touch(pages, key, write):\n    hit = key in pages\n    dirty = pages.get(key, False)\n    pages[key] = dirty or write\n    return hit\n"
+        },
+        {
+          "pages.py": "def touch(pages, key, write):\n    hit = key in pages\n    dirty = pages.pop(key, False)\n    pages[key] = write\n    return hit\n"
+        },
+        {
+          "eviction.py": "def trim(pages, limit):\n    while len(pages) > limit:\n        key = next(iter(pages))\n        dirty = pages.pop(key)\n        if key:\n            yield key\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check((1, []), 1, [('a',False)])\n    check((4, ['a']), 2, [('a',True),('b',False),('a',False),('c',False),('d',False)])\n    check((3, []), 2, [('a',True),('b',False),('a',False),('c',False)])\n",
+      "wrong": "def tests(check):\n    check((1, []), 1, [('a',False)])\n"
+    },
+    {
+      "id": "fare_board",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "large",
+      "task": "Combine successive rides starting at most 45 minutes after the first ride in a group. Charge the highest fare in each group, capped at a daily total. A change of calendar day always starts a new group. Input pairs are sorted absolute minutes and nonnegative fares. Return charges by day, with day zero starting at minute zero.",
+      "correct": "from transfers import groups\nfrom billing import daily\n\ndef fare_board(rides, cap):\n    return daily(groups(rides), cap)\n",
+      "files": {
+        "transfers.py": "def groups(rides):\n    start = None\n    for t, fare in rides:\n        if start is None or t-start > 45 or t//1440 != start//1440:\n            if start is not None:\n                yield start, price\n            start, price = t, fare\n        else:\n            price = max(price, fare)\n    if start is not None:\n        yield start, price\n",
+        "billing.py": "def daily(groups, cap):\n    totals = {}\n    for start, price in groups:\n        day = start // 1440\n        totals[day] = min(cap, totals.get(day, 0) + price)\n    return totals\n"
+      },
+      "defects": [
+        {
+          "transfers.py": "def groups(rides):\n    start = None\n    for t, fare in rides:\n        if start is None or t-start >= 45 or t//1440 != start//1440:\n            if start is not None:\n                yield start, price\n            start, price = t, fare\n        else:\n            price = max(price, fare)\n    if start is not None:\n        yield start, price\n"
+        },
+        {
+          "transfers.py": "def groups(rides):\n    start = None\n    for t, fare in rides:\n        if start is None or t-start > 45 or t//1440 != start//1440:\n            if start is not None:\n                yield start, price\n            start, price = t, fare\n        else:\n            price = price + fare\n    if start is not None:\n        yield start, price\n"
+        },
+        {
+          "billing.py": "def daily(groups, cap):\n    totals = {}\n    for start, price in groups:\n        day = start // 1440\n        totals[day] = totals.get(day, 0) + min(cap, price)\n    return totals\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check({0:3}, [(20,3)], 8)\n    check({0:6,1:2}, [(0,2),(45,4),(46,4),(1440,2)], 6)\n    check({0:4}, [(0,2),(45,4)], 9)\n    check({0:4,1:2}, [(1439,4),(1440,2)], 9)\n",
+      "wrong": "def tests(check):\n    check({0:3}, [(20,3)], 8)\n"
+    },
+    {
+      "id": "lexicon",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "large",
+      "task": "Index a list of ASCII documents by lowercase ASCII words. A word is a run of ASCII letters optionally joined to more runs by single apostrophes. For every unique word appearing in at least n documents return its list of zero-based document numbers in order.",
+      "correct": "from terms import terms\nfrom postings import index_words\n\ndef lexicon(docs, n):\n    index = index_words(map(terms, docs))\n    return {word:pages for word,pages in index.items() if len(pages) >= n}\n",
+      "files": {
+        "terms.py": "import re\nPATTERN = \"[a-z]+(?:'[a-z]+)*\"\n\ndef terms(text):\n    return re.findall(PATTERN, text.lower())\n",
+        "postings.py": "def index_words(documents):\n    index = {}\n    for i, words in enumerate(documents):\n        seen = set(words)\n        for word in seen:\n            index.setdefault(word, []).append(i)\n    return index\n"
+      },
+      "defects": [],
+      "refactors": [
+        {
+          "postings.py": "def index_words(documents):\n    index = {}\n    for i, words in enumerate(documents):\n        seen = dict.fromkeys(words)\n        for word in seen:\n            index.setdefault(word, []).append(i)\n    return index\n"
+        },
+        {
+          "terms.py": "import re\nPATTERN = \"[a-z]+(?:'[a-z]+)*\"\n\ndef terms(text):\n    return [m.group() for m in re.finditer(PATTERN, text.lower())]\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check({\"oak\":[0,1]}, [\"Oak oak\",\"oak\"], 2)\n    check({\"a\":[0], \"can't\":[0]}, [\"a: CAN'T\"], 1)\n",
+      "wrong": "def tests(check):\n    check({\"oak\":[0,0]}, [\"oak oak\"], 2)\n"
+    },
+    {
+      "id": "exchange",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "large",
+      "task": "Settle a collection of shared expenses in whole cents. Each entry gives a payer, amount and ordered nonempty list of distinct participants. Split evenly with extra cents assigned in participant order. Repeatedly match the alphabetically first debtor and creditor, settling as much as possible. Return (from, to, amount) transfers.",
+      "correct": "from shares import balances\nfrom settlement import settle\n\ndef exchange(expenses):\n    net = balances(expenses)\n    return list(settle(net))\n",
+      "files": {
+        "shares.py": "from collections import defaultdict\n\ndef balances(expenses):\n    net = defaultdict(int)\n    for payer, amount, group in expenses:\n        net[payer] += amount\n        share, rest = divmod(amount, len(group))\n        for i, name in enumerate(group):\n            net[name] -= share + (i < rest)\n    return net\n",
+        "settlement.py": "def settle(net):\n    names = sorted(net)\n    for sender in names:\n        for recipient in names:\n            if net[sender] < 0 < net[recipient]:\n                amount = min(-net[sender], net[recipient])\n                net[sender] += amount\n                net[recipient] -= amount\n                yield sender, recipient, amount\n"
+      },
+      "defects": [
+        {
+          "shares.py": "from collections import defaultdict\n\ndef balances(expenses):\n    net = defaultdict(int)\n    for payer, amount, group in expenses:\n        net[payer] += amount\n        share, rest = divmod(amount, len(group))\n        for i, name in enumerate(group):\n            net[name] -= share + (i >= len(group)-rest)\n    return net\n"
+        },
+        {
+          "settlement.py": "def settle(net):\n    names = sorted(net, reverse=True)\n    for sender in names:\n        for recipient in names:\n            if net[sender] < 0 < net[recipient]:\n                amount = min(-net[sender], net[recipient])\n                net[sender] += amount\n                net[recipient] -= amount\n                yield sender, recipient, amount\n"
+        },
+        {
+          "shares.py": "from collections import defaultdict\n\ndef balances(expenses):\n    net = defaultdict(int)\n    for payer, amount, group in expenses:\n        net[payer] = amount\n        share, rest = divmod(amount, len(group))\n        for i, name in enumerate(group):\n            net[name] -= share + (i < rest)\n    return net\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check([('b','a',1)], [('a',2,['a','b'])])\n    check([('a','z',3),('b','z',2)], [('z',3,['a','b']),('z',2,['a','b'])])\n",
+      "wrong": "def tests(check):\n    check([('b','a',1)], [('a',2,['a','b'])])\n"
+    },
+    {
+      "id": "harvest",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "large",
+      "task": "An orchard has jobs (start, end, profit). A crew may take any subset with disjoint half-open time spans, earning the listed profits. Return the maximum total. Each end exceeds its start.",
+      "correct": "from schedule_data import ordered, compatible\nfrom profit import optimum\n\ndef harvest(jobs):\n    rows = ordered(jobs)\n    return optimum(rows, compatible(rows))\n",
+      "files": {
+        "schedule_data.py": "from bisect import bisect_right\n\ndef ordered(jobs):\n    return sorted(jobs, key=lambda job: job[1])\n\ndef compatible(rows):\n    ends = [end for _,end,_ in rows]\n    return [bisect_right(ends, start) for start,_,_ in rows]\n",
+        "profit.py": "def optimum(rows, counts):\n    best = [0]\n    for (_, _, value), n in zip(rows, counts):\n        take = best[n] + value\n        best.append(max(best[-1], take))\n    return best[-1]\n"
+      },
+      "defects": [
+        {
+          "schedule_data.py": "from bisect import bisect_right\n\ndef ordered(jobs):\n    return sorted(jobs, key=lambda job: job[0])\n\ndef compatible(rows):\n    ends = [end for _,end,_ in rows]\n    return [bisect_right(ends, start) for start,_,_ in rows]\n"
+        },
+        {
+          "schedule_data.py": "from bisect import bisect_right\n\ndef ordered(jobs):\n    return sorted(jobs, key=lambda job: job[1])\n\ndef compatible(rows):\n    ends = [end for _,end,_ in rows]\n    return [bisect_right(ends, start-1) for start,_,_ in rows]\n"
+        },
+        {
+          "profit.py": "def optimum(rows, counts):\n    best = [0]\n    for (_, _, value), n in zip(rows, counts):\n        take = value\n        best.append(max(best[-1], take))\n    return best[-1]\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check(5, [(1,3,5)])\n    check(12, [(1,8,10),(2,4,5),(4,7,7)])\n",
+      "wrong": "def tests(check):\n    check(5, [(1,3,5)])\n"
+    },
+    {
+      "id": "shoebox",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "large",
+      "task": "Assemble an image contact sheet from nonempty blocks of equal-width ASCII rows within each block. Place up to k blocks per row, top left aligned in cells sized to the widest and tallest block globally. Pad with dots, use one vertical bar between cells and fill missing cells. Return a list of lines. k is positive.",
+      "correct": "from frames import dimensions, frame\nfrom sheets import strips\n\ndef shoebox(blocks, k):\n    if not blocks:\n        return []\n    width, height = dimensions(blocks)\n    cells = [frame(b,width,height) for b in blocks]\n    blank = frame([],width,height)\n    return list(strips(cells, blank, k))\n",
+      "files": {
+        "frames.py": "def dimensions(blocks):\n    return max(len(b[0]) for b in blocks), max(map(len,blocks))\n\ndef frame(block, width, height):\n    rows = [line.ljust(width,'.') for line in block]\n    return rows + ['.'*width]*(height-len(block))\n",
+        "sheets.py": "def strips(cells, blank, k):\n    for start in range(0,len(cells),k):\n        row = cells[start:start+k]\n        row.extend([blank]*(k-len(row)))\n        for lines in zip(*row):\n            yield '|'.join(lines)\n"
+      },
+      "defects": [
+        {
+          "frames.py": "def dimensions(blocks):\n    return max(len(b[0]) for b in blocks), max(map(len,blocks))\n\ndef frame(block, width, height):\n    rows = [line.rjust(width,'.') for line in block]\n    return rows + ['.'*width]*(height-len(block))\n"
+        },
+        {
+          "frames.py": "def dimensions(blocks):\n    return max(len(b[0]) for b in blocks), max(map(len,blocks))\n\ndef frame(block, width, height):\n    rows = [line.ljust(width,'.') for line in block]\n    return rows + ['.'*width]*(height-len(block)-1)\n"
+        },
+        {
+          "sheets.py": "def strips(cells, blank, k):\n    for start in range(0,len(cells),k):\n        row = cells[start:start+k]\n        row = list(row)\n        for lines in zip(*row):\n            yield '|'.join(lines)\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check(['aa'], [['aa']], 1)\n    check(['x.|ab','..|cd','y.|..','..|..'], [['x'],['ab','cd'],['y']], 2)\n",
+      "wrong": "def tests(check):\n    check(['aa'], [['aa']], 1)\n"
+    },
+    {
+      "id": "circuit",
+      "role": "tester",
+      "language": "python",
+      "skill": "test",
+      "size": "large",
+      "task": "A directed network has positive integer delays given as (from, to, delay). Report the minimum total delay from the start to every reachable station including itself. Parallel links are allowed. Station names are strings.",
+      "correct": "from links import adjacency\nfrom propagation import times\n\ndef circuit(edges, start):\n    return times(adjacency(edges), start)\n",
+      "files": {
+        "links.py": "def adjacency(edges):\n    graph = {}\n    for a,b,cost in edges:\n        row = graph.setdefault(a,{})\n        row[b] = min(row.get(b, cost), cost)\n    return graph\n",
+        "propagation.py": "from heapq import heappop, heappush\n\ndef times(graph, start):\n    pending = [(0,start)]\n    reached = {}\n    while pending:\n        elapsed,node = heappop(pending)\n        if node in reached:\n            continue\n        reached[node] = elapsed\n        for dest,cost in graph.get(node,{}).items():\n            heappush(pending, (elapsed + cost, dest))\n    return reached\n"
+      },
+      "defects": [
+        {
+          "links.py": "def adjacency(edges):\n    graph = {}\n    for a,b,cost in edges:\n        row = graph.setdefault(a,{})\n        row[b] = cost\n    return graph\n"
+        },
+        {
+          "propagation.py": "from heapq import heappop, heappush\n\ndef times(graph, start):\n    pending = [(0,start)]\n    reached = {}\n    while pending:\n        elapsed,node = heappop(pending)\n        if node in reached:\n            continue\n        reached[node] = elapsed\n        for dest,cost in graph.get(node,{}).items():\n            heappush(pending, (cost, dest))\n    return reached\n"
+        },
+        {
+          "propagation.py": "from heapq import heappop, heappush\n\ndef times(graph, start):\n    pending = [(0,start)]\n    reached = {}\n    while pending:\n        elapsed,node = heappop(pending)\n        if node in reached or (elapsed > 0 and not graph.get(node)):\n            continue\n        reached[node] = elapsed\n        for dest,cost in graph.get(node,{}).items():\n            heappush(pending, (elapsed + cost, dest))\n    return reached\n"
+        }
+      ],
+      "answer": "def tests(check):\n    check({'a':0}, [], 'a')\n    check({'x':0,'y':2,'z':5}, [('x','y',2),('x','y',8),('x','z',6),('y','z',3)], 'x')\n",
+      "wrong": "def tests(check):\n    check({'a':0}, [], 'a')\n"
+    },
+    {
+      "id": "standby",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "large",
+      "task": "Manage a shuttle with k seats. Requests are [action, name], with actions join and leave. A new name takes a free seat or waits in arrival order. Ignore repeated joins and absent departures. Promote the oldest waiting rider immediately when a seat opens. Return [seated in boarding order, waiting].",
+      "correct": "import { join, leave } from './line.mjs';\nimport { board } from './coach.mjs';\n\nexport function standby(k, requests) {\n  const seated = [], waiting = [];\n  for (const [action, name] of requests) {\n    if (action === 'join') join(seated, waiting, name);\n    else leave(seated, waiting, name);\n    board(k, seated, waiting);\n  }\n  return [seated, waiting];\n}\n",
+      "files": {
+        "line.mjs": "export function join(seated, waiting, name) {\n  if (!seated.includes(name) && !waiting.includes(name)) waiting.push(name);\n}\n\nfunction remove(list, name) {\n  const i = list.indexOf(name);\n  if (i >= 0) list.splice(i, 1);\n}\n\nexport function leave(seated, waiting, name) {\n  remove(seated, name);\n  remove(waiting, name);\n}\n",
+        "coach.mjs": "export function board(k, seated, waiting) {\n  while (seated.length < k && waiting.length) {\n    seated.push(waiting.shift());\n  }\n}\n"
+      },
+      "defects": [
+        {
+          "line.mjs": "export function join(seated, waiting, name) {\n  if (!seated.includes(name)) waiting.push(name);\n}\n\nfunction remove(list, name) {\n  const i = list.indexOf(name);\n  if (i >= 0) list.splice(i, 1);\n}\n\nexport function leave(seated, waiting, name) {\n  remove(seated, name);\n  remove(waiting, name);\n}\n"
+        },
+        {
+          "coach.mjs": "export function board(k, seated, waiting) {\n  while (seated.length < k && waiting.length) {\n    seated.push(waiting.pop());\n  }\n}\n"
+        },
+        {
+          "line.mjs": "export function join(seated, waiting, name) {\n  if (!seated.includes(name) && !waiting.includes(name)) waiting.push(name);\n}\n\nfunction remove(list, name) {\n  const i = list.indexOf(name);\n  if (i >= 0) list.splice(i, 1);\n}\n\nexport function leave(seated, waiting, name) {\n  remove(seated, name);\n  remove(seated, name);\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([[\"a\"],[]], 1, [[\"join\",\"a\"]]);\n  check([[\"b\"],[\"c\"]], 1, [[\"join\",\"a\"],[\"join\",\"b\"],[\"join\",\"c\"],[\"join\",\"b\"],[\"leave\",\"a\"]]);\n  check([[],[]], 0, [[\"join\",\"b\"],[\"leave\",\"b\"]]);\n}\n",
+      "wrong": "export function tests(check) {\n  check([[\"a\"],[\"b\"]], 1, [[\"join\",\"a\"],[\"join\",\"b\"],[\"join\",\"b\"]]);\n}\n"
+    },
+    {
+      "id": "overprint",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "large",
+      "task": "Stamp a rectangular ASCII stencil onto an ASCII canvas at each [row, column, turns] in order. Rotate the original stencil by turns clockwise quarter turns (0 to 3) before placing its top left corner. Dots in the stencil are transparent. Clip to the canvas. Return rows as strings.",
+      "correct": "import { turn } from './orientation.mjs';\nimport { paint } from './surface.mjs';\n\nexport function overprint(canvas, stencil, poses) {\n  const cells = canvas.map(row => [...row]);\n  for (const [r,c,n] of poses) {\n    let image = stencil;\n    for (let i = 0; i < n; i++) image = turn(image);\n    paint(cells, image, r, c);\n  }\n  return cells.map(row => row.join(''));\n}\n",
+      "files": {
+        "orientation.mjs": "export function turn(rows) {\n  const bottomUp = rows.slice().reverse();\n  return [...rows[0]].map((_, i) => bottomUp.map(row => row[i]).join(''));\n}\n",
+        "surface.mjs": "export function paint(cells, image, r, c) {\n  image.forEach((row, i) => {\n    const dest = cells[r+i];\n    if (!dest) return;\n    [...row].forEach((mark, j) => {\n      const x = c+j;\n      if (mark !== '.' && x >= 0 && x < dest.length) dest[x] = mark;\n    });\n  });\n}\n"
+      },
+      "defects": [
+        {
+          "orientation.mjs": "export function turn(rows) {\n  const bottomUp = rows.slice();\n  return [...rows[0]].map((_, i) => bottomUp.map(row => row[i]).join(''));\n}\n"
+        },
+        {
+          "surface.mjs": "export function paint(cells, image, r, c) {\n  image.forEach((row, i) => {\n    const dest = cells[r+i];\n    if (!dest) return;\n    [...row].forEach((mark, j) => {\n      const x = c+j;\n      if (x >= 0 && x < dest.length) dest[x] = mark;\n    });\n  });\n}\n"
+        },
+        {
+          "surface.mjs": "export function paint(cells, image, r, c) {\n  image.forEach((row, i) => {\n    const dest = cells[r+i];\n    if (!dest) return;\n    [...row].forEach((mark, j) => {\n      const x = c+j;\n      if (mark !== '.' && x > 0 && x < dest.length) dest[x] = mark;\n    });\n  });\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([\"qa\"], [\"qq\"], [\"a\"], [[0,1,0]]);\n  check([\"ca\",\"qb\"], [\"qq\",\"qq\"], [\"ab\",\"c.\"], [[0,0,1]]);\n  check([\"bz\"], [\"zz\"], [\"ab\"], [[0,-1,0]]);\n}\n",
+      "wrong": "export function tests(check) {\n  check([\"qa\"], [\"qq\"], [\"a\"], [[0,1,0]]);\n}\n"
+    },
+    {
+      "id": "listening",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "large",
+      "task": "Score a transcript of channel samples [time, channel, value]. Each sample holds until the next on its channel or the end time, for at most ttl seconds. Input is chronological, with all times between zero and end inclusive. Report [channel, seconds covered, integral of value over covered time] in first appearance order, including channels with zero coverage. The ttl is positive.",
+      "correct": "import { partition } from './channels.mjs';\nimport { integrate } from './meter.mjs';\n\nexport function listening(samples, end, ttl) {\n  const result = [];\n  for (const [id, series] of partition(samples)) {\n    result.push([id, ...integrate(series, end, ttl)]);\n  }\n  return result;\n}\n",
+      "files": {
+        "channels.mjs": "export function partition(samples) {\n  const groups = new Map();\n  for (const [t,id,value] of samples) {\n    if (!groups.has(id)) groups.set(id, []);\n    groups.get(id).push([t,value]);\n  }\n  return groups;\n}\n",
+        "meter.mjs": "export function integrate(series, end, ttl) {\n  let seconds = 0, area = 0;\n  series.forEach(([t,value], i) => {\n    const stop = series[i+1]?.[0] ?? end;\n    const duration = Math.min(ttl, stop - t);\n    seconds += duration;\n    area += duration * value;\n  });\n  return [seconds, area];\n}\n"
+      },
+      "defects": [
+        {
+          "channels.mjs": "export function partition(samples) {\n  const groups = new Map();\n  for (const [t,id,value] of samples) {\n    if (!groups.has(id)) groups.set(id, []);\n    groups.get(id).push([t,value]);\n  }\n  return [...groups].sort();\n}\n"
+        },
+        {
+          "meter.mjs": "export function integrate(series, end, ttl) {\n  let seconds = 0, area = 0;\n  series.forEach(([t,value], i) => {\n    const stop = series[i+1]?.[0] ?? end;\n    const duration = stop - t;\n    seconds += duration;\n    area += duration * value;\n  });\n  return [seconds, area];\n}\n"
+        },
+        {
+          "meter.mjs": "export function integrate(series, end, ttl) {\n  let seconds = 0, area = 0;\n  series.forEach(([t,value], i) => {\n    const stop = series[i+1]?.[0] ?? t;\n    const duration = Math.min(ttl, stop - t);\n    seconds += duration;\n    area += duration * value;\n  });\n  return [seconds, area];\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([[\"x\",2,6]], [[1,\"x\",3]], 3,4);\n  check([[\"z\",4,12],[\"a\",3,0]], [[0,\"z\",2],[1,\"a\",0],[6,\"z\",6]],7,3);\n  check([[\"x\",1,4]], [[2,\"x\",7],[2,\"x\",4]],3,2);\n}\n",
+      "wrong": "export function tests(check) {\n  check([[\"z\",1,1],[\"a\",1,2]], [[0,\"z\",1],[0,\"a\",2]],1,1);\n}\n"
+    },
+    {
+      "id": "edition",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "large",
+      "task": "Apply editorial commands to an initially empty string dictionary. A command is [verb,key,value] for put, [verb,key] for drop or [verb] for begin, commit and cancel. Begin saves a checkpoint. Commit discards the newest checkpoint and cancel restores and removes it. Ignore unmatched commit and cancel. At end cancel all open edits. Return key-value pairs sorted by key (ASCII).",
+      "correct": "import { update, entries } from './copy.mjs';\nimport { checkpoint } from './history.mjs';\n\nexport function edition(commands) {\n  let sheet = new Map();\n  const stack = [];\n  for (const [verb,key,value] of commands) {\n    if (verb === 'put' || verb === 'drop') update(sheet, verb, key, value);\n    else sheet = checkpoint(stack, sheet, verb);\n  }\n  return entries(stack[0] ?? sheet);\n}\n",
+      "files": {
+        "copy.mjs": "export function update(sheet, verb, key, value) {\n  if (verb === 'put') sheet.set(key, value);\n  else sheet.delete(key);\n}\n\nexport function entries(sheet) {\n  return [...sheet].sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0);\n}\n",
+        "history.mjs": "export function checkpoint(stack, sheet, verb) {\n  if (verb === 'begin') stack.push(new Map(sheet));\n  else if (stack.length) {\n    const previous = stack.pop();\n    if (verb === 'cancel') return previous;\n  }\n  return sheet;\n}\n"
+      },
+      "defects": [
+        {
+          "history.mjs": "export function checkpoint(stack, sheet, verb) {\n  if (verb === 'begin') stack.push(sheet);\n  else if (stack.length) {\n    const previous = stack.pop();\n    if (verb === 'cancel') return previous;\n  }\n  return sheet;\n}\n"
+        },
+        {
+          "history.mjs": "export function checkpoint(stack, sheet, verb) {\n  if (verb === 'begin') stack.push(new Map(sheet));\n  else if (stack.length) {\n    const previous = stack.shift();\n    if (verb === 'cancel') return previous;\n  }\n  return sheet;\n}\n"
+        },
+        {
+          "solution.mjs": "import { update, entries } from './copy.mjs';\nimport { checkpoint } from './history.mjs';\n\nexport function edition(commands) {\n  let sheet = new Map();\n  const stack = [];\n  for (const [verb,key,value] of commands) {\n    if (verb === 'put' || verb === 'drop') update(sheet, verb, key, value);\n    else sheet = checkpoint(stack, sheet, verb);\n  }\n  return entries(sheet);\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([[\"a\",\"1\"]], [[\"put\",\"a\",\"1\"]]);\n  check([[\"a\",\"1\"]], [[\"put\",\"a\",\"1\"],[\"begin\"],[\"drop\",\"a\"],[\"begin\"],[\"put\",\"b\",\"2\"],[\"commit\"],[\"cancel\"]]);\n  check([], [[\"begin\"],[\"put\",\"b\",\"3\"]]);\n}\n",
+      "wrong": "export function tests(check) {\n  check([], [[\"begin\"],[\"put\",\"a\",\"x\"],[\"cancel\"]]);\n}\n"
+    },
+    {
+      "id": "runoff",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "large",
+      "task": "Count ranked ballots over the given unique candidate names. Each ballot lists a subset in preference order. In each round count the highest remaining choice on each ballot. An absolute majority of active ballots wins. Otherwise remove the last candidate in the original list among those with the fewest votes. Return [winner, elimination order], using null when no active ballots remain.",
+      "correct": "import { tally } from './ballots.mjs';\nimport { decide } from './round.mjs';\n\nexport function runoff(names, ballots) {\n  const live = new Set(names);\n  const removed = [];\n  while (live.size) {\n    const [counts, total] = tally(live, ballots);\n    if (!total) break;\n    const [winner, low] = decide(counts, total);\n    if (winner !== null) return [winner, removed];\n    live.delete(low);\n    removed.push(low);\n  }\n  return [null, removed];\n}\n",
+      "files": {
+        "ballots.mjs": "export function tally(live, ballots) {\n  const counts = new Map([...live].map(name => [name,0]));\n  let total = 0;\n  for (const ballot of ballots) {\n    const first = ballot.find(name => live.has(name));\n    if (first === undefined) continue;\n    counts.set(first, counts.get(first)+1);\n    total++;\n  }\n  return [counts, total];\n}\n",
+        "round.mjs": "export function decide(counts, total) {\n  let fewest = Infinity, low = null;\n  for (const [name,n] of counts) {\n    if (n > total / 2) return [name, null];\n    if (n <= fewest) {\n      low = name;\n      fewest = n;\n    }\n  }\n  return [null, low];\n}\n"
+      },
+      "defects": [
+        {
+          "ballots.mjs": "export function tally(live, ballots) {\n  const counts = new Map([...live].map(name => [name,0]));\n  let total = 0;\n  for (const ballot of ballots) {\n    const first = ballot.find(name => live.has(name));\n    if (first === undefined) continue;\n    counts.set(first, counts.get(first)+1);\n    total++;\n  }\n  return [counts, ballots.length];\n}\n"
+        },
+        {
+          "round.mjs": "export function decide(counts, total) {\n  let fewest = Infinity, low = null;\n  for (const [name,n] of counts) {\n    if (n > total / 2) return [name, null];\n    if (n < fewest) {\n      low = name;\n      fewest = n;\n    }\n  }\n  return [null, low];\n}\n"
+        },
+        {
+          "round.mjs": "export function decide(counts, total) {\n  let fewest = Infinity, low = null;\n  for (const [name,n] of counts) {\n    if (n >= total / 2) return [name, null];\n    if (n <= fewest) {\n      low = name;\n      fewest = n;\n    }\n  }\n  return [null, low];\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([\"a\",[]], [\"a\"], [[\"a\"]]);\n  check([\"b\",[\"c\",\"a\"]], [\"b\",\"a\",\"c\"], [[\"a\"],[\"b\"],[\"c\",\"a\"],[\"b\"]]);\n  check([\"y\",[]], [\"x\",\"y\"], [[],[\"y\"],[]]);\n}\n",
+      "wrong": "export function tests(check) {\n  check([\"y\",[]], [\"x\",\"y\"], [[],[\"y\"],[]]);\n}\n"
+    },
+    {
+      "id": "teleprinter",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "large",
+      "task": "Read a byte stream. A byte 255 starts a new frame and ends the preceding one. In a frame, 254 followed by a non-marker byte quotes that byte XOR 32. Ignore bytes before the first marker. Discard frames with incomplete escapes or without a valid last byte equal to the sum of the preceding decoded bytes modulo 256. Return valid payloads, including empty ones.",
+      "correct": "import { frames } from './stream.mjs';\nimport { decode, valid } from './protocol.mjs';\n\nexport function teleprinter(bytes) {\n  const payloads = [];\n  for (const frame of frames(bytes)) {\n    const packet = decode(frame);\n    if (packet && valid(packet)) payloads.push(packet.slice(0,-1));\n  }\n  return payloads;\n}\n",
+      "files": {
+        "stream.mjs": "export function* frames(bytes) {\n  let frame = null;\n  for (const byte of bytes) {\n    if (byte === 255) {\n      if (frame) yield frame;\n      frame = [];\n    } else if (frame) frame.push(byte);\n  }\n  if (frame) yield frame;\n}\n",
+        "protocol.mjs": "export function decode(raw) {\n  const bytes = [];\n  for (let i = 0; i < raw.length; i++) {\n    if (raw[i] !== 254) bytes.push(raw[i]);\n    else {\n      if (++i === raw.length) return null;\n      bytes.push(raw[i] ^ 32);\n    }\n  }\n  return bytes;\n}\n\nexport function valid(bytes) {\n  const sum = bytes.slice(0,-1).reduce((a,b) => a+b, 0);\n  return bytes.at(-1) === sum % 256;\n}\n"
+      },
+      "defects": [
+        {
+          "stream.mjs": "export function* frames(bytes) {\n  let frame = [];\n  for (const byte of bytes) {\n    if (byte === 255) {\n      if (frame) yield frame;\n      frame = [];\n    } else if (frame) frame.push(byte);\n  }\n  if (frame) yield frame;\n}\n"
+        },
+        {
+          "protocol.mjs": "export function decode(raw) {\n  const bytes = [];\n  for (let i = 0; i < raw.length; i++) {\n    if (raw[i] !== 254) bytes.push(raw[i]);\n    else {\n      if (++i === raw.length) return null;\n      bytes.push(raw[i]);\n    }\n  }\n  return bytes;\n}\n\nexport function valid(bytes) {\n  const sum = bytes.slice(0,-1).reduce((a,b) => a+b, 0);\n  return bytes.at(-1) === sum % 256;\n}\n"
+        },
+        {
+          "protocol.mjs": "export function decode(raw) {\n  const bytes = [];\n  for (let i = 0; i < raw.length; i++) {\n    if (raw[i] !== 254) bytes.push(raw[i]);\n    else {\n      if (++i === raw.length) return null;\n      bytes.push(raw[i] ^ 32);\n    }\n  }\n  return bytes;\n}\n\nexport function valid(bytes) {\n  const sum = bytes.slice(0,-1).reduce((a,b) => a+b, 0);\n  return bytes.at(-1) === sum;\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([[1]], [255,1,1]);\n  check([[],[222,50]], [0,255,0,255,254,254,50,16,255,23,254]);\n  check([], [255,7,8]);\n}\n",
+      "wrong": "export function tests(check) {\n  check([[]], [0,255,0]);\n}\n"
+    },
+    {
+      "id": "clearance",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "large",
+      "task": "A store lists files as [name, block IDs] and block sizes as a dictionary. Files have distinct names and may reference a block more than once. Given names to delete, report [bytes freed, sorted IDs freed]. A block is freed if it was referenced and loses its last reference. Ignore unknown names. IDs are ASCII strings.",
+      "correct": "import { references } from './blocks.mjs';\nimport { released } from './difference.mjs';\n\nexport function clearance(files, sizes, remove) {\n  const before = references(files);\n  const deleted = new Set(remove);\n  const after = references(files.filter(([name]) => !deleted.has(name)));\n  const ids = released(before, after);\n  return [ids.reduce((sum,id) => sum + sizes[id], 0), ids];\n}\n",
+      "files": {
+        "blocks.mjs": "export function references(files) {\n  const found = new Set();\n  for (const [,blocks] of files) {\n    for (const id of blocks) found.add(id);\n  }\n  return found;\n}\n",
+        "difference.mjs": "export function released(before, after) {\n  const missing = [];\n  for (const id of before) {\n    if (!after.has(id)) missing.push(id);\n  }\n  return missing.sort();\n}\n"
+      },
+      "defects": [],
+      "refactors": [
+        {
+          "blocks.mjs": "export function references(files) {\n  const found = new Set();\n  for (const [,blocks] of files) {\n    blocks.forEach(id => found.add(id));\n  }\n  return found;\n}\n"
+        },
+        {
+          "difference.mjs": "export function released(before, after) {\n  return [...before].filter(id => !after.has(id)).sort();\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([0,[]], [[\"x\",[\"a\"]],[\"y\",[\"a\"]]], {a:5}, [\"x\"]);\n  check([9,[\"a\",\"b\"]], [[\"x\",[\"b\",\"b\",\"a\"]]], {a:5,b:4,c:7}, [\"x\",\"z\"]);\n}\n",
+      "wrong": "export function tests(check) {\n  check([5,[\"a\"]], [[\"x\",[\"a\"]],[\"y\",[\"a\"]]], {a:5}, [\"x\"]);\n}\n"
+    },
+    {
+      "id": "marquee",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "large",
+      "task": "An event repeats every p days starting on day s through day e inclusive. Skip listed holidays. A dictionary maps some original days to replacement days. Apply replacements once, after holiday removal. Count events landing in the inclusive display window [lo, hi], merging collisions. Return [day, count] rows in numeric order. Days are integer numbers, p is a positive integer.",
+      "correct": "import { dates } from './calendar.mjs';\nimport { display } from './agenda.mjs';\n\nexport function marquee(s, e, p, holidays, moves, lo, hi) {\n  const slots = new Map();\n  for (const day of dates(s,e,p,new Set(holidays))) {\n    const actual = moves[day] ?? day;\n    slots.set(actual, (slots.get(actual) ?? 0) + 1);\n  }\n  return display(slots, lo, hi);\n}\n",
+      "files": {
+        "calendar.mjs": "export function* dates(s,e,p,closed) {\n  for (let day = s; day <= e; day += p) {\n    if (!closed.has(day)) yield day;\n  }\n}\n",
+        "agenda.mjs": "export function display(slots, lo, hi) {\n  return [...slots.entries()]\n    .filter(([day]) => day >= lo && day <= hi)\n    .sort(([a],[b]) => a-b);\n}\n"
+      },
+      "defects": [
+        {
+          "calendar.mjs": "export function* dates(s,e,p,closed) {\n  for (let day = s; day < e; day += p) {\n    if (!closed.has(day)) yield day;\n  }\n}\n"
+        },
+        {
+          "solution.mjs": "import { dates } from './calendar.mjs';\nimport { display } from './agenda.mjs';\n\nexport function marquee(s, e, p, holidays, moves, lo, hi) {\n  const slots = new Map();\n  for (const day of dates(s,e,p,new Set(holidays))) {\n    const actual = moves[day] || day;\n    slots.set(actual, (slots.get(actual) ?? 0) + 1);\n  }\n  return display(slots, lo, hi);\n}\n"
+        },
+        {
+          "agenda.mjs": "export function display(slots, lo, hi) {\n  return [...slots.entries()]\n    .filter(([day]) => day >= lo && day <= hi)\n    .sort();\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([[1,1]], 1,2,3,[],{},1,2);\n  check([[0,2],[2,1],[10,1]], 0,10,2,[4,6],{8:0},0,10);\n  check([[6,1]], 1,4,1,[2],{1:6,2:6},5,7);\n}\n",
+      "wrong": "export function tests(check) {\n  check([[1,1],[2,1]], 1,2,1,[],{},1,2);\n}\n"
+    },
+    {
+      "id": "grinder",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "large",
+      "task": "Process a batch of nonnegative integer samples with a symmetric odd-length integer filter. For each position, center the filter there, repeat endpoint samples beyond the data, and sum products. Divide by a positive gain divisor, round to the nearest integer with ties away from zero and saturate to signed eight-bit range. Return the output array.",
+      "correct": "import { convolve } from './filter.mjs';\nimport { quantize } from './levels.mjs';\n\nexport function grinder(data, kernel, divisor) {\n  return data.map((_, i) => {\n    const sum = convolve(data, kernel, i);\n    return quantize(sum, divisor);\n  });\n}\n",
+      "files": {
+        "filter.mjs": "function sample(data, i) {\n  return data[Math.min(data.length-1, Math.max(0, i))];\n}\n\nexport function convolve(data, kernel, center) {\n  const left = center - Math.floor(kernel.length / 2);\n  return kernel.reduce((total,w,i) => total + w * sample(data, left+i), 0);\n}\n",
+        "levels.mjs": "export function quantize(sum, divisor) {\n  const value = Math.round(Math.abs(sum) / divisor) * Math.sign(sum);\n  return Math.max(-128, Math.min(127, value)) || 0;\n}\n"
+      },
+      "defects": [
+        {
+          "filter.mjs": "function sample(data, i) {\n  return data[i] ?? 0;\n}\n\nexport function convolve(data, kernel, center) {\n  const left = center - Math.floor(kernel.length / 2);\n  return kernel.reduce((total,w,i) => total + w * sample(data, left+i), 0);\n}\n"
+        },
+        {
+          "levels.mjs": "export function quantize(sum, divisor) {\n  const value = Math.round(sum / divisor);\n  return Math.max(-128, Math.min(127, value)) || 0;\n}\n"
+        },
+        {
+          "levels.mjs": "export function quantize(sum, divisor) {\n  const value = Math.round(Math.abs(sum) / divisor) * Math.sign(sum);\n  return Math.max(-127, Math.min(127, value)) || 0;\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([2], [4], [1], 2);\n  check([-2], [1], [-1,-1,-1], 2);\n  check([127,-128,127], [200,0,200], [-1,2,-1], 1);\n}\n",
+      "wrong": "export function tests(check) {\n  check([3], [1], [1,1,1], 1);\n}\n"
+    },
+    {
+      "id": "pressroom",
+      "role": "tester",
+      "language": "js",
+      "skill": "test",
+      "size": "large",
+      "task": "Arrange a list of page labels for folded booklets of at most k sheets each. Each sheet holds four pages. Take up to 4k labels per booklet in order and pad only to the next multiple of four with nulls. Output a flat list of sheets from outermost to innermost for each booklet. Each sheet lists front left, front right, back left, back right. Put the last and first remaining pages on the front and the second and penultimate pages on the back. k is positive.",
+      "correct": "import { booklets } from './binding.mjs';\nimport { impose } from './duplex.mjs';\n\nexport function pressroom(labels, k) {\n  const result = [];\n  for (const block of booklets(labels, k)) {\n    result.push(...impose(block));\n  }\n  return result;\n}\n",
+      "files": {
+        "binding.mjs": "export function* booklets(labels, k) {\n  const size = 4 * k;\n  for (let i = 0; i < labels.length; i += size) {\n    const pages = labels.slice(i, i + size);\n    while (pages.length % 4) pages.push(null);\n    yield pages;\n  }\n}\n",
+        "duplex.mjs": "export function impose(pages) {\n  const sheets = [];\n  for (let left = 0; left < pages.length / 2; left += 2) {\n    const right = pages.length - 1 - left;\n    sheets.push([pages[right], pages[left], pages[left+1], pages[right-1]]);\n  }\n  return sheets;\n}\n"
+      },
+      "defects": [
+        {
+          "binding.mjs": "export function* booklets(labels, k) {\n  const size = 4;\n  for (let i = 0; i < labels.length; i += size) {\n    const pages = labels.slice(i, i + size);\n    while (pages.length % 4) pages.push(null);\n    yield pages;\n  }\n}\n"
+        },
+        {
+          "binding.mjs": "export function* booklets(labels, k) {\n  const size = 4 * k;\n  for (let i = 0; i < labels.length; i += size) {\n    const pages = labels.slice(i, i + size);\n    while (pages.length < size) pages.push(null);\n    yield pages;\n  }\n}\n"
+        },
+        {
+          "duplex.mjs": "export function impose(pages) {\n  const sheets = [];\n  for (let left = 0; left < pages.length / 2; left += 2) {\n    const right = pages.length - 1 - left;\n    sheets.push([pages[right], pages[left], pages[right-1], pages[left+1]]);\n  }\n  return sheets;\n}\n"
+        }
+      ],
+      "answer": "export function tests(check) {\n  check([[4,1,2,3]], [1,2,3,4], 1);\n  check([[null,1,2,null],[6,3,4,5]], [1,2,3,4,5,6], 2);\n  check([[8,1,2,7],[6,3,4,5],[null,9,null,null]], [1,2,3,4,5,6,7,8,9], 2);\n}\n",
+      "wrong": "export function tests(check) {\n  check([[8,1,2,7],[6,3,4,5]], [1,2,3,4,5,6,7,8], 2);\n}\n"
     }
   ]
 }

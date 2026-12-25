@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-LEDGER build: fixture JSONL into records.db, compared row by row.
+//! Build: fixture JSONL into records.db, compared row by row.
 use aeon::ledger::db;
 use rusqlite::Connection;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::{fs, path::Path};
 
-fn root(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("aeon-ledger-db-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+fn root(name: &str) -> aeon::scratch::Scratch {
+    let dir = aeon::scratch::test_dir(&format!("ledger-db-{name}"));
     fs::create_dir_all(aeon::store::ledger_dir(&dir)).unwrap();
     for f in ["a.jsonl", "b.jsonl"] {
         fs::copy(
@@ -55,7 +51,6 @@ fn every_record_is_a_row_or_a_skip() {
         "skip|Text(\"b.jsonl\")|Integer(6)|Text(\"no run_id: -\")",
     ];
     assert_eq!(got, want);
-    let _ = fs::remove_dir_all(&r);
 }
 
 #[test]
@@ -76,5 +71,4 @@ fn rebuilds_are_identical_and_lose_nothing() {
         assert_eq!(n, 0);
     }
     drop(conn);
-    let _ = fs::remove_dir_all(&r);
 }

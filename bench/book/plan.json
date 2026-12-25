@@ -2,8 +2,12 @@
   "seed": 952,
   "cutoff": "2026-06-30",
   "cells": {
+    "orchestrator/planning/S1": 60,
+    "orchestrator/planning/S2": 60,
+    "orchestrator/planning/S3": 60,
     "coder/conform/S1": 120,
     "coder/conform/S2": 80,
+    "coder/conform/S3": 40,
     "coder/feature/S2": 100,
     "coder/feature/S3": 80,
     "coder/feature/S4": 40,

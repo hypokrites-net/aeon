@@ -27,8 +27,8 @@ fn public_commands_and_actions() {
     assert!(script.contains("\n  compdef _aeon aeon\n"));
     let top = candidates(&script, "CURRENT == 2");
     for command in [
-        "-h", "--help", "top", "run", "runs", "watch", "stop", "mcp", "sessions", "export",
-        "history", "profile", "tune", "dispatch",
+        "-h", "--help", "top", "run", "runs", "watch", "stop", "freeze", "resume", "halt", "slow",
+        "priority", "mcp", "sessions", "export", "history", "profile", "tune", "dispatch",
     ] {
         assert!(top.contains(&command), "{command}");
     }
@@ -105,10 +105,30 @@ fn flags_are_scoped_to_the_documented_action() {
     assert!(!candidates(&script, "    bench\\ report)").contains(&"--roster"));
 }
 
+/// The book's guide shows commands that the command line takes.
+#[test]
+fn the_guide_of_the_book_is_accepted() {
+    let guide = include_str!("../bench/book/README.md");
+    let lines: Vec<_> = guide.lines().filter(|l| l.starts_with("aeon ")).collect();
+    assert!(lines.iter().any(|l| l.contains("bench book add")));
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("bench run") && l.contains("--book"))
+    );
+    for line in lines {
+        let mut words = line.split_whitespace().skip(1).map(OsString::from);
+        let name = words.next().unwrap();
+        let args: Vec<_> = words.collect();
+        let said = completions::read(name.to_str().unwrap(), &args);
+        assert!(said.is_ok(), "{line}: {said:?}");
+    }
+}
+
 #[test]
 fn parser_checks_options_but_leaves_values_and_child_arguments_alone() {
     let valid = |name, args: &str| {
-        completions::validate(
+        completions::read(
             name,
             &args
                 .split_whitespace()
@@ -142,7 +162,7 @@ fn bench_run_accepts_the_tune_flags_on_the_command_line() {
     .iter()
     .map(OsString::from)
     .collect();
-    assert_eq!(completions::validate("bench", &args), Ok(()));
+    assert!(completions::read("bench", &args).is_ok());
 }
 
 #[test]
@@ -153,7 +173,7 @@ fn dispatch_is_completed_and_validated() {
         assert!(flags.contains(&flag), "{flag}");
     }
     let ok: Vec<OsString> = ["--agent", "codex", "--dry-run"].map(OsString::from).into();
-    assert!(completions::validate("dispatch", &ok).is_ok());
+    assert!(completions::read("dispatch", &ok).is_ok());
     let bad: Vec<OsString> = ["--schedule"].map(OsString::from).into();
-    assert!(completions::validate("dispatch", &bad).is_err());
+    assert!(completions::read("dispatch", &bad).is_err());
 }

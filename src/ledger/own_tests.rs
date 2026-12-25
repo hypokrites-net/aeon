@@ -1,20 +1,49 @@
+use super::run::{folder, smf_lines};
 use super::*;
 use crate::ledger::db;
+use crate::protocol::{a2a, cdevents};
+use chrono::{DateTime, Utc};
+use rusqlite::types::Value as Sql;
+use serde_json::json;
 use std::fs;
+
+type Time = DateTime<Utc>;
+
+/// The day's counts as the header shows them.
+fn day(root: &Path, now: Time) -> Option<String> {
+    let strikes = crate::strike::Strikes::load(root).unwrap();
+    Some(shown(&facts(root)?, now, &strikes))
+}
+
+fn shown(facts: &Facts, now: Time, strikes: &crate::strike::Strikes) -> String {
+    let words = facts.split(strikes).day(now).words().into_iter();
+    words.map(|(_, word)| word).collect::<Vec<_>>().join("  ")
+}
+
+#[test]
+fn background_work_that_panics_lets_the_next_begin() {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let held = crate::Busy::take(&BUSY).unwrap();
+    assert!(crate::Busy::take(&BUSY).is_none());
+    let work = std::panic::AssertUnwindSafe(move || {
+        let _held = held;
+        panic!("on purpose");
+    });
+    assert!(std::panic::catch_unwind(work).is_err());
+    assert!(crate::Busy::take(&BUSY).is_some());
+}
 
 /// The event shapes of 2026-12-21, frozen, with invented runs: `r1` was
 /// started twice under one run ID and landed, `r2` failed, `r3` still runs,
 /// `r4` ended with no outcome, `r5` was rejected, `r6` is known only by its
-/// landing, T906 landed without a run ID.
+/// landing, and one task landed without a run ID.
 const LOG: &str = include_str!("../../tests/fixtures/own-events.jsonl");
 const NOON: &str = "2026-12-10T20:00:00Z";
 
-struct Root(PathBuf);
+struct Root(crate::scratch::Scratch);
 impl Root {
     fn new(name: &str, log: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("aeon-own-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::scratch::test_dir(&format!("own-{name}"));
         fs::write(dir.join("events.jsonl"), log).unwrap();
         Root(dir)
     }
@@ -41,11 +70,6 @@ impl Root {
     }
     fn all(&self) -> Vec<String> {
         all(&self.conn())
-    }
-}
-impl Drop for Root {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -120,13 +144,13 @@ fn a_backfill_gives_each_run_one_row_and_guesses_nothing() {
     assert_eq!(
         s.list("SELECT run_id, task, project, agent, model, sent FROM dispatch ORDER BY 1"),
         [
-            "r1 T900 Zeta Alpha alpha-2 2026-12-10T18:00:00.000Z",
-            "r2 T901 Xiu Beta - 2026-12-10T18:01:00.000Z",
-            "r3 T902 Zeta Alpha - 2026-12-10T18:20:00.000Z",
-            "r4 T903 Xiu Beta - 2026-12-10T18:21:00.000Z",
-            "r5 T904 Zeta Alpha - 2026-12-10T18:22:00.000Z",
-            "r6 T905 Zeta Gamma - -",
-            "task:T906 T906 Zeta Gamma - -",
+            "r1 T900 Kite Alpha alpha-2 2026-12-10T18:00:00.000Z",
+            "r2 T901 Reef Beta - 2026-12-10T18:01:00.000Z",
+            "r3 T902 Kite Alpha - 2026-12-10T18:20:00.000Z",
+            "r4 T903 Reef Beta - 2026-12-10T18:21:00.000Z",
+            "r5 T904 Kite Alpha - 2026-12-10T18:22:00.000Z",
+            "r6 T905 Kite Gamma - -",
+            "task:T906 T906 Kite Gamma - -",
         ]
     );
     assert_eq!(
@@ -154,8 +178,8 @@ fn a_backfill_gives_each_run_one_row_and_guesses_nothing() {
     assert_eq!(
         s.list("SELECT run_id, repo, commit_id, ts, lines_added FROM landing ORDER BY 1"),
         [
-            "r1 work/zeta - 2026-12-10T19:00:00.000Z -",
-            "r6 work/zeta - 2026-12-10T19:02:00.000Z -",
+            "r1 work/kite - 2026-12-10T19:00:00.000Z -",
+            "r6 work/kite - 2026-12-10T19:02:00.000Z -",
             "task:T906 - - 2026-12-10T19:03:00.000Z -",
         ]
     );
@@ -208,7 +232,7 @@ fn an_interrupted_pass_continues_where_it_was_committed() {
     let tx = conn.transaction().unwrap();
     migrate(&tx).unwrap();
     let (touched, read) = step(&tx, &log(&s.0), part).unwrap().unwrap();
-    super::super::cost::refresh(&tx, &s.0, &touched).unwrap();
+    super::super::cost::refresh(&tx, &s.0, &touched, &Default::default()).unwrap();
     tx.commit().unwrap();
     assert!(read > 0 && read < LOG.lines().count());
     drop(conn);
@@ -271,7 +295,7 @@ fn a_run_in_both_sources_is_one_row_with_the_records_values() {
         );
         assert_eq!(
             s.list("SELECT repo, commit_id, ts, lines_added FROM landing WHERE run_id = 'r1'"),
-            ["work/zeta c900 2026-12-10T18:59:59Z 28"]
+            ["work/kite c900 2026-12-10T18:59:59Z 28"]
         );
         // One verdict, and the landing the records have is not added again.
         assert_eq!(
@@ -301,7 +325,7 @@ fn a_run_in_both_sources_is_one_row_with_the_records_values() {
     assert_eq!(s.all(), added, "added to or built whole: the same rows");
 
     // What the reports replay counts each run once as well.
-    let records = crate::report::hourly::read_records(&s.0).unwrap();
+    let records = crate::report::hourly::read_records(&s.0).unwrap().unwrap();
     let of = |run: &str, event: &str| -> Vec<&Value> {
         records
             .iter()
@@ -510,7 +534,7 @@ fn a_dispatchers_landing_call_fills_the_landing_and_its_cost() {
     s.catch_up();
     let mut req = dispatch::EventRequest {
         kind: "change.merged".into(),
-        task: "T903::Xiu".into(),
+        task: "T903::Reef".into(),
         run: Some("r4".into()),
         ..Default::default()
     };
@@ -566,6 +590,293 @@ fn a_dispatchers_landing_call_fills_the_landing_and_its_cost() {
     );
 }
 
+/// A name, who reviewed it, and a landing that is told hours later.
+#[test]
+fn an_event_names_the_run_its_reviewer_and_when_it_landed() {
+    use crate::protocol::{bus::EventLog, dispatch};
+    let s = Root::new("told-later", LOG);
+    let now: Time = "2026-12-11T09:00:00Z".parse().unwrap();
+    let rejected = json!({"customData": {"liminal.reason": "rejected"}});
+    s.append(&event(
+        cdevents::CHANGE_ABANDONED,
+        "r4",
+        "T903",
+        "2026-12-10T22:00:00Z",
+        rejected,
+    ));
+    s.catch_up();
+    let before = s
+        .list("SELECT state FROM own_run ORDER BY run_id")
+        .join("\n");
+    for new in ["title", "reviewer", "\"at\""] {
+        assert!(!before.contains(new), "an old run is kept as it was: {new}");
+    }
+    let mut req = dispatch::EventRequest {
+        kind: "change.merged".into(),
+        task: "T903::Reef".into(),
+        run: Some("r4".into()),
+        ..Default::default()
+    };
+    req.title("tide tables").unwrap();
+    req.reviewer("Marlin").unwrap();
+    req.at("2026-12-10T21:30:00+01:00").unwrap();
+    let clock = Box::new(|| "2026-12-11T08:00:00.000Z".into());
+    let kept = dispatch::event(&req, vec![Box::new(EventLog(log(&s.0)))], clock).unwrap();
+    assert_eq!(kept["time"], "2026-12-11T08:00:00.000Z");
+    assert_eq!(
+        kept["data"]["customData"]["liminal.at"],
+        "2026-12-10T20:30:00Z"
+    );
+    let from_log = facts_of(&runs(&crate::protocol::bus::read_log(&log(&s.0)).unwrap()));
+    s.catch_up();
+    // It is the newest word, though the rejection came after the landing.
+    let row = "SELECT o.status, o.decided, l.ts FROM output o JOIN landing l USING (run_id)
+               WHERE run_id = 'r4'";
+    let at = "2026-12-10T20:30:00.000Z";
+    assert_eq!(s.list(row), [format!("landed {at} {at}")]);
+    let added = s.all();
+    super::super::cost::build(&s.0).unwrap();
+    assert_eq!(s.all(), added, "added to or built whole: the same rows");
+    let mut records = Vec::new();
+    merge(&mut records, &s.0);
+    let landed = |r: &&Value| r["run_id"] == "r4" && r["result"] == "landed";
+    let landed = records.iter().find(landed).unwrap();
+    for (key, value) in [
+        ("ts", at),
+        ("reported", "2026-12-11T08:00:00.000Z"),
+        ("reviewer", "Marlin"),
+        ("title", "tide tables"),
+    ] {
+        assert_eq!(landed[key], value, "{key}");
+    }
+    // It counts on the day it landed, not on the one it was told.
+    let strikes = crate::strike::Strikes::load(&s.0).unwrap();
+    for facts in [facts(&s.0).unwrap(), from_log] {
+        let day = |now| shown(&facts, now, &strikes);
+        assert!(day(now).starts_with("landed 0  "), "{}", day(now));
+        let eve = now - chrono::Duration::days(1);
+        assert!(day(eve).starts_with("landed 4  "), "{}", day(eve));
+    }
+    let r = &strikes.feedback.runs["r4"];
+    assert_eq!(
+        (&r["reviewed"], &r["title"]),
+        (&json!("Marlin"), &json!("tide tables"))
+    );
+}
+
+/// The newest word counts, whatever time it tells of, and adds to the last.
+#[test]
+fn what_is_told_of_a_run_in_several_events_is_one_answer_everywhere() {
+    use crate::protocol::{bus::EventLog, dispatch};
+    let s = Root::new("told-often", LOG);
+    s.records(&imported());
+    super::super::cost::build(&s.0).unwrap();
+    let tell = |kind: &str, run: &str, said: &str, more: [&str; 3]| {
+        let mut req = dispatch::EventRequest {
+            kind: kind.into(),
+            task: "T9".into(),
+            run: Some(run.into()),
+            ..Default::default()
+        };
+        let [reviewer, at, commit] = more;
+        if !reviewer.is_empty() {
+            req.reviewer(reviewer).unwrap();
+        }
+        if !at.is_empty() {
+            req.at(at).unwrap();
+        }
+        if !commit.is_empty() {
+            req.change("commit", commit.into());
+        }
+        req.detail.reason = kind.ends_with("abandoned").then(|| "rejected".into());
+        let said = said.to_owned();
+        let clock = Box::new(move || said.clone());
+        dispatch::event(&req, vec![Box::new(EventLog(log(&s.0)))], clock).unwrap();
+    };
+    let known = || {
+        s.catch_up();
+        let strikes = crate::strike::Strikes::load(&s.0).unwrap();
+        move |run: &str, key: &str| strikes.feedback.runs[run][key].clone()
+    };
+    // The records held it at 18:50, before anybody told that it had landed.
+    let early = "2026-12-10T18:40:00.000Z";
+    let merged = "change.merged";
+    tell(merged, "r5", "2026-12-10T20:00:00.000Z", ["", early, ""]);
+    s.catch_up();
+    assert_eq!(
+        s.list("SELECT status, decided FROM output WHERE run_id = 'r5'"),
+        [format!("landed {early}")]
+    );
+    let mut records = imported();
+    merge(&mut records, &s.0);
+    let results = records.iter().filter(|r| r["run_id"] == "r5");
+    let results: Vec<_> = results.filter_map(|r| r["result"].as_str()).collect();
+    assert_eq!(results, ["held", "landed"]);
+    let (ledger, _) = crate::history::storage::read_ledger(&s.0).unwrap();
+    assert_eq!(ledger.runs["r5"]["outcome"]["result"], "landed");
+    let rejected = ["Kelp", "", ""];
+    tell(
+        "change.abandoned",
+        "r4",
+        "2026-12-10T20:30:00.000Z",
+        rejected,
+    );
+    assert_eq!(known()("r4", "reviewed"), "Kelp");
+    // Of several reviews the last one, in whatever order their IDs stand.
+    for i in 0..8 {
+        let at = format!("2026-12-10T21:0{i}:00.000Z");
+        tell("change.reviewed", "r6", &at, [&format!("Coral{i}"), "", ""]);
+    }
+    assert_eq!(known()("r6", "reviewed"), "Coral7");
+    // A second word on a landing leaves what it does not say; another commit
+    // is another landing.
+    let at = "2026-12-10T22:00:00.000Z";
+    let landing = || s.list("SELECT ts FROM landing WHERE run_id = 'r6'");
+    tell(
+        merged,
+        "r6",
+        "2026-12-10T23:00:00.000Z",
+        ["Marlin", at, "8096079"],
+    );
+    tell(merged, "r6", "2026-12-10T23:10:00.000Z", ["", "", ""]);
+    tell(
+        merged,
+        "r6",
+        "2026-12-10T23:20:00.000Z",
+        ["", "", "8096079aa"],
+    );
+    assert_eq!(known()("r6", "reviewed"), "Marlin");
+    assert_eq!(landing(), [at]);
+    tell(
+        merged,
+        "r6",
+        "2026-12-10T23:30:00.000Z",
+        ["", "", "1234567"],
+    );
+    assert_eq!(known()("r6", "reviewed"), "Coral7");
+    assert_eq!(landing(), ["2026-12-10T23:30:00.000Z"]);
+}
+
+/// One rule for the tables, the events and the list of what ended.
+#[test]
+fn a_run_failed_when_that_was_decided_or_else_when_it_ended_with_an_error() {
+    let at = "2026-12-10T18:00:00Z";
+    let end = |id: &str, more: Value| {
+        let mut end = json!({"event": "end", "run_id": id, "agent": "Alpha", "ts": at});
+        let fields = end.as_object_mut().unwrap();
+        fields.extend(more.as_object().unwrap().clone());
+        end
+    };
+    let decided = |id: &str, result: &str| json!({"event": "outcome", "run_id": id, "ts": at, "result": result});
+    let (mut lines, mut want) = (Vec::new(), vec!["e"]);
+    for (id, more, result, failed) in [
+        ("error", json!({"exit": 1}), None, true),
+        (
+            "error-told",
+            json!({"exit": 1, "cause": "failed"}),
+            None,
+            true,
+        ),
+        ("time", json!({"cause": "timeout"}), None, true),
+        ("well", json!({"exit": 0}), None, false),
+        (
+            "idle",
+            json!({"exit": 0, "cause": "no change"}),
+            None,
+            false,
+        ),
+        ("open", json!({"cause": "unknown"}), None, false),
+        ("gone", json!({"exit": 1, "cause": "lost"}), None, false),
+        (
+            "halted",
+            json!({"exit": 1, "cause": "stopped"}),
+            None,
+            false,
+        ),
+        (
+            "canceled",
+            json!({"exit": 1, "finish_reason": "canceled"}),
+            None,
+            false,
+        ),
+        ("checked", json!({"exit": 1, "pass": true}), None, false),
+        ("unfit", json!({"exit": 0, "pass": false}), None, true),
+        ("judged", json!({"exit": 0}), Some("failed"), true),
+        ("dropped", json!({"exit": 0}), Some("dropped"), true),
+        ("held", json!({"exit": 1}), Some("held"), false),
+        ("rejected", json!({"exit": 1}), Some("rejected"), false),
+        ("replaced", json!({"exit": 1}), Some("superseded"), false),
+        ("landed", json!({"exit": 1}), Some("landed"), false),
+    ] {
+        lines.push(end(id, more));
+        lines.extend(result.map(|r| decided(id, r)));
+        want.extend(failed.then_some(id));
+    }
+    let s = Root::new("failed", "");
+    s.records(&lines);
+    super::super::cost::build(&s.0).unwrap();
+    s.append(&status("e", "T1", at, "SUBMITTED", json!({})));
+    s.append(&status("e", "T1", at, "FAILED", json!({"liminal.exit": 2})));
+    s.catch_up();
+    let facts = facts(&s.0).unwrap();
+    let strikes = crate::strike::Strikes::load(&s.0).unwrap();
+    want.sort_unstable();
+    let split = facts.split(&strikes);
+    let failed = split.of(Outcome::Failed).unwrap().iter();
+    let mut failed: Vec<_> = failed.map(|at| facts.runs[at.run].id.as_str()).collect();
+    failed.sort_unstable();
+    assert_eq!(failed, want);
+    assert_eq!(split.of(Outcome::Lost).unwrap().len(), 1);
+    // Each stands in one list at most.
+    assert_eq!(split.of(Outcome::Landed).unwrap().len(), 1);
+    // A decision of later takes its place, on the day it was made.
+    lines.push(
+        json!({"event": "outcome", "run_id": "error", "result": "failed",
+        "ts": "2026-12-11T18:00:00Z"}),
+    );
+    s.records(&lines);
+    super::super::cost::build(&s.0).unwrap();
+    let next = "2026-12-11T20:00:00Z".parse().unwrap();
+    assert_eq!(day(&s.0, next).unwrap(), "landed 0  failed 1");
+}
+
+/// The watchdog's stop ends as canceled too, but its record says a timeout.
+#[test]
+fn a_run_a_person_stopped_did_not_fail() {
+    let run = |id: &str, cause: &str| {
+        let part = json!({"data": {"cause": cause, "cause_line": "why"}});
+        let record = json!({"artifact": {"name": "record", "parts": [part]}});
+        [
+            status(id, id, "2026-12-10T18:00:00Z", "SUBMITTED", json!({})),
+            event(a2a::ARTIFACT_TYPE, id, id, "2026-12-10T18:01:00Z", record),
+            status(id, id, "2026-12-10T18:02:00Z", "CANCELED", json!({})),
+        ]
+        .concat()
+    };
+    let log = run("halted", "stopped")
+        + &run("stalled", "timeout")
+        + &run("gone", "lost")
+        + &run("lost-link", "interrupted").replace("TASK_STATE_CANCELED", "TASK_STATE_FAILED");
+    let s = Root::new("halted", &log);
+    s.catch_up();
+    assert_eq!(
+        s.list(
+            "SELECT run_id, status, finish_reason FROM output JOIN run USING (run_id) ORDER BY 1"
+        ),
+        [
+            "gone - lost",
+            "halted - canceled",
+            "lost-link - interrupted",
+            "stalled failed canceled"
+        ]
+    );
+    let now = NOON.parse().unwrap();
+    assert_eq!(
+        day(&s.0, now).unwrap(),
+        "landed not reported  failed 1  lost 1  left out 1"
+    );
+}
+
 #[test]
 fn reported_tokens_and_costs_are_added_over_the_starts_of_a_run() {
     let usage = |input: u64, usd: f64, kind: &str| {
@@ -600,7 +911,7 @@ fn reported_tokens_and_costs_are_added_over_the_starts_of_a_run() {
         s.list("SELECT tokens_in, tokens_out, tokens_fresh_in, token_source, usd, finish_reason, exit, model FROM run ORDER BY run_id"),
         ["300 20 220 event 0.75 canceled - alpha-3", "300 20 220 event - canceled - alpha-3"]
     );
-    let records = crate::report::hourly::read_records(&s.0).unwrap();
+    let records = crate::report::hourly::read_records(&s.0).unwrap().unwrap();
     let spent: Vec<_> = records
         .iter()
         .filter(|r| !r["cost_usd"].is_null())
@@ -621,14 +932,13 @@ fn every_view_of_a_day_agrees_with_the_tables() {
     s.records(&[old, dropped]);
     super::super::cost::build(&s.0).unwrap();
     s.append(LOG);
-    // The next Pacific and UTC day.
+    // The next day, late and early in it.
     s.append(&merged("n", "T779", "2026-12-11T18:00:00Z"));
-    // The next UTC day, but still the same Pacific one.
     s.append(&merged("late", "T780", "2026-12-11T05:00:00Z"));
     let now: Time = NOON.parse().unwrap();
     let reports = || {
-        let records = crate::report::hourly::read_records(&s.0).unwrap();
-        let since = "2026-12-10T08:00:00Z".parse().unwrap();
+        let records = crate::report::hourly::read_records(&s.0).unwrap().unwrap();
+        let since = "2026-12-10T00:00:00Z".parse().unwrap();
         let w = crate::report::hourly::window(&records, since, since + chrono::Duration::days(1));
         let (ledger, _) = crate::history::storage::read_ledger(&s.0).unwrap();
         let date = now.date_naive();
@@ -653,18 +963,23 @@ fn every_view_of_a_day_agrees_with_the_tables() {
             sum("runs"),
         )
     };
-    // r1, r6, T906, z and, in Pacific time, late landed; r2 failed and y was dropped; r1, r2, r4
-    // and r5 ended.
-    let want = (json!(5), json!(2), 4, 4);
+    // r1, r6, the one without a run ID and z landed; r2 failed and y was
+    // dropped; r1, r2, r4 and r5 ended.
+    let want = (json!(4), json!(2), 4, 4);
     assert_eq!(reports(), want, "from the log, before the tables have it");
     s.catch_up();
     assert_eq!(reports(), want);
-    assert_eq!(day(&s.0, now).unwrap().show(), "landed 5  failed 2");
+    assert_eq!(day(&s.0, now).unwrap(), "landed 4  failed 2");
+    let next = now + chrono::Duration::days(1);
+    assert_eq!(day(&s.0, next).unwrap(), "landed 2  failed 0");
     let on = "SELECT COUNT(*) FROM landing WHERE ts LIKE '2026-12-10%'";
     assert_eq!(s.list(on), ["4"]);
     // Without tables the header counts the events the same way.
     let events = crate::protocol::bus::read_log(&log(&s.0)).unwrap();
-    assert_eq!(day_of(&runs(&events), now).show(), "landed 4  failed 1");
+    assert_eq!(
+        shown(&facts_of(&runs(&events)), now, &Default::default()),
+        "landed 3  failed 1"
+    );
 }
 
 #[test]
@@ -677,13 +992,10 @@ fn a_header_without_current_tables_or_reports_claims_nothing() {
     let s = Root::new("no-landing", "\n");
     s.catch_up();
     let show = "landed not reported  failed not reported";
-    assert_eq!(day(&s.0, now).unwrap().show(), show);
+    assert_eq!(day(&s.0, now).unwrap(), show);
     s.append(&status("a", "T1", NOON, "SUBMITTED", json!({})));
     s.catch_up();
-    assert_eq!(
-        day(&s.0, now).unwrap().show(),
-        "landed not reported  failed 0"
-    );
+    assert_eq!(day(&s.0, now).unwrap(), "landed not reported  failed 0");
 }
 
 #[test]
@@ -801,4 +1113,80 @@ fn events_appended_at_once_all_reach_the_tables() {
     });
     s.catch_up();
     assert_eq!(s.list("SELECT COUNT(*) FROM landing"), ["200"]);
+}
+
+/// The record of a run goes with its events, and into the reports' records.
+#[test]
+fn a_run_keeps_the_record_that_explains_its_newest_start() {
+    use crate::protocol::a2a::{Task, TaskState};
+    use crate::protocol::bus::{EventLog, Sink};
+    use crate::protocol::emit::{self, Emitter, Finish, Usage};
+    let s = Root::new("record", "");
+    let run = |hour: u32, record: Option<Value>| {
+        let mut second = 0;
+        let clock = Box::new(move || {
+            second += 1;
+            format!("2026-12-10T{hour:02}:00:{second:02}.000Z")
+        });
+        let sinks: Vec<Box<dyn Sink>> = vec![Box::new(EventLog(log(&s.0)))];
+        let route = crate::protocol::cloudevent::Route {
+            task: "T1".into(),
+            project: Some("P".into()),
+            agent: Some("Codex".into()),
+            model: None,
+            effort: None,
+            run: Some("r".into()),
+            title: None,
+        };
+        let task = Task::from_value(&json!({"id": "T1::P"})).unwrap();
+        let mut e = Emitter::new(task, route, clock, sinks);
+        emit::start(&mut e, &[("C:/logs/r/stdout.log".into(), "text/plain")]);
+        let done = Finish {
+            usage: Usage::default(),
+            remarks: None,
+            result: None,
+            change: None,
+            record,
+            logs: vec![("C:/logs/r/stdout.log".into(), "text/plain")],
+            input_required: false,
+            exit: Some(1),
+        };
+        emit::finish(&mut e, TaskState::Failed, &done, false);
+        assert!(e.errors.is_empty(), "{:?}", e.errors);
+    };
+    let end = || {
+        let mut records = Vec::new();
+        merge(&mut records, &s.0);
+        records.into_iter().find(|r| r["event"] == "end").unwrap()
+    };
+    run(
+        10,
+        Some(json!({"model_asked": "m", "cause": "setup", "cause_line": "why", "other": 1})),
+    );
+    for _ in 0..2 {
+        let end = end();
+        assert_eq!(
+            (&end["cause"], &end["cause_line"]),
+            (&json!("setup"), &json!("why"))
+        );
+        assert_eq!(end["model"], "m", "the command line named the model");
+        assert!(end.get("other").is_none());
+        assert_eq!(
+            log_folder(&s.0, "r").unwrap(),
+            std::path::Path::new("C:/logs/r")
+        );
+        // From the log first, then from the tables.
+        s.catch_up();
+    }
+    let strikes = crate::strike::Strikes::load(&s.0).unwrap();
+    assert_eq!(strikes.why("r").unwrap(), "setup: cause setup");
+    let now: Time = NOON.parse().unwrap();
+    let today = day(&s.0, now).unwrap();
+    assert_eq!(today, "landed not reported  failed 0  left out 1");
+    let events = crate::protocol::bus::read_log(&log(&s.0)).unwrap();
+    assert_eq!(shown(&facts_of(&runs(&events)), now, &strikes), today);
+    // The same run started again, with no record: the old one is not its own.
+    run(11, None);
+    assert!(end().get("cause").is_none());
+    assert!(!crate::strike::Strikes::load(&s.0).unwrap().has("r"));
 }

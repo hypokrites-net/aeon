@@ -4,6 +4,7 @@
 //! the event log, unshown, for a later Aeon that knows it.
 use super::a2a::{self, TaskState};
 use super::cdevents;
+use crate::ledger::own;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -20,7 +21,7 @@ pub struct Row {
     pub cost_kind: Option<String>,
     pub remarks: Option<String>,
     pub artifacts: Vec<String>,
-    /// The newest status said `liminal.paused: true` (T1483).
+    /// The newest status said `liminal.paused: true`.
     pub paused: bool,
 }
 
@@ -110,9 +111,14 @@ pub fn rows(events: &[Value]) -> BTreeMap<String, Row> {
                 let staged = row
                     .stage
                     .as_deref()
+                    .filter(|s| *s != own::LOST)
                     .is_some_and(|s| TaskState::ALL.iter().all(|t| t.display() != s));
                 if !(staged && state == Some(TaskState::Completed)) {
                     row.stage = state.map(TaskState::display);
+                }
+                // Closed without an end anyone saw.
+                if data["metadata"][own::END] == own::LOST {
+                    row.stage = Some(own::LOST.into());
                 }
                 row.paused = state == Some(TaskState::Working)
                     && data["metadata"]["liminal.paused"] == Value::Bool(true);

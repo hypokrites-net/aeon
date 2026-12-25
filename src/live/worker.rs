@@ -52,6 +52,11 @@ impl<Q: Send + 'static, A: Clone + Default + Send + 'static> Worker<Q, A> {
         }
     }
 
+    /// Whether no question is open.
+    pub fn idle(&self) -> bool {
+        !self.asked
+    }
+
     /// The newest answer.
     pub fn answer(&mut self) -> A {
         self.take(Duration::ZERO);

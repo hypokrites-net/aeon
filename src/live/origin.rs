@@ -4,7 +4,10 @@
 //! processes above it) and what a session says of itself; the nearest
 //! launcher decides, since a dispatcher may itself run inside an app. What
 //! cannot be told is left out, never guessed.
-use crate::{Command, Entry, ProcessSample, Snapshot};
+use crate::{
+    Command, Entry, ProcessSample, Snapshot,
+    words::{file_name, program},
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const APP: &str = "app";
@@ -68,12 +71,6 @@ pub(super) fn commands(sample: &Snapshot) -> BTreeSet<u32> {
     rows.filter_map(app).collect()
 }
 
-fn stem(path: &str) -> String {
-    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    let lower = file.to_ascii_lowercase();
-    lower.strip_suffix(".exe").unwrap_or(&lower).to_owned()
-}
-
 fn origin(sample: &Snapshot, pid: u32, own: &Command) -> Option<Origin> {
     let above = launcher(sample, pid);
     if above.as_ref().is_some_and(|o| o.word == TASK) {
@@ -133,7 +130,7 @@ fn launcher(sample: &Snapshot, pid: u32) -> Option<Origin> {
 }
 
 fn file(path: &str) -> String {
-    super::label(path.rsplit(['/', '\\']).next().unwrap_or(path), 32)
+    super::label(file_name(path), 32)
 }
 
 /// Runs the CLI in its place: node for an npm install, uv or pipx for aider.
@@ -142,18 +139,18 @@ fn wrapper(row: &ProcessSample) -> bool {
         || row
             .command
             .as_ref()
-            .is_some_and(|c| matches!(stem(&c.image).as_str(), "uv" | "uvx" | "pipx"))
+            .is_some_and(|c| matches!(program(&c.image).as_str(), "uv" | "uvx" | "pipx"))
 }
 
 /// The argument that makes an agent CLI answer once and leave.
 pub(super) fn headless(c: &Command) -> Option<&str> {
-    let name = stem(&c.image);
+    let name = program(&c.image);
     let flags: &[&str] = match name.as_str() {
         "codex" => &["exec"],
         "claude" => &["-p", "--print"],
         "grok" => &["-p", "--prompt", "--prompt-file"],
         "agy" | "gemini" => &["-p", "--prompt", "--print"],
-        _ if c.argv.iter().any(|a| stem(a) == "aider") || name == "aider" => {
+        _ if c.argv.iter().any(|a| program(a) == "aider") || name == "aider" => {
             &["--message", "--message-file"]
         }
         // Node running a CLI's script: the flags follow the script.
@@ -169,7 +166,7 @@ pub(super) fn headless(c: &Command) -> Option<&str> {
 
 /// A shell a person types at: no command or script among its arguments.
 fn prompt(shell: &Command) -> bool {
-    let name = stem(&shell.image);
+    let name = program(&shell.image);
     let args: Vec<_> = shell.argv.iter().map(|a| a.to_ascii_lowercase()).collect();
     match name.as_str() {
         "cmd" => !args.iter().any(|a| a.starts_with("/c")),

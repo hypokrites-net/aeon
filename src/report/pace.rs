@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The hourly report's weekly pace chart data (A1-REPORTS, T601), ported
-//! from planning tools/pacing.py (`current_week`, `deposit_series`,
-//! `models`, `line`) as brief.py `pace_facts` uses them: per quota pool the
+//! The data of the hourly report's weekly pace chart: per quota pool the
 //! week's (day, % used, time) points since its latest reset, the OpenRouter
 //! deposit week, the reset times, each pool's model and one status line per
 //! agent. The SVG itself is the renderer's; the document carries its data.
 
+use crate::names::agent_name;
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::hourly::parse_time;
+use super::records::{Charge, charges, parse_time};
 
 type Time = DateTime<Utc>;
 
-/// pacing.py COLOURS, in order.
+/// The quota pools, in the order they are shown.
 pub const POOLS: &[&str] = &[
     "Claude",
     "Codex",
@@ -30,7 +29,7 @@ fn week() -> Duration {
     Duration::days(7)
 }
 
-/// pacing.py `label`.
+/// The name a pool is shown under.
 pub fn label(a: &str) -> &str {
     match a {
         "Grok" => "Grok CLI",
@@ -39,15 +38,9 @@ pub fn label(a: &str) -> &str {
     }
 }
 
-/// pacing.py `_key`: the pool an agent name belongs to.
+/// The pool an agent name belongs to.
 pub fn key(agent: Option<&Value>) -> Option<&'static str> {
-    let a = agent?.as_str()?;
-    let a = if a == "Gemini-AG (Claude/GPT)" {
-        "Gemini-GPT"
-    } else {
-        a
-    };
-    let low = a.to_lowercase();
+    let low = agent_name(agent?.as_str()?).to_lowercase();
     POOLS
         .iter()
         .rev()
@@ -71,7 +64,7 @@ fn s<'a>(r: &'a Value, k: &str) -> Option<&'a str> {
     r.get(k)?.as_str()
 }
 
-/// pacing.py `all_readings`: probes, task ends, balances and model lines.
+/// Every reading of a quota: probes, task ends, balances and model lines.
 pub fn readings(records: &[Value]) -> Vec<Value> {
     records
         .iter()
@@ -83,7 +76,7 @@ pub fn readings(records: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-/// pacing.py `days_since_reset`.
+/// Days since the last weekly reset.
 pub fn days_since(reset: Time, now: Time) -> f64 {
     let us = (now - reset).num_microseconds().unwrap_or(0);
     us.rem_euclid(7 * 86_400_000_000) as f64 / 86_400e6
@@ -130,7 +123,7 @@ pub(crate) fn probes(lines: &[Value]) -> Vec<(&'static str, Time, Time, Value)> 
 
 type Point = (f64, Value, Time);
 
-/// pacing.py `deposit_series`.
+/// The share of the deposit used in the week since it was paid in.
 fn deposit_series(lines: &[Value], now: Time) -> Option<(Time, Vec<Point>)> {
     let mut ops: Vec<(Time, f64)> = lines
         .iter()
@@ -145,10 +138,8 @@ fn deposit_series(lines: &[Value], now: Time) -> Option<(Time, Vec<Point>)> {
     }
     let weeks = (now - t0).num_microseconds()? / week().num_microseconds()?;
     let start = t0 + week() * weeks as i32;
-    let mut spend: Vec<(Time, f64)> = lines
-        .iter()
-        .filter(|r| s(r, "agent").is_some_and(|a| a.ends_with("-OR")))
-        .filter_map(|r| Some((ts(r.get("ts"))?, number(r.get("cost_usd"))?)))
+    let mut spend: Vec<(Time, f64)> = routed(lines)
+        .map(|c| (c.at, c.usd))
         .filter(|(t, _)| start <= *t && *t <= now)
         .collect();
     spend.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -162,16 +153,18 @@ fn deposit_series(lines: &[Value], now: Time) -> Option<(Time, Vec<Point>)> {
     Some((start, points))
 }
 
-fn opening(r: &Value) -> bool {
-    let note = match r.get("note") {
-        Some(Value::String(x)) => x.to_lowercase(),
-        Some(Value::Null) | None => String::new(),
-        Some(other) => other.to_string().to_lowercase(),
-    };
-    note.starts_with("opening") && number(r.get("usd_remaining")).is_some()
+/// What the agents spent whose use OpenRouter bills.
+fn routed(lines: &[Value]) -> impl Iterator<Item = Charge<'_>> {
+    let own = |c: &Charge| c.agent.is_some_and(|a| a.ends_with("-OR"));
+    charges(lines).into_iter().filter(own)
 }
 
-/// pacing.py `current_week` (no usage override): series and starts per pool.
+/// A balance after money was paid in.
+fn opening(r: &Value) -> bool {
+    crate::agents::usage::paid_in(r) && number(r.get("usd_remaining")).is_some()
+}
+
+/// The points and the start of the current week per pool.
 pub fn current_week(
     lines: &[Value],
     now: Time,
@@ -235,7 +228,7 @@ pub fn current_week(
     (series, starts)
 }
 
-/// pacing.py `pretty_model`.
+/// A model's name as people read it.
 pub fn pretty_model(m: &str) -> String {
     let m = m.rsplit('/').next().unwrap_or(m);
     if let Some(rest) = m.strip_prefix("claude-") {
@@ -259,7 +252,7 @@ fn stamp(t: Time) -> String {
     t.format("%m-%d %H:%M").to_string()
 }
 
-/// pacing.py `models`.
+/// The model each pool used last.
 pub fn models(lines: &[Value], starts: &BTreeMap<&str, Time>) -> Map<String, Value> {
     let mut out = Map::new();
     for a in ["Gemini-AG", "Gemini-GPT"] {
@@ -288,26 +281,16 @@ pub fn models(lines: &[Value], starts: &BTreeMap<&str, Time>) -> Map<String, Val
         out.insert(a, json!(m));
     }
     if let Some(start) = starts.get("OpenRouter").copied() {
-        let or = |r: &&Value| s(r, "agent").is_some_and(|a| a.ends_with("-OR"));
-        let spent: BTreeSet<&str> = lines
-            .iter()
-            .filter(or)
-            .filter(|r| number(r.get("cost_usd")).is_some_and(|c| c > 0.0))
-            .filter(|r| ts(r.get("ts")).is_some_and(|t| t >= start))
-            .filter_map(|r| s(r, "agent"))
-            .collect();
+        let spend: Vec<_> = routed(lines).filter(|c| c.at >= start).collect();
+        let paid = spend.iter().filter(|c| c.usd > 0.0);
+        let spent: BTreeSet<&str> = paid.filter_map(|c| c.agent).collect();
         let bal = lines
             .iter()
             .filter(|r| s(r, "event") == Some("balance") && opening(r))
             .filter_map(|r| Some((ts(r.get("ts"))?, number(r.get("usd_remaining"))?)))
             .max_by_key(|x| x.0)
             .map(|x| x.1);
-        let cost: f64 = lines
-            .iter()
-            .filter(or)
-            .filter(|r| ts(r.get("ts")).is_some_and(|t| t >= start))
-            .filter_map(|r| number(r.get("cost_usd")))
-            .sum();
+        let cost: f64 = spend.iter().map(|c| c.usd).sum();
         let money = match bal {
             Some(b) if b != 0.0 => format!(" \u{b7} ${cost:.2} of ${b:.2}"),
             _ => String::new(),
@@ -385,7 +368,7 @@ fn status(a: &str, gap: f64) -> &'static str {
     }
 }
 
-/// pacing.py `action`.
+/// What to do next about a pool.
 pub fn action(a: &str, pct: &Value, t: f64, orch: Option<f64>) -> String {
     let p = pct.as_f64().unwrap_or(0.0);
     let k = key(Some(&json!(a)));
@@ -422,7 +405,7 @@ pub fn action(a: &str, pct: &Value, t: f64, orch: Option<f64>) -> String {
     "carry on".into()
 }
 
-/// pacing.py `line`.
+/// The status line of a pool.
 pub fn line(a: &str, pct: &Value, t: f64, orch: Option<f64>) -> String {
     let p = pct.as_f64().unwrap_or(0.0);
     let u = round1(target(t));
@@ -444,7 +427,7 @@ pub fn line(a: &str, pct: &Value, t: f64, orch: Option<f64>) -> String {
     parts.join(" \u{b7} ")
 }
 
-/// pacing.py `orchestration_share` over task ends of Claude.
+/// The share of orchestration over task ends of Claude.
 pub fn orchestration_share(records: &[&Value]) -> Option<f64> {
     let (mut orch, mut total) = (0.0, 0.0);
     for r in records {
@@ -469,7 +452,7 @@ pub fn orchestration_share(records: &[&Value]) -> Option<f64> {
     (total != 0.0).then(|| round1(100.0 * orch / total))
 }
 
-/// brief.py `pace_facts` without the SVG: lines, resets, series, starts, models.
+/// The document's `pacing.chart`: lines, resets, series, starts, models.
 pub fn chart(records: &[Value], now: Time) -> Value {
     let lines = readings(records);
     let (mut series, mut starts) = current_week(&lines, now);

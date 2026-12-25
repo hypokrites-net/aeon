@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-PROMPT A/B template selection (T622, T661).
+//! Which prompt template a run gets, by comparing them on real runs.
 //! Per agent·model, each prompt template's judged runs (a final outcome,
 //! from the ledger's run records and its archive, `template_version`) are
 //! compared on landed rate, empty-diff rate and lines per dime, with n and
@@ -10,16 +10,19 @@
 //! are randomised, not alternated. A winner is kept in tuning-state.json
 //! and dropped again when later runs make the intervals overlap.
 //! Calibration picks (`aeon tune`) are kept apart (`calibrated`), below a
-//! winner. An owner override (`aeon prompt set`, per model with
+//! winner. Your override (`aeon prompt set`, per model with
 //! `--model`) beats all and is logged.
 
 use super::compile::{TEMPLATES, Template, parse_template};
 use super::tiers::{self, Tier};
+use crate::files;
+use crate::names::agent_name;
+use crate::profile::runs;
 use crate::profile::wilson;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 
 /// Runs each candidate needs before a winner is picked.
@@ -76,7 +79,7 @@ impl Arm {
     pub fn to_json(&self) -> Value {
         let r = |x: f64| (x * 1000.0).round() / 1000.0;
         let iv = |k| {
-            let (lo, hi) = wilson(k, self.n);
+            let (lo, hi): (f64, f64) = wilson(u64::from(k), self.n.into());
             json!([r(lo), r(hi)])
         };
         json!({
@@ -96,102 +99,42 @@ impl Arm {
 /// (agent, model) -> template id -> arm.
 pub type Stats = BTreeMap<(String, String), BTreeMap<String, Arm>>;
 
-fn num(v: &Value, k: &str) -> Option<f64> {
-    v.get(k).and_then(Value::as_f64)
-}
-
-/// Join run records by run_id; only finished, judged runs that name a
-/// template count (the newest outcome is the judgement).
+/// Only finished, judged runs that name a template count (the newest outcome
+/// is the judgement).
 pub fn stats(events: &[Value]) -> Stats {
-    #[derive(Default)]
-    struct R {
-        agent: String,
-        model: String,
-        template: Option<String>,
-        finished: bool,
-        exit: Option<i64>,
-        empty: bool,
-        result: Option<String>,
-        end_lines: f64,
-        out_lines: Option<f64>,
-        usd: Option<f64>,
-    }
-    let mut by: BTreeMap<String, R> = BTreeMap::new();
-    for e in events {
-        let Some(id) = e.get("run_id").and_then(Value::as_str) else {
-            continue;
-        };
-        let r = by.entry(id.to_owned()).or_default();
-        let s = |k: &str| e.get(k).and_then(Value::as_str).map(str::to_owned);
-        match e.get("event").and_then(Value::as_str).unwrap_or("") {
-            "start" | "end" => {
-                if let Some(a) = s("agent") {
-                    r.agent = a;
-                }
-                if let Some(m) = s("model") {
-                    r.model = m;
-                }
-                if let Some(t) = s("template_version").filter(|t| !t.is_empty()) {
-                    r.template = Some(t);
-                }
-                if e["event"] == "end" {
-                    r.finished = true;
-                    r.exit = e.get("exit").and_then(Value::as_i64);
-                    r.usd = num(e, "usd");
-                    r.end_lines = num(e, "lines_added").unwrap_or(0.0)
-                        + num(e, "lines_deleted").unwrap_or(0.0);
-                }
-            }
-            "verdict" => {
-                let diff_empty = e["reasons"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .any(|x| x.to_lowercase().contains("diff is empty"));
-                r.empty |= diff_empty || s("outcome").as_deref() == Some("no-op");
-            }
-            "outcome" => {
-                if let Some(x) = s("result") {
-                    r.result = Some(x);
-                }
-                r.out_lines = match (num(e, "code_lines"), num(e, "test_lines")) {
-                    (Some(c), Some(t)) if c + t > 0.0 => {
-                        Some(c + crate::ledger::report::TEST_WEIGHT * t)
-                    }
-                    _ => num(e, "landed_added")
-                        .zip(num(e, "landed_removed"))
-                        .map(|(a, d)| a + d)
-                        .or(r.out_lines),
-                };
-            }
-            _ => {}
-        }
-    }
+    let empty: BTreeSet<&str> = events
+        .iter()
+        .filter(|e| e["event"] == "verdict")
+        .filter(|e| {
+            let mut reasons = e["reasons"].as_array().into_iter().flatten();
+            e["outcome"] == "no-op"
+                || reasons.any(|x| {
+                    x.as_str()
+                        .is_some_and(|x| x.to_lowercase().contains("diff is empty"))
+                })
+        })
+        .filter_map(|e| e["run_id"].as_str())
+        .collect();
     let mut out = Stats::new();
-    for r in by.into_values() {
+    for (id, r) in runs::join(events) {
         let judged = r
             .result
             .as_deref()
             .is_some_and(|x| super::pid::FINAL.contains(&x));
-        let Some(t) = r
-            .template
-            .filter(|_| r.finished && judged && !r.agent.is_empty())
-        else {
+        let template = r.text("template_version");
+        if !r.finished || !judged || template.is_empty() || r.text("agent").is_empty() {
             continue;
-        };
-        let landed = r.result.as_deref() == Some("landed");
-        let agent = crate::report::hourly::agent_name(&r.agent);
+        }
         let arm = out
-            .entry((agent, r.model))
+            .entry((r.agent(), r.text("model").to_owned()))
             .or_default()
-            .entry(t)
+            .entry(template.to_owned())
             .or_default();
         arm.n += 1;
-        arm.landed += u32::from(landed);
-        arm.empty += u32::from(r.empty || r.exit == Some(5));
-        if landed {
-            arm.lines += r.out_lines.unwrap_or(r.end_lines);
+        arm.empty += u32::from(empty.contains(id.as_str()) || *r.field("exit") == 5);
+        if r.result.as_deref() == Some("landed") {
+            arm.landed += 1;
+            arm.lines += r.lines();
         }
         match r.usd {
             Some(u) => arm.usd += u,
@@ -214,10 +157,10 @@ pub fn decide(arms: &BTreeMap<String, Arm>, candidates: &[String]) -> Option<Str
         .iter()
         .find(|c| {
             let a = get(c);
-            let (lo, _) = wilson(a.landed, a.n);
+            let (lo, _) = wilson(a.landed.into(), a.n.into());
             candidates.iter().filter(|o| o != c).all(|o| {
                 let b = get(o);
-                let (_, hi) = wilson(b.landed, b.n);
+                let (_, hi) = wilson(b.landed.into(), b.n.into());
                 lo > hi && a.empty_rate() <= b.empty_rate()
             })
         })
@@ -231,50 +174,23 @@ pub fn candidates(tier: Tier) -> Vec<String> {
     v.into_iter().map(|t| t.id()).collect()
 }
 
-/// Read every ledger record as `ledger build` does: each member of
-/// records/archive/*.jsonl.gz and each top-level records/*.jsonl, by file name
-/// (a live file wins over an archived one of the same name).
+/// Every ledger record, live and packed. Runs that do not count are left out,
+/// each with one `struck` record ([`crate::strike`]).
 pub fn read_ledger(root: &Path) -> io::Result<Vec<Value>> {
-    let dir = crate::store::ledger_dir(root);
-    if !dir.is_dir() {
-        return Ok(Vec::new());
-    }
-    let files = crate::ledger::archive::sources(&dir).map_err(io::Error::other)?;
-    let mut out = Vec::new();
-    for (_, text) in files {
-        out.extend(read_ledger_from(&text));
-    }
-    Ok(out)
+    let events = runs::records(&crate::store::ledger_dir(root))?;
+    Ok(crate::strike::Strikes::load(root)?.keep(events))
 }
 
-/// Parse jsonl text (fixtures, one record per line).
-pub fn read_ledger_from(text: &str) -> Vec<Value> {
-    text.lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
-        .collect()
-}
-
-/// Load tuning-state.json. A file that does not parse is never replaced by
-/// an empty state: it is kept as `tuning-state.json.broken-<unix secs>` and
-/// the error (with serde's line and column) is returned, so `tune` and
-/// `prompt select` stop loudly instead of starting from nothing.
+/// Load tuning-state.json. One that does not parse is an error with its line
+/// and column, never an empty state.
 pub fn load_state(root: &Path) -> io::Result<Value> {
     match read_state_text(root) {
         Ok(t) => serde_json::from_str(&t).map_err(|e| {
-            let secs = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
-            let keep = root.join(format!("{STATE}.broken-{secs}"));
-            let kept = fs::write(&keep, &t).is_ok();
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
-                    "{STATE} does not parse ({e}); {}; repair it by hand, nothing was written",
-                    if kept {
-                        format!("a copy is kept as {}", keep.display())
-                    } else {
-                        "no copy could be kept".to_owned()
-                    }
+                    "{STATE} does not parse ({e}); repair {} by hand, nothing was written",
+                    root.join(STATE).display()
                 ),
             )
         }),
@@ -283,80 +199,35 @@ pub fn load_state(root: &Path) -> io::Result<Value> {
     }
 }
 
-/// Windows refuses for the moment: access denied, or a sharing or lock
-/// violation (32, 33), which have no error kind of their own.
-pub(crate) fn held(e: &io::Error) -> bool {
-    e.kind() == io::ErrorKind::PermissionDenied
-        || cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33))
-}
-
 /// The state file's text. On Windows a read that meets a rename replacing
 /// the file at that instant is refused (sharing violation); retry briefly,
 /// as `save_state` does for its rename.
 pub fn read_state_text(root: &Path) -> io::Result<String> {
     let path = root.join(STATE);
-    let mut tries = 0;
-    loop {
-        match crate::bounded::read_text(&path, crate::bounded::JSONL_MAX) {
-            Err(e) if held(&e) && tries < 200 => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
-            r => return r,
-        }
-    }
+    files::while_held(|| crate::bounded::read_text(&path, crate::bounded::JSONL_MAX))
 }
 
-/// Seconds after which a lock file left by a dead writer is taken over.
-pub const STATE_LOCK_STALE_S: u64 = 120;
-
-/// The state file's writer lock (`tuning-state.json.lock`, created
-/// exclusively); held across load-change-save, released on drop.
-pub struct StateLock(std::path::PathBuf);
-
-impl Drop for StateLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
-/// Take the writer lock, waiting up to a minute for another writer.
-pub fn lock_state(root: &Path) -> io::Result<StateLock> {
+/// The state file's writer lock, held across load, change and save. The lock
+/// file stays: the system frees the lock when its holder ends, however it
+/// ends. Waits up to a minute for another writer.
+pub(crate) fn lock_state(root: &Path) -> io::Result<crate::HeldLock> {
     let path = root.join(format!("{STATE}.lock"));
     let start = std::time::Instant::now();
     loop {
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut f) => {
-                let _ = write!(f, "{}", std::process::id());
-                return Ok(StateLock(path));
-            }
-            Err(e)
-                if e.kind() == io::ErrorKind::AlreadyExists
-                    || e.kind() == io::ErrorKind::PermissionDenied =>
-            {
-                let stale = fs::metadata(&path)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|m| m.elapsed().ok())
-                    .is_some_and(|age| age.as_secs() > STATE_LOCK_STALE_S);
-                if stale {
-                    let _ = fs::remove_file(&path);
-                    continue;
-                }
-                if start.elapsed() > std::time::Duration::from_secs(60) {
-                    return Err(io::Error::new(
-                        io::ErrorKind::WouldBlock,
-                        format!("{} is held by another writer", path.display()),
-                    ));
-                }
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            Err(e) => return Err(e),
+        let file = files::while_held(|| {
+            let mut open = fs::OpenOptions::new();
+            open.create(true).truncate(false).write(true).open(&path)
+        })?;
+        if let Some(lock) = crate::HeldLock::try_new(file)? {
+            return Ok(lock);
         }
+        if start.elapsed() > std::time::Duration::from_secs(60) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!("{} is held by another writer", path.display()),
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 
@@ -369,54 +240,15 @@ pub fn update_state<T>(root: &Path, f: impl FnOnce(&mut Value) -> io::Result<T>)
     Ok(out)
 }
 
-/// Write the state atomically: a temp file unique to this writer (pid,
-/// thread and nanos), flushed to disk, then renamed over the old file.
-/// Callers that read first hold [`lock_state`] (or use [`update_state`]).
+/// Write the state in one step. Callers that read first hold [`lock_state`]
+/// (or use [`update_state`]).
 pub fn save_state(root: &Path, state: &Value) -> io::Result<()> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let path = root.join(STATE);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let tmp = root.join(format!(
-        "{STATE}.{}-{}-{nanos}.tmp",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all((crate::canonical::to_string_pretty(state)? + "\n").as_bytes())?;
-        f.sync_all()?;
-    }
-    // Windows refuses a rename onto a file another rename is replacing at
-    // that instant; retry briefly.
-    let mut tries = 0;
-    loop {
-        match fs::rename(&tmp, &path) {
-            Ok(()) => return Ok(()),
-            Err(e) if held(&e) && tries < 200 => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
-            Err(e) => {
-                let _ = fs::remove_file(&tmp);
-                return Err(e);
-            }
-        }
-    }
+    let text = crate::canonical::to_string_pretty(state)? + "\n";
+    files::replace(&root.join(STATE), text.as_bytes())
 }
 
 fn log_event(root: &Path, event: &Value) -> io::Result<()> {
-    let path = root.join(EVENTS);
-    if let Some(d) = path.parent() {
-        fs::create_dir_all(d)?;
-    }
-    let mut f = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-    writeln!(f, "{}", serde_json::to_string(event)?)
+    crate::chain::append_value(root, crate::chain::Log::Prompt, event)
 }
 
 /// One agent's state entry, created if missing.
@@ -431,11 +263,32 @@ fn entry<'a>(state: &'a mut Value, agent: &str) -> &'a mut Value {
     a
 }
 
-fn push_history(a: &mut Value, item: Value) {
+/// Events an agent's state keeps; all of them are in the event log.
+const HISTORY: usize = 20;
+
+/// Add an event to an agent's history. The oldest leave it, but never the
+/// last level change of a model, which [`super::pid::levels`] shows.
+pub(super) fn push_history(a: &mut Value, item: Value) {
     if !a["history"].is_array() {
         a["history"] = json!([]);
     }
-    a["history"].as_array_mut().unwrap().push(item);
+    let all = a["history"].as_array_mut().unwrap();
+    all.push(item);
+    let mut over = all.len().saturating_sub(HISTORY);
+    let mut i = 0;
+    while over > 0 && i < all.len() {
+        let e = &all[i];
+        let last = e["event"] == "prompt_level"
+            && !all[i + 1..]
+                .iter()
+                .any(|x| x["event"] == "prompt_level" && x["model"] == e["model"]);
+        if last {
+            i += 1;
+        } else {
+            all.remove(i);
+            over -= 1;
+        }
+    }
 }
 
 /// The A/B report; newly decided winners are kept in `state` (returned true
@@ -459,8 +312,13 @@ pub fn report_with(
     now: &str,
     cands_of: Cands,
 ) -> io::Result<(Value, bool)> {
-    let st = stats(&read_ledger(root)?);
-    let want = agent.map(crate::report::hourly::agent_name);
+    let events = read_ledger(root)?;
+    let st = stats(&events);
+    let want = agent.map(agent_name);
+    let left = crate::strike::Left::when(&events, |e| {
+        let name = e["agent"].as_str().map(agent_name);
+        want.is_none() || name.is_some_and(|n| want.as_ref().unwrap().eq_ignore_ascii_case(&n))
+    });
     let mut rows = Vec::new();
     let mut changed = false;
     for ((a, model), arms) in &st {
@@ -523,7 +381,9 @@ pub fn report_with(
             "tiers": tiers_out,
         }));
     }
-    Ok((json!({"min_n": MIN_AB, "rows": rows}), changed))
+    let mut doc = json!({"min_n": MIN_AB, "rows": rows});
+    left.note(&mut doc);
+    Ok((doc, changed))
 }
 
 /// The template to use for agent·model at `tier` for run `run_id`, and why:
@@ -532,23 +392,15 @@ pub fn report_with(
 /// id picks the arm).
 pub fn choose(
     state: &Value,
-    st: &Stats,
     agent: &str,
     model: &str,
     tier: Tier,
     run_id: &str,
 ) -> (String, &'static str) {
-    choose_with(state, st, agent, model, tier, run_id, &candidates)
+    choose_with(state, agent, model, tier, run_id, &candidates)
 }
 
-/// FNV-1a: a stable, dependency-free hash for arm assignment.
-pub fn arm_hash(s: &str) -> u64 {
-    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
-/// The owner override template for agent·model: the model's, else the agent's.
+/// The override template for agent·model: the model's, else the agent's.
 pub fn override_template<'a>(a: &'a Value, model: &str) -> Option<&'a str> {
     a["overrides"][model]["template"]
         .as_str()
@@ -557,7 +409,6 @@ pub fn override_template<'a>(a: &'a Value, model: &str) -> Option<&'a str> {
 
 pub fn choose_with(
     state: &Value,
-    _st: &Stats,
     agent: &str,
     model: &str,
     tier: Tier,
@@ -586,24 +437,12 @@ pub fn choose_with(
     if cands.len() == 1 {
         return (cands[0].clone(), "only");
     }
-    let k = (arm_hash(run_id) % cands.len() as u64) as usize;
+    let k = (crate::bench::fnv1a(run_id.as_bytes()) % cands.len() as u64) as usize;
     (cands[k].clone(), "random")
 }
 
-/// `prompt set`: an owner override (a template, or a level), or `--clear`.
-pub fn set(
-    root: &Path,
-    agent: &str,
-    template: Option<&str>,
-    level: Option<u8>,
-    clear: bool,
-    now: &str,
-) -> io::Result<Value> {
-    set_for(root, agent, None, template, level, clear, now)
-}
-
-/// [`set`] for one model (`--model M`): the override and the level freeze
-/// apply to that model only, and `--clear` clears only that model's.
+/// `prompt set`: your override (a template, or a level), or `--clear`.
+/// With a model it applies to, or clears, that model's only.
 pub fn set_for(
     root: &Path,
     agent: &str,
@@ -614,7 +453,7 @@ pub fn set_for(
     now: &str,
 ) -> io::Result<Value> {
     let bad = |m: String| io::Error::new(io::ErrorKind::InvalidInput, m);
-    let agent = crate::report::hourly::agent_name(agent);
+    let agent = agent_name(agent);
     if let Some(t) = template
         && template_by_id(t).is_none()
     {
@@ -704,19 +543,7 @@ pub fn probation_env(limits: &Value) -> String {
 /// `prompt select`: what dispatch records (prompt_class, tier,
 /// template_version) for one agent·model and task. The tier is an override's,
 /// else a probation's (`aeon tune`), else the agent's measured tier
-/// (`measured`).
-pub fn select(
-    root: &Path,
-    agent: &str,
-    model: &str,
-    measured: Tier,
-    now: &str,
-) -> io::Result<(Tier, String, &'static str)> {
-    select_run(root, agent, model, measured, now, now)
-}
-
-/// [`select`] for run `run_id` (its arm, when no winner is kept, is drawn
-/// from the id).
+/// (`measured`). When no winner is kept, the arm is drawn from `run_id`.
 pub fn select_run(
     root: &Path,
     agent: &str,
@@ -725,16 +552,15 @@ pub fn select_run(
     now: &str,
     run_id: &str,
 ) -> io::Result<(Tier, String, &'static str)> {
-    let agent = crate::report::hourly::agent_name(agent);
+    let agent = agent_name(agent);
     let _state_lock = lock_state(root)?;
     let mut state = load_state(root)?;
     let (_, changed) = report(root, &mut state, Some(&agent), now)?;
-    let st = stats(&read_ledger(root)?);
     let tier = override_template(&state["agents"][&agent], model)
         .and_then(tier_of_id)
         .or_else(|| probation(&state, &agent, model).map(|p| p.0))
         .unwrap_or(measured);
-    let (t, why) = choose(&state, &st, &agent, model, tier, run_id);
+    let (t, why) = choose(&state, &agent, model, tier, run_id);
     let e = entry(&mut state, &agent);
     let dirty = changed || e["template"] != json!(t) || e["tier"] != json!(tier.name());
     e["tier"] = json!(tier.name());
@@ -759,7 +585,7 @@ pub fn class_text(tags: &super::tags::Tags) -> String {
 
 /// Measured tier for agent·model, from the profile document.
 pub fn measured_tier(profile: &Value, agent: &str, model: Option<&str>) -> Tier {
-    let a = crate::report::hourly::agent_name(agent).to_lowercase();
+    let a = agent_name(agent).to_lowercase();
     let mut best: Option<(u64, Tier)> = None;
     for p in profile["profiles"].as_array().into_iter().flatten() {
         if p["agent"].as_str().unwrap_or("").to_lowercase() != a {

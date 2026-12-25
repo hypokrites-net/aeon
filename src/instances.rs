@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The instance store (T1451): `instances.db` in Aeon's state dir.
+//! The instance store: `instances.db` in Aeon's state dir.
 //! `agents` and `pairs` keep every agent and model·effort pair the observer
 //! recorded, permanently; `live` holds the processes running now and loses
 //! a row when its process exits. The observer writes here, from
@@ -63,11 +63,7 @@ pub fn host_of(i: &Instance) -> Option<&'static str> {
     if routed {
         return Some("openrouter");
     }
-    matches!(
-        i.client.as_str(),
-        "claude" | "codex" | "grok" | "agy" | "gemini"
-    )
-    .then_some("subscription")
+    crate::recognition::native_client(&i.client).then_some("subscription")
 }
 
 /// One agent (and optional pair) from recorded history; see [`Store::seed`].
@@ -92,14 +88,17 @@ impl Store {
         let path = dir.join(FILE);
         let conn = Connection::open(&path)
             .and_then(|conn| conn.execute_batch(SCHEMA).map(|()| conn))
-            .map_err(|e| crate::store::at(&path, sql(e)))?;
+            .map_err(|e| crate::files::at(&path, sql(e)))?;
         Ok(Self(conn))
     }
 
-    /// Forget every live row: at observer start no earlier pid is known
-    /// to still be the same process; the first sweep re-adds what runs.
-    pub fn clear_live(&self) -> io::Result<()> {
-        self.0.execute("DELETE FROM live", []).map_err(sql)?;
+    /// Forget every live row but those of these processes. An observer that
+    /// starts does it after its first sweep: no other pid from before is known
+    /// to still be the same process.
+    pub fn keep_live(&self, pids: &[u32]) -> io::Result<()> {
+        let pids = crate::canonical::to_string(pids).map_err(io::Error::other)?;
+        let gone = "DELETE FROM live WHERE pid NOT IN (SELECT value FROM json_each(?1))";
+        self.0.execute(gone, [pids]).map_err(sql)?;
         Ok(())
     }
 
@@ -147,7 +146,7 @@ impl Store {
     }
 
     /// Seed an agent (and a model·effort pair) from recorded history, with
-    /// no live row: a recorded run counts as an observation (T1480).
+    /// no live row: a recorded run counts as an observation.
     /// Widens only: new rows are inserted, first_seen moves only earlier,
     /// last_seen only later, runs only up.
     pub fn seed(&mut self, s: &Seed) -> io::Result<()> {
@@ -237,10 +236,8 @@ impl Store {
 mod tests {
     use super::*;
 
-    fn dir(tag: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("aeon-instances-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        d
+    fn dir(tag: &str) -> crate::scratch::Scratch {
+        crate::scratch::test_dir(&format!("instances-{tag}"))
     }
 
     fn codex(pid: u32) -> Instance {
@@ -269,7 +266,7 @@ mod tests {
             assert!(s.live().unwrap().is_empty());
         }
         let s = Store::open(&d).unwrap();
-        s.clear_live().unwrap();
+        s.keep_live(&[]).unwrap();
         let agents = s.agents().unwrap();
         assert_eq!(agents.len(), 1);
         assert_eq!(agents[0].name, "Codex");
@@ -279,7 +276,18 @@ mod tests {
             [("gpt-6.3-astra".into(), "high".into(), 1)]
         );
         assert!(s.live().unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_live_row_stays_while_its_process_is_known() {
+        let d = dir("keep");
+        let mut s = Store::open(&d).unwrap();
+        for pid in [1, 2, 30] {
+            s.record(&codex(pid), None, "a").unwrap();
+        }
+        s.keep_live(&[2, 30, 4]).unwrap();
+        let left: Vec<_> = s.live().unwrap().iter().map(|r| r.pid).collect();
+        assert_eq!(left, [2, 30]);
     }
 
     #[test]
@@ -308,7 +316,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(host_of(&routed), Some("openrouter"));
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -362,6 +369,5 @@ mod tests {
             [("gemini-3.5".into(), "high".into(), 4)]
         );
         assert!(s.live().unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

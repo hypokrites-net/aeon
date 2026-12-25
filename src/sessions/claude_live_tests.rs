@@ -2,20 +2,14 @@
 //! Made-up homes in the temp dir; no process is started.
 use super::*;
 use serde_json::json;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 const SESSION: &str = "aaaa1111-0000-4000-8000-000000000001";
 const START: u64 = 134_000_000_000_000_001;
 
-struct Home(PathBuf);
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+struct Home(crate::scratch::Scratch);
 
 fn now() -> Time {
-    SystemTime::now().into()
+    crate::clock::now()
 }
 
 fn lines(rows: &[Value]) -> String {
@@ -38,13 +32,7 @@ fn result() -> Value {
 impl Home {
     /// A home with one session process, pid 41, in `/w/proj.x`.
     fn new() -> Self {
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let home = Self(std::env::temp_dir().join(format!(
-            "aeon-claude-live-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
-        )));
-        let _ = fs::remove_dir_all(&home.0);
+        let home = Self(crate::scratch::test_dir("claude-live"));
         fs::create_dir_all(home.0.join("sessions")).unwrap();
         fs::create_dir_all(home.agents()).unwrap();
         home.session(json!({"pid": 41, "sessionId": SESSION, "cwd": "/w/proj.x",
@@ -226,7 +214,8 @@ fn missing_partial_and_changed_files_are_tolerated() {
     let rows = home.read();
     assert_eq!((rows.len(), rows[0].model.as_deref()), (1, None));
     // No home at all.
-    let none = Home(home.0.join("absent"));
+    let none = Home(crate::scratch::test_dir("claude-absent"));
+    fs::remove_dir_all(&none.0).unwrap();
     assert!(none.read().is_empty());
     // An id that is no plain name opens nothing.
     home.session(json!({"pid": 41, "sessionId": "../x", "procStart": START.to_string()}));
@@ -261,6 +250,42 @@ fn a_refresh_reads_only_what_was_added() {
     fs::write(&log, lines(&working()[..3])).unwrap();
     let rows = home.read_with(&mut r, START, None);
     assert_eq!(rows[0].agents[0].tokens, Some((100, 20)));
+}
+
+#[test]
+fn an_agent_at_rest_is_looked_at_every_ten_seconds() {
+    let home = Home::new();
+    let done = || json!({"finished": true, "spawnDepth": 1});
+    let log = home.agent("one", done(), &working());
+    let mut r = Reader::new(home.0.clone());
+    let live = BTreeMap::from([(
+        41,
+        Process {
+            start: START,
+            began: None,
+        },
+    )]);
+    let mut at = |after: i64| {
+        let rows = r.read(&live, now() + Duration::seconds(after));
+        rows[0].agents.len()
+    };
+    let write = |file: &Path, time: SystemTime| {
+        let file = fs::File::options().write(true).open(file).unwrap();
+        file.set_modified(time).unwrap();
+    };
+    let meta = home.agents().join("agent-one.meta.json");
+    let base = SystemTime::from(now());
+    write(&meta, base);
+    write(&log, base);
+    assert_eq!(at(0), 0);
+    // It was given more to do and writes again.
+    write(&log, base + std::time::Duration::from_secs(60));
+    assert_eq!([at(9), at(10), at(11)], [0, 1, 1]);
+    // Finished again, and then the metadata says otherwise: seen at once.
+    write(&meta, base + std::time::Duration::from_secs(60));
+    assert_eq!(at(12), 0);
+    fs::write(&meta, "{}").unwrap();
+    assert_eq!(at(13), 1);
 }
 
 #[test]
@@ -397,4 +422,57 @@ fn a_turn_is_judged_by_the_tools_it_used() {
     };
     let rows = Reader::new(home.0.clone()).read(&BTreeMap::from([(41, live)]), now());
     assert_eq!(rows[0].turn, None);
+}
+
+/// What a session writes to its subagent while that works.
+fn told(kind: &str, content: Value) -> Value {
+    json!({"type": "user", "timestamp": "2026-12-20T10:07:00Z", "isMeta": true,
+        "message": {"role": "user", "content": content}, "origin": {"kind": kind}})
+}
+
+#[test]
+fn a_subagent_has_the_task_its_session_gave_it_last() {
+    let read = |sent: &[Value]| {
+        let home = Home::new();
+        let rows = [&working()[..], sent].concat();
+        home.agent("one", open("Coder: T77001 parser"), &rows);
+        let rows = home.read();
+        assert!(!format!("{rows:?}").contains("SECRET"));
+        let a = &rows[0].agents[0];
+        (a.task.clone(), a.others.clone())
+    };
+    let (none, one) = (None, |id: &str| Some(id.to_owned()));
+    assert_eq!(read(&[]), (none.clone(), vec![]));
+    let next = "SECRET: T77001 is merged.\nNext task for you: T77002, SECRET.\nAfter it T77003.";
+    let given = told("coordinator", json!(next));
+    assert_eq!(read(std::slice::from_ref(&given)), (one("T77002"), vec![]));
+    let twice = told(
+        "coordinator",
+        json!("Next task T77008. No, SECRET: new task T77009"),
+    );
+    assert_eq!(read(&[twice]).0, one("T77009"));
+    let parts = json!([{"type": "text", "text": "SECRET. New task T77004"}]);
+    let later = told("coordinator", parts);
+    assert_eq!(read(&[given.clone(), later]), (one("T77004"), vec![]));
+    // A task that is only mentioned is not taken for its own.
+    let about = told(
+        "coordinator",
+        json!("T77005 has landed, SECRET. What is next?"),
+    );
+    assert_eq!(
+        read(std::slice::from_ref(&about)),
+        (none.clone(), vec!["T77005".into()])
+    );
+    let again = told(
+        "coordinator",
+        json!("Go on with T77001; T77007 waits. SECRET"),
+    );
+    let both = vec!["T77001".into(), "T77007".into()];
+    let thanks = told("coordinator", json!("Thanks. SECRET"));
+    assert_eq!(read(&[about, again, thanks]), (none.clone(), both));
+    let far = told("coordinator", json!("Your next task\nSECRET, see T77006"));
+    assert_eq!(read(&[far]).0, none);
+    // Only its session's own messages count, not a notice or its prompt.
+    let notice = told("task-notification", json!(next));
+    assert_eq!(read(&[notice]), (none, vec![]));
 }

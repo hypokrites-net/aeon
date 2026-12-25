@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-LEDGER run cost and orchestration allocation (T571).
+//! What each run cost, and how orchestration is shared over the tasks.
 //!
 //! After `db::build`, `apply` prices every run and orchestration row and
 //! writes the `price` and `task_cost` tables:
@@ -7,7 +7,7 @@
 //!   `cost_usd`); else tokens × the agent's per-token price from
 //!   config/plans.md (`estimated:plan`); else tokens × the daily market
 //!   average from market/prices.json (`estimated:market`); else NULL
-//!   (`unknown`). Input is priced in two parts (T618): fresh input
+//!   (`unknown`). Input is priced in two parts: fresh input
 //!   (`tokens.fresh_in`) at the full input rate and cached reads
 //!   (`tokens.in` - `fresh_in`) at the cache-read rate: the market's
 //!   `cache_read` $ per token when market/prices.json gives one, else
@@ -21,6 +21,8 @@
 //!   outcome, when it exited non-zero. Task costs sum to the ledger total.
 
 use crate::bounded::{JSONL_MAX, STATE_MAX, read_text};
+use crate::names::agent_name;
+use crate::strike::{Left, Strikes};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -58,9 +60,14 @@ struct OrchRow {
 }
 
 impl OrchRow {
-    fn price(&self, market: Option<&Market>, monthly: f64) -> (Option<f64>, &'static str, bool) {
+    /// `monthly` is what the plan costs, None when no plan is recorded.
+    fn price(
+        &self,
+        market: Option<&Market>,
+        monthly: Option<f64>,
+    ) -> (Option<f64>, &'static str, bool) {
         let Some(est) = self.est else {
-            let (usd, src) = price_run(None, self.tokens, None, market);
+            let (usd, src) = price_tokens(self.tokens, None, market);
             return (usd, src, false);
         };
         if let Some(m) = market {
@@ -84,8 +91,8 @@ impl OrchRow {
                 return (Some(usd), "estimated:market", est);
             }
         }
-        match self.duration {
-            Some(seconds) if seconds > 0.0 => (
+        match (self.duration, monthly) {
+            (Some(seconds), Some(monthly)) if seconds > 0.0 => (
                 Some(seconds / 3600.0 * monthly / 730.0),
                 "estimated:plan-hour",
                 true,
@@ -175,9 +182,8 @@ fn dollar_before(s: &str, at: usize) -> Option<f64> {
 }
 
 fn date_in(s: &str) -> Option<String> {
-    let b = s.as_bytes();
-    (0..b.len().saturating_sub(9)).find_map(|i| {
-        let w = &s[i..i + 10];
+    (0..s.len().saturating_sub(9)).find_map(|i| {
+        let w = s.get(i..i + 10)?;
         let ok = w.bytes().enumerate().all(|(j, c)| {
             if j == 4 || j == 7 {
                 c == b'-'
@@ -230,10 +236,9 @@ pub fn plans(text: &str) -> Vec<Plan> {
     out
 }
 
-/// The plan of a ledger agent: same canonical name ([`crate::report::hourly::agent_name`]:
+/// The plan of a ledger agent: same canonical name ([`agent_name`]:
 /// "Grok CLI" = "Grok", "DeepSeek" = "DeepSeek-OR", case ignored), or the plan's first word.
 pub fn plan_for<'a>(plans: &'a [Plan], agent: &str) -> Option<&'a Plan> {
-    use crate::report::hourly::agent_name;
     let canon = agent_name(agent);
     let a = agent.to_ascii_lowercase();
     plans
@@ -273,7 +278,7 @@ pub fn market(root: &Path) -> Option<Market> {
     })
 }
 
-/// Create task_cost, and add T619's `failed_unknown` to a table made before it.
+/// Create task_cost, and add `failed_unknown` to a table made before it.
 pub fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(SCHEMA)?;
     let has: bool = conn
@@ -286,15 +291,11 @@ pub fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 /// usd and its source for one run's tokens.
-pub fn price_run(
-    exact: Option<f64>,
+pub fn price_tokens(
     tokens: Tokens,
     plan: Option<&Plan>,
     market: Option<&Market>,
 ) -> (Option<f64>, &'static str) {
-    if let Some(u) = exact {
-        return (Some(u), "exact");
-    }
     let (Some((fresh, cached)), Some(tout)) = (tokens.split(), tokens.output) else {
         return (None, "unknown");
     };
@@ -314,18 +315,15 @@ struct Seen {
     agent: Option<String>,
     task: Option<String>,
     usd: Option<f64>,
-    /// The end record's `usd_source` (T619: e.g. `openrouter:generation`).
+    /// The end record's `usd_source` (e.g. `openrouter:generation`).
     src: Option<String>,
 }
 
 /// Agent, task and exact usd per run from the `end` records. A record whose
-/// `usd_source` is `unknown` carries no exact cost (T619), whatever its `usd`.
-fn scan(dir: &Path) -> BTreeMap<String, Seen> {
+/// `usd_source` is `unknown` carries no exact cost, whatever its `usd`.
+fn scan(dir: &Path) -> Result<BTreeMap<String, Seen>, super::archive::Unread> {
     let mut out: BTreeMap<String, Seen> = BTreeMap::new();
-    let Ok(files) = super::archive::sources(dir) else {
-        return out;
-    };
-    for (_, text) in files {
+    for (_, text) in super::archive::records(dir)? {
         for line in text.lines() {
             let Ok(v) = serde_json::from_str::<Value>(line) else {
                 continue;
@@ -349,7 +347,7 @@ fn scan(dir: &Path) -> BTreeMap<String, Seen> {
             }
         }
     }
-    out
+    Ok(out)
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -363,7 +361,7 @@ pub struct TaskCost {
     pub orchestration_usd: f64,
     pub unknown_runs: i64,
     /// Failed runs whose cost is unknown: the task's true cost is then
-    /// unknown too, never these runs counted as $0 (T619).
+    /// unknown too, never these runs counted as $0.
     pub failed_unknown: i64,
 }
 
@@ -378,6 +376,8 @@ pub struct Costs {
     pub runs_usd: f64,
     pub orchestration_usd: f64,
     pub tasks: Vec<TaskCost>,
+    /// Runs in no sum because they do not count.
+    pub left_out: Left,
 }
 
 impl Costs {
@@ -386,7 +386,7 @@ impl Costs {
     }
     pub fn to_json(&self) -> Value {
         let r = |x: f64| (x * 1e6).round() / 1e6;
-        json!({
+        let mut doc = json!({
             "total_usd": r(self.total_usd()),
             "runs_usd": r(self.runs_usd),
             "orchestration_usd": r(self.orchestration_usd),
@@ -402,16 +402,37 @@ impl Costs {
                 "failed_unknown": t.failed_unknown,
                 "true_usd": r(t.true_usd()),
             })).collect::<Vec<_>>(),
-        })
+        });
+        self.left_out.note(&mut doc);
+        doc
     }
 }
 
 /// Price runs and orchestration in `conn` (a built records.db) and fill `price` and `task_cost`.
 pub fn apply(conn: &mut Connection, root: &Path) -> Result<Costs, String> {
+    let strikes = Strikes::load(root)?;
     let tx = conn.transaction().map_err(|e| e.to_string())?;
-    let costs = apply_in(&tx, root)?;
+    let costs = apply_in(&tx, root, &strikes)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(costs)
+}
+
+/// Add up the tasks of `touched` again after a strike or its undo. Nothing
+/// to do before the first build.
+pub(crate) fn reprice(root: &Path, touched: &BTreeSet<String>) -> Result<(), String> {
+    if !crate::store::ledger_db(root).is_file() {
+        return Ok(());
+    }
+    let wait = std::time::Duration::from_secs(10);
+    let _held = super::own::lock(root, wait)
+        .map_err(|e| e.to_string())?
+        .ok_or("another Aeon is writing it")?;
+    let strikes = Strikes::load(root)?;
+    let mut conn = Connection::open(crate::store::ledger_db(root)).map_err(|e| e.to_string())?;
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    super::own::migrate(&tx)?;
+    refresh(&tx, root, touched, &strikes)?;
+    tx.commit().map_err(|e| e.to_string())
 }
 
 fn plans_of(root: &Path) -> Vec<Plan> {
@@ -468,9 +489,25 @@ impl TaskCost {
     }
 }
 
-/// The cost a run's own events gave: exact, or the kind they name it.
-fn own_cost(run: Option<&super::own::Run>) -> Option<(f64, String)> {
-    run?.usd()
+/// What a run cost and where that is from: its `end` record, else its own
+/// events, else what is stored already, else its tokens at the prices of the
+/// plan of `agent` or of the market.
+fn price_run(
+    recorded: Option<&Seen>,
+    own: Option<&super::own::Run>,
+    stored: Option<(f64, String)>,
+    (tokens, agent): (Tokens, Option<&str>),
+    (plans, market): (&[Plan], Option<&Market>),
+) -> (Option<f64>, String) {
+    if let Some((usd, seen)) = recorded.and_then(|s| Some((s.usd?, s))) {
+        return (Some(usd), seen.src.clone().unwrap_or("exact".into()));
+    }
+    if let Some((usd, source)) = own.and_then(|run| run.usd()).or(stored) {
+        return (Some(usd), source);
+    }
+    let plan = agent.and_then(|a| plan_for(plans, a));
+    let (usd, source) = price_tokens(tokens, plan, market);
+    (usd, source.into())
 }
 
 /// A stored cost that was not worked out from tokens. It is not worked out
@@ -487,10 +524,11 @@ pub(super) fn refresh(
     tx: &Transaction,
     root: &Path,
     touched: &BTreeSet<String>,
+    strikes: &Strikes,
 ) -> Result<(), String> {
     let e = |e: rusqlite::Error| e.to_string();
     if !tx.table_exists(None, "run_task").map_err(e)? {
-        return apply_in(tx, root).map(|_| ());
+        return apply_in(tx, root, strikes).map(|_| ());
     }
     if touched.is_empty() {
         return Ok(());
@@ -527,14 +565,13 @@ pub(super) fn refresh(
             continue;
         };
         let own = super::own::load(tx, id).map_err(e)?;
-        let (usd, source) = match own_cost(own.as_ref()).or_else(|| given(was, was_source)) {
-            Some((usd, source)) => (Some(usd), source),
-            None => {
-                let plan = agent.as_deref().and_then(|a| plan_for(&plans, a));
-                let (usd, source) = price_run(None, tokens, plan, market.as_ref());
-                (usd, source.to_owned())
-            }
-        };
+        let (usd, source) = price_run(
+            None,
+            own.as_ref(),
+            given(was, was_source),
+            (tokens, agent.as_deref()),
+            (&plans, market.as_ref()),
+        );
         tx.prepare_cached("UPDATE run SET usd = ?2, usd_source = ?3 WHERE run_id = ?1")
             .and_then(|mut st| st.execute(params![id, usd, source]))
             .map_err(e)?;
@@ -552,7 +589,7 @@ pub(super) fn refresh(
         };
         let mut st = tx
             .prepare_cached(
-                "SELECT run.usd, run.fix_round, run.exit, o.status FROM run
+                "SELECT run.usd, run.fix_round, run.exit, o.status, run.run_id FROM run
                  LEFT JOIN dispatch d USING (run_id) LEFT JOIN run_task t USING (run_id)
                  LEFT JOIN output o USING (run_id)
                  WHERE COALESCE(d.task, t.task, '(none)') = ?1 ORDER BY run.run_id",
@@ -561,6 +598,9 @@ pub(super) fn refresh(
         let mut rows = st.query([&t.task]).map_err(e)?;
         let mut runs = Vec::new();
         while let Some(r) = rows.next().map_err(e)? {
+            if strikes.has(&r.get::<_, String>(4).map_err(e)?) {
+                continue;
+            }
             let status: Option<String> = r.get(3).map_err(e)?;
             let exit = r.get(2).map_err(e)?;
             runs.push((
@@ -577,11 +617,11 @@ pub(super) fn refresh(
     Ok(())
 }
 
-fn apply_in(tx: &Transaction, root: &Path) -> Result<Costs, String> {
+pub(crate) fn apply_in(tx: &Transaction, root: &Path, strikes: &Strikes) -> Result<Costs, String> {
     let e = |e: rusqlite::Error| e.to_string();
     let plans = plans_of(root);
     let market = market(root);
-    let seen = scan(&crate::store::ledger_dir(root));
+    let seen = scan(&crate::store::ledger_dir(root))?;
     let own = super::own::stored(tx).map_err(e)?;
     ensure_schema(tx).map_err(e)?;
     tx.execute("DELETE FROM task_cost", []).map_err(e)?;
@@ -674,33 +714,30 @@ fn apply_in(tx: &Transaction, root: &Path) -> Result<Costs, String> {
                 .map_err(e)?;
         }
         let task = task.or(named).unwrap_or_else(|| "(none)".into());
-        let plan = agent.as_deref().and_then(|a| plan_for(&plans, a));
+        let tokens = Tokens {
+            input: tin,
+            output: tout,
+            fresh,
+        };
         let (usd, src) = price_run(
-            s.and_then(|s| s.usd),
-            Tokens {
-                input: tin,
-                output: tout,
-                fresh,
-            },
-            plan,
-            market.as_ref(),
+            s,
+            own.get(&run),
+            given(was, was_source),
+            (tokens, agent.as_deref()),
+            (&plans, market.as_ref()),
         );
-        let src = match (src, s.and_then(|s| s.src.as_deref())) {
-            ("exact", Some(own)) => own,
-            (src, _) => src,
-        };
-        let own = own_cost(own.get(&run))
-            .or_else(|| given(was, was_source))
-            .filter(|_| s.is_none_or(|s| s.usd.is_none()));
-        let (usd, src) = match &own {
-            Some((usd, kind)) => (Some(*usd), kind.as_str()),
-            None => (usd, src),
-        };
         tx.execute(
             "UPDATE run SET usd = ?2, usd_source = ?3 WHERE run_id = ?1",
             params![run, usd, src],
         )
         .map_err(e)?;
+        if let Some(why) = strikes.why(&run) {
+            let agent = agent.as_deref().map(agent_name);
+            costs
+                .left_out
+                .add(&agent.unwrap_or_default(), &why, &strikes.who(&run));
+            continue;
+        }
         let t = tasks.entry(task.clone()).or_insert_with(|| TaskCost {
             task,
             ..Default::default()
@@ -709,15 +746,14 @@ fn apply_in(tx: &Transaction, root: &Path) -> Result<Costs, String> {
         costs.runs_usd += usd.unwrap_or(0.0);
     }
 
-    // Mark native shares in the same transaction so ledger_post.py cannot add them twice.
+    // Which shares are in `task_cost` already, in the same transaction, so
+    // that a program that adds its own to the tables does not add these twice.
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS orch_applied (run_id TEXT PRIMARY KEY);
         DELETE FROM orch_applied;",
     )
     .map_err(e)?;
-    let monthly = plan_for(&plans, "Claude")
-        .and_then(|p| p.plan_usd)
-        .unwrap_or(200.0);
+    let monthly = plan_for(&plans, "Claude").and_then(|p| p.plan_usd);
     let orch: Vec<OrchRow> = {
         let mut st = tx
             .prepare("SELECT run_id, task, tokens_in, tokens_out, serves, cache_in, total_tokens, duration_s, est
@@ -796,5 +832,11 @@ pub fn build(root: &Path) -> Result<(super::db::Summary, Costs), String> {
 
 /// `ledger cost --json`: rebuild and print per-task true costs.
 pub fn report(root: &Path) -> Result<Value, String> {
-    build(root).map(|(_, c)| c.to_json())
+    let mut doc = build(root).map(|(_, c)| c.to_json())?;
+    crate::chain::note(root, &mut doc);
+    Ok(doc)
 }
+
+#[cfg(test)]
+#[path = "cost_tests.rs"]
+mod tests;

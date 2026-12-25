@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-LEDGER landing split and survival. `ledger survival` fills each
+//! Landing split and survival. `ledger survival` fills each
 //! landing row's repo and test/code line split from git, then records how
 //! many of the commit's lines are still alive (git blame -M -C -C, so moved
 //! and copied lines count) at landing and 7, 30 and 90 days after. It is
@@ -11,13 +11,12 @@
 //! as `skipped` lines in the landing row. Commit ids are looked up in a
 //! per-repo index (`repo_index`/`repo_commit`, one `git rev-list --all` per
 //! repo, refreshed only when its HEAD moved). A time budget stops the run
-//! cleanly, leaving the rest for the next night (T602).
+//! cleanly, leaving the rest for the next night.
 
 use chrono::{Duration, NaiveDate};
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Instant;
 
 /// Days after landing at which survival is measured.
@@ -116,19 +115,7 @@ pub struct Options {
 pub const DEFAULT_BUDGET_SECS: u64 = 1200;
 
 fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
-    let mut cmd = Command::new("git");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let out = cmd
-        .current_dir(repo)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["--no-pager", "-c", "core.quotepath=off"])
-        .args(args)
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
+    let out = crate::git::run(repo, args, crate::git::LONG).map_err(|e| format!("git: {e}"))?;
     // git grep returns 1 for an empty result. Other failures must not be
     // cached as a snapshot with zero surviving lines.
     if !out.status.success() && !(args.first() == Some(&"grep") && out.status.code() == Some(1)) {
@@ -215,11 +202,6 @@ pub fn split(repo: &Path, commit: &str) -> Result<Split, String> {
     Ok(s)
 }
 
-/// Lines of the tree at `rev` that git blame (-M -C -C) attributes to `commit`.
-pub fn alive(repo: &Path, commit: &str, rev: &str) -> Result<Alive, String> {
-    BlameCache::default().count(repo, commit, rev, git)
-}
-
 type Attribution = HashMap<String, Alive>;
 
 #[derive(Default)]
@@ -228,6 +210,8 @@ struct BlameCache {
 }
 
 impl BlameCache {
+    /// Lines of the tree at `rev` that git blame (-M -C -C) attributes to
+    /// `commit`.
     fn count(
         &mut self,
         repo: &Path,
@@ -350,7 +334,7 @@ pub fn ensure_columns(conn: &Connection) -> rusqlite::Result<()> {
     if !landing.is_empty() && !landing.iter().any(|h| h == "skipped") {
         conn.execute_batch("ALTER TABLE landing ADD COLUMN skipped INTEGER")?;
     }
-    // T616: fresh (uncached) input tokens of a run; records.db files built
+    // Fresh (uncached) input tokens of a run; records.db files built
     // before it lack the column and fall back to tokens_in until rebuilt.
     let run: Vec<String> = conn
         .prepare("SELECT name FROM pragma_table_info('run')")?
@@ -359,7 +343,7 @@ pub fn ensure_columns(conn: &Connection) -> rusqlite::Result<()> {
     if !run.is_empty() && !run.iter().any(|h| h == "tokens_fresh_in") {
         conn.execute_batch("ALTER TABLE run ADD COLUMN tokens_fresh_in INTEGER")?;
     }
-    // T619: run records' finish reason, provider request id and prompt
+    // Run records' finish reason, provider request id and prompt
     // class/tier/template; NULL for rows built before them.
     for col in [
         "finish_reason",
@@ -421,29 +405,32 @@ pub fn index_repo(conn: &Connection, repo: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Fill landing splits and add the survival checks due by `today`, no budget.
-pub fn update(
-    conn: &mut Connection,
-    repos: &[PathBuf],
-    today: NaiveDate,
-) -> Result<Summary, String> {
-    update_with(conn, repos, today, Options::default())
-}
-
 /// Fill landing splits and add the survival checks due by `today`.
-/// A landing without a usable repo path is looked up in the commit index of
-/// `repos` (each indexed at most once per run, and only when its HEAD moved);
-/// its repo is recorded so later runs skip the search. Each landing is
-/// committed on its own, so a run stopped by the budget keeps its work.
+/// Each landing is committed on its own, so a run stopped by the budget keeps
+/// its work.
 pub fn update_with(
     conn: &mut Connection,
     repos: &[PathBuf],
     today: NaiveDate,
     opts: Options,
 ) -> Result<Summary, String> {
-    let e = |e: rusqlite::Error| e.to_string();
     let started = Instant::now();
-    let over = |opts: &Options| opts.budget.is_some_and(|b| started.elapsed() >= b);
+    let over = || opts.budget.is_some_and(|b| started.elapsed() >= b);
+    update_until(conn, repos, today, opts.progress, over)
+}
+
+/// A landing without a usable repo path is looked up in the commit index of
+/// `repos` (each indexed at most once per run, and only when its HEAD moved);
+/// its repo is recorded so later runs skip the search. `over` says when the
+/// time is up.
+fn update_until(
+    conn: &mut Connection,
+    repos: &[PathBuf],
+    today: NaiveDate,
+    progress: bool,
+    over: impl Fn() -> bool,
+) -> Result<Summary, String> {
+    let e = |e: rusqlite::Error| e.to_string();
     ensure_columns(conn).map_err(e)?;
     let landings: Vec<(String, Option<String>, String, bool)> = conn
         .prepare("SELECT run_id, repo, commit_id, test_lines IS NOT NULL FROM landing WHERE commit_id IS NOT NULL ORDER BY repo, run_id")
@@ -454,15 +441,14 @@ pub fn update_with(
         .map_err(e)?;
     let mut sum = Summary::default();
     let mut blame = BlameCache::default();
-    let mut indexed = false;
+    let (mut indexed, mut cut) = (false, false);
     let mut last_repo: Option<PathBuf> = None;
     let total = landings.len();
     for (i, (run, repo, commit, has_split)) in landings.into_iter().enumerate() {
-        if over(&opts) {
+        if over() {
             sum.left = total - i;
             break;
         }
-        sum.landings += 1;
         let direct = repo
             .as_ref()
             .map(PathBuf::from)
@@ -473,10 +459,11 @@ pub fn update_with(
             None => {
                 if !indexed {
                     for r in repos {
-                        if over(&opts) {
+                        cut = over();
+                        if cut {
                             break;
                         }
-                        if opts.progress {
+                        if progress {
                             eprintln!("survival: index {}", r.display());
                         }
                         if index_repo(conn, r)? {
@@ -488,8 +475,14 @@ pub fn update_with(
                 lookup(conn, repos, repo.as_deref(), &commit)?
             }
         };
+        if found.is_none() && cut {
+            // It may be in a repo that was not indexed any more.
+            sum.left = total - i;
+            break;
+        }
+        sum.landings += 1;
         let Some((path, full)) = found else {
-            // Attempted and failed: the audit flags it (T604); a landing never
+            // Attempted and failed: the audit flags it; a landing never
             // reached has no row here and is only counted as pending.
             conn.execute(
                 "INSERT OR REPLACE INTO survival_attempt (commit_id, run_id, tried) VALUES (?1, ?2, ?3)",
@@ -504,7 +497,7 @@ pub fn update_with(
             params![commit, full],
         )
         .map_err(e)?;
-        if opts.progress && last_repo.as_ref() != Some(&path) {
+        if progress && last_repo.as_ref() != Some(&path) {
             eprintln!("survival: repo {}", path.display());
             last_repo = Some(path.clone());
         }
@@ -546,7 +539,7 @@ pub fn update_with(
             if done {
                 continue;
             }
-            if over(&opts) {
+            if over() {
                 sum.pending += 1;
                 stopped = true;
                 continue;
@@ -632,10 +625,7 @@ pub fn run(root: &Path, repos: &[PathBuf], opts: Options) -> Result<Summary, Str
         ));
     }
     let mut conn = Connection::open(&db).map_err(|e| format!("{}: {e}", db.display()))?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| e.to_string())?;
-    update_with(&mut conn, repos, day(now.as_secs() as i64)?, opts)
+    update_with(&mut conn, repos, crate::clock::today(), opts)
         .map_err(|e| format!("{}: {e}", db.display()))
 }
 
@@ -708,13 +698,16 @@ mod tests {
         assert!(columns.contains(&"tokens_fresh_in".to_string()));
         assert!(columns.contains(&"finish_reason".to_string()));
         let today = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
-        assert_eq!(update(&mut conn, &[], today).unwrap(), Summary::default());
+        assert_eq!(
+            update_with(&mut conn, &[], today, Options::default()).unwrap(),
+            Summary::default()
+        );
         conn.execute(
             "INSERT INTO landing (run_id, commit_id) VALUES ('run1', 'bad')",
             [],
         )
         .unwrap();
-        let result = update(&mut conn, &[], today).unwrap();
+        let result = update_with(&mut conn, &[], today, Options::default()).unwrap();
         assert_eq!(result.landings, 1);
         assert_eq!(result.unresolved, 1);
         let tried: String = conn
@@ -737,6 +730,29 @@ mod tests {
         .unwrap();
         assert_eq!(result.left, 1);
         assert_eq!(result.landings, 0);
+    }
+
+    #[test]
+    fn a_landing_is_not_unresolved_when_the_time_ends_before_its_repo_is_read() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(crate::ledger::db::SCHEMA).unwrap();
+        ensure_columns(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO landing (run_id, commit_id) VALUES ('run1', 'abcd1234')",
+            [],
+        )
+        .unwrap();
+        let today = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+        // There is time for the landing, and none for the index any more.
+        let asked = std::cell::Cell::new(0);
+        let over = || asked.replace(asked.get() + 1) > 0;
+        let sum = update_until(&mut conn, &["repo".into()], today, false, over).unwrap();
+        assert_eq!((sum.landings, sum.unresolved, sum.left), (0, 0, 1));
+        let tried = conn
+            .prepare("SELECT 1 FROM survival_attempt")
+            .unwrap()
+            .exists([]);
+        assert!(!tried.unwrap());
     }
 
     #[test]

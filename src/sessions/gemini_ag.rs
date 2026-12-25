@@ -341,7 +341,8 @@ mod tests {
 
     #[test]
     fn footer_handles_edge_cases() {
-        let tmp = |name: &str| std::env::temp_dir().join(format!("aeon-t545-{name}.log"));
+        let dir = crate::scratch::test_dir("t545");
+        let tmp = |name: &str| dir.join(format!("{name}.log"));
 
         // Empty file
         let p = tmp("empty");

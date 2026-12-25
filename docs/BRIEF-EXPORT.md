@@ -12,7 +12,7 @@ in this example lasts 23 hours.
 
 The command reads the state dir (`AEON_HISTORY_DIR`, else `.aeon` under
 LOCALAPPDATA or HOME): sorted `records/*.jsonl`, with corrections replayed,
-and the [history configuration](../README.md) in `history.json`. Configure trusted Git trees for landed lines and monthly
+and the [history configuration](manual/reports.md#aeon-history---json---days-n) in `history.json`. Configure trusted Git trees for landed lines and monthly
 prices for plans. Each export scans local main again and leaves the UTC
 history journal alone. Session estimates never replace corrected end tokens.
 The report date's [market archive](MARKET.md) in `market/archive`
@@ -66,8 +66,3 @@ remain numeric. Ratios require positive denominators.
 | `market_standard_usd` | Market standard for one million tokens each way on the report date |
 | `market_usd_per_line` | Market input and output rates applied to historical tokens per line from landed ledger outcomes with tokens and positive churn before the report date. Prefer fresh_in to in here. |
 | `standard_price_per_task` | Dated basket USD per solved SWE-bench Verified task, also exported at the top level. Null if unavailable. |
-
-Sigma is the sample standard deviation of those log ratios across known
-agent-days in the preceding 14 complete days. A reader should use 1 when fewer
-than five samples qualify or the sample has no spread. Missing market or
-cost inputs still leave z null.

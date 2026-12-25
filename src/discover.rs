@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! T1521: what Aeon finds on its own. Installed agent CLIs (a data table,
-//! not code per CLI), their versions and read-only provider probes turned
-//! into readings, and admission of dispatch requests. Everything here only
-//! reads: no prompt is sent, no key or token is read, printed or stored.
+//! What Aeon finds on its own: installed agent CLIs (a data table, not code
+//! per CLI), their versions and read-only provider probes turned into
+//! readings. Everything here only reads: no prompt is sent, no key or token
+//! is read, printed or stored.
+use crate::agents::{AGY_USAGE, GROK_USAGE, Probe};
+use crate::clock::{now, seconds};
+use crate::quiet;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -23,55 +26,17 @@ pub struct Cli {
     pub probe: Option<Probe>,
 }
 
-/// A parser for one window of a probe's output: (used %, reset RFC 3339).
-pub type Parse = fn(&str, &str) -> Result<(f64, String), &'static str>;
-
-/// A read-only usage command (no prompt sent, no tokens spent) and how its
-/// output turns into readings.
-#[derive(Clone, Copy, Debug)]
-pub struct Probe {
-    pub args: &'static [&'static str],
-    /// The windows `parse` is asked for.
-    pub windows: &'static [&'static str],
-    /// The CLI's own format; None reads lines with `parse_probe`.
-    pub parse: Option<Parse>,
-}
-
-/// Only commands known to answer without a prompt: `grok usage --json`
-/// (the headless plan query) and `agy usage` (the headless /stats table),
-/// the same commands the agent entities probe.
-const GROK_USAGE: Probe = Probe {
-    args: &["usage", "--json"],
-    windows: &["weekly"],
-    parse: Some(crate::agents::grok_usage),
-};
-const AGY_USAGE: Probe = Probe {
-    args: &["usage"],
-    windows: &["weekly", "5h"],
-    parse: Some(crate::agents::agy_usage),
-};
-const OLLAMA_LIST: Probe = Probe {
-    args: &["list"],
-    windows: &[],
-    parse: None,
-};
-
 /// The readings a probe's output carries.
 pub fn probe_readings(p: &Probe, out: &str) -> Vec<Reading> {
-    match p.parse {
-        None => parse_probe(out),
-        Some(f) => p
-            .windows
-            .iter()
-            .filter_map(|w| {
-                f(out, w).ok().map(|(used_pct, resets_at)| Reading {
-                    window: w,
-                    used_pct,
-                    resets_at,
-                })
-            })
-            .collect(),
-    }
+    let reading = |window: &&'static str| {
+        let (used_pct, resets_at) = (p.parse)(out, window).ok()?;
+        Some(Reading {
+            window,
+            used_pct,
+            resets_at,
+        })
+    };
+    p.windows.iter().filter_map(reading).collect()
 }
 
 /// The table every scan is driven by.
@@ -84,7 +49,7 @@ pub const CLIS: &[Cli] = &[
     cli("aider", "Aider", "any", &["aider"], None),
     cli("cursor-agent", "Cursor", "cursor", &["cursor-agent"], None),
     cli("opencode", "OpenCode", "any", &["opencode"], None),
-    cli("ollama", "Ollama", "local", &["ollama"], Some(OLLAMA_LIST)),
+    cli("ollama", "Ollama", "local", &["ollama"], None),
     cli(
         "llama-server",
         "llama.cpp",
@@ -121,7 +86,8 @@ fn suffixes() -> &'static [&'static str] {
     }
 }
 
-/// Where to look: PATH, then the known install places under `home`.
+/// Where to look: PATH, then the known install places under `home`. A PATH
+/// entry that depends on the current folder is no place: what is found is run.
 pub fn search_dirs(path: Option<OsString>, home: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = path
         .map(|p| std::env::split_paths(&p).collect())
@@ -134,24 +100,21 @@ pub fn search_dirs(path: Option<OsString>, home: Option<&Path>) -> Vec<PathBuf> 
             "AppData/Roaming/npm",
             "AppData/Local/pnpm",
             "AppData/Local/Microsoft/WindowsApps",
-            ".local/pipx/venvs",
             "Library/pnpm",
         ] {
             dirs.push(h.join(rel));
         }
     }
     if cfg!(windows) {
-        for var in ["ProgramFiles", "LOCALAPPDATA"] {
-            if let Some(p) = std::env::var_os(var) {
-                dirs.push(PathBuf::from(p).join("Programs"));
-            }
+        if let Some(p) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(p).join("Programs"));
         }
     } else {
         dirs.push(PathBuf::from("/usr/local/bin"));
         dirs.push(PathBuf::from("/opt/homebrew/bin"));
     }
     let mut seen = std::collections::BTreeSet::new();
-    dirs.retain(|d| seen.insert(d.clone()));
+    dirs.retain(|d| d.is_absolute() && seen.insert(d.clone()));
     dirs
 }
 
@@ -184,18 +147,37 @@ pub fn scan(table: &[Cli], dirs: &[PathBuf]) -> Vec<Found> {
     out
 }
 
-/// The first version-looking token (digits and dots, at least one dot).
+/// The first token that is a version: two to four numbers with dots, perhaps
+/// with a release word as in `1.2rc1` and `0.8.5.post1`, and a short word
+/// behind them as in `0.98.0-alpha.3`. An address or a key that begins with a
+/// digit is none.
 pub fn parse_version(output: &str) -> Option<String> {
+    let version = |t: &&str| {
+        let (numbers, word) = match t.find(['-', '+']) {
+            Some(at) => (&t[..at], &t[at + 1..]),
+            None => (*t, "0"),
+        };
+        let number = |n: &str| (1..=10).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit());
+        let release = |n: &str| {
+            let at = n.find(|c: char| !c.is_ascii_digit()).unwrap_or(n.len());
+            let of = |word: &&str| n[at..].strip_prefix(*word).is_some_and(number);
+            (at == 0 || number(&n[..at])) && ["a", "b", "rc", "post", "dev"].iter().any(of)
+        };
+        let (plainly, words): (Vec<_>, Vec<_>) = numbers.split('.').partition(|n| number(n));
+        let first = numbers.split('.').next().is_some_and(number);
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b"-+.".contains(&b);
+        first
+            && plainly.len() <= 4
+            && (2..=5).contains(&(plainly.len() + words.len()))
+            && words.into_iter().all(release)
+            && (1..=16).contains(&word.len())
+            && word.bytes().all(plain)
+    };
     output
         .split(|c: char| c.is_whitespace() || c == ',' || c == '(' || c == ')')
-        .map(|t| t.trim_start_matches('v'))
-        .find(|t| {
-            t.contains('.')
-                && t.split('.')
-                    .next()
-                    .is_some_and(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_digit()))
-        })
-        .map(|t| t.trim_end_matches('.').to_owned())
+        .map(|t| t.trim_start_matches('v').trim_end_matches('.'))
+        .find(version)
+        .map(str::to_owned)
 }
 
 /// One quota reading a probe reported.
@@ -204,46 +186,6 @@ pub struct Reading {
     pub window: &'static str,
     pub used_pct: f64,
     pub resets_at: String,
-}
-
-/// Quota readings from a probe's output: a line naming a window (5h,
-/// weekly, monthly), a percentage used and an RFC3339 reset time. Lines
-/// that do not carry all three are not readings.
-pub fn parse_probe(output: &str) -> Vec<Reading> {
-    let mut out = Vec::new();
-    for line in output.lines() {
-        let lower = line.to_ascii_lowercase();
-        let window = if lower.contains("5h") || lower.contains("5-hour") {
-            "5h"
-        } else if lower.contains("week") {
-            "weekly"
-        } else if lower.contains("month") {
-            "monthly"
-        } else {
-            continue;
-        };
-        let words: Vec<&str> = line
-            .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
-            .collect();
-        let used = words.iter().find_map(|w| {
-            w.strip_suffix('%')
-                .and_then(|n| n.parse::<f64>().ok())
-                .filter(|n| n.is_finite() && (0. ..=100.).contains(n))
-        });
-        let reset = words
-            .iter()
-            .find_map(|w| chrono::DateTime::parse_from_rfc3339(w).ok());
-        if let (Some(used_pct), Some(r)) = (used, reset) {
-            out.push(Reading {
-                window,
-                used_pct,
-                resets_at: r
-                    .to_utc()
-                    .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
-            });
-        }
-    }
-    out
 }
 
 /// The ledger probe event for a reading, as `aeon record probe` writes it.
@@ -274,8 +216,9 @@ pub fn failed_event(agent: &str, reason: &str, at: &str) -> Map<String, Value> {
     e
 }
 
-/// What the scan knows of one installed CLI, kept in `installed.json`.
-#[derive(Clone, Debug, PartialEq)]
+/// What the scan knows of one installed CLI, kept in `installed.json` for
+/// each account of the system that scans.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Installed {
     pub cli: String,
     pub path: String,
@@ -284,24 +227,55 @@ pub struct Installed {
     pub probe: String,
     pub first_seen: String,
     pub last_seen: String,
+    /// The mark of the system account that found it ([`crate::tools`]).
+    pub os_account: Option<String>,
+    /// Whether it is signed in, and the mark of the account, as far as it
+    /// said so.
+    pub signed_in: Option<bool>,
+    pub account_mark: Option<String>,
+    /// What the ledger was told of it last.
+    pub(crate) recorded: Option<Map<String, Value>>,
 }
 
 impl Installed {
     fn to_json(&self) -> Value {
-        json!({"cli": self.cli, "path": self.path, "version": self.version,
+        let mut row = json!({"cli": self.cli, "path": self.path, "version": self.version,
                "provider": self.provider, "probe": self.probe,
-               "first_seen": self.first_seen, "last_seen": self.last_seen})
+               "first_seen": self.first_seen, "last_seen": self.last_seen});
+        for (key, value) in [
+            ("os_account", json!(self.os_account)),
+            ("signed_in", json!(self.signed_in)),
+            ("account_mark", json!(self.account_mark)),
+        ] {
+            if !value.is_null() {
+                row[key] = value;
+            }
+        }
+        row
+    }
+    /// The same as it is kept.
+    fn row(&self) -> Value {
+        let mut row = self.to_json();
+        if let Some(recorded) = &self.recorded {
+            row["recorded"] = json!(recorded);
+        }
+        row
     }
     fn from_json(v: &Value) -> Option<Self> {
         let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
         Some(Self {
             cli: s("cli")?,
             path: s("path")?,
-            version: s("version"),
+            // Both go into the ledger, whoever wrote this file.
+            version: s("version").filter(|v| parse_version(v).as_ref() == Some(v)),
             provider: s("provider").unwrap_or_default(),
             probe: s("probe").unwrap_or_default(),
             first_seen: s("first_seen")?,
             last_seen: s("last_seen")?,
+            os_account: s("os_account"),
+            signed_in: v["signed_in"].as_bool(),
+            account_mark: s("account_mark").filter(|m| crate::tools::is_mark(m)),
+            recorded: v["recorded"].as_object().cloned(),
         })
     }
     /// The table's line.
@@ -321,28 +295,50 @@ pub fn installed_file(root: &Path) -> PathBuf {
     crate::store::config_dir(root).join("installed.json")
 }
 
-/// What the last scan found, for `aeon --installed`: a table, or the stored
-/// rows as JSON. Starts nothing; `aeon scan` refreshes it.
-pub fn installed(root: &Path, json: bool) -> std::io::Result<String> {
+/// The version the last scan found of the CLI `name`. Starts nothing.
+pub fn known_version(root: &Path, name: &str) -> Option<String> {
+    load(root).into_iter().find(|i| i.cli == name)?.version
+}
+
+/// What the last scan stored, None before the first; an error when the file
+/// is damaged.
+fn stored(root: &Path) -> io::Result<Option<Vec<Installed>>> {
     let path = installed_file(root);
     let bytes = match std::fs::read(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(std::io::Error::new(
-                e.kind(),
-                "no scan is stored yet: run `aeon scan`",
-            ));
-        }
-        r => r.map_err(|e| crate::store::at(&path, e))?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        read => read.map_err(|e| crate::files::at(&path, e))?,
     };
     let rows = serde_json::from_slice::<Value>(&bytes).ok();
     let rows = rows.as_ref().and_then(Value::as_array).ok_or_else(|| {
-        let e = std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "not a list of scanned CLIs",
-        );
-        crate::store::at(&path, e)
+        let e = io::Error::new(io::ErrorKind::InvalidData, "not a list of scanned CLIs");
+        crate::files::at(&path, e)
     })?;
-    let rows: Vec<_> = rows.iter().filter_map(Installed::from_json).collect();
+    Ok(Some(rows.iter().filter_map(Installed::from_json).collect()))
+}
+
+/// What the last scan of this account found; nothing when it cannot be read.
+pub fn load(root: &Path) -> Vec<Installed> {
+    let rows = stored(root).ok().flatten().unwrap_or_default();
+    own(root, rows)
+}
+
+/// Those of `rows` that this system account found: Windows and the WSL may
+/// share a state dir, and neither starts the programs of the other. Rows from
+/// before accounts were told apart are anybody's.
+fn own(root: &Path, mut rows: Vec<Installed>) -> Vec<Installed> {
+    let me = crate::tools::me(root);
+    rows.retain(|i| i.os_account.is_none() || i.os_account == me);
+    rows
+}
+
+/// What the last scan found, for `aeon --installed`: a table, or the stored
+/// rows as JSON. Starts nothing; `aeon scan` refreshes it.
+pub fn installed(root: &Path, json: bool) -> io::Result<String> {
+    let none = || {
+        let why = "no scan is stored yet: run `aeon scan`";
+        io::Error::new(io::ErrorKind::NotFound, why)
+    };
+    let rows = own(root, stored(root)?.ok_or_else(none)?);
     if json {
         let rows = rows.iter().map(Installed::to_json).collect();
         return Ok(crate::canonical::text(&Value::Array(rows)));
@@ -353,8 +349,7 @@ pub fn installed(root: &Path, json: bool) -> std::io::Result<String> {
         provider: "PROVIDER".into(),
         probe: "PROBE".into(),
         path: "PATH".into(),
-        first_seen: String::new(),
-        last_seen: String::new(),
+        ..Installed::default()
     };
     let lines: Vec<_> = std::iter::once(&head)
         .chain(&rows)
@@ -363,33 +358,32 @@ pub fn installed(root: &Path, json: bool) -> std::io::Result<String> {
     Ok(lines.join("\n"))
 }
 
-pub fn load(root: &Path) -> Vec<Installed> {
-    std::fs::read(installed_file(root))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| v.as_array().cloned())
-        .map(|a| a.iter().filter_map(Installed::from_json).collect())
-        .unwrap_or_default()
-}
+/// Of a CLI that has a usage command and was never asked with it.
+const NOT_ASKED: &str = "not asked yet";
 
-/// Merge a scan into what was known: first_seen kept, last_seen moved.
-/// CLIs not seen this time stay with their old last_seen.
+/// Merge a scan into what was known: first_seen kept, last_seen moved, and
+/// what a CLI did not tell this time stays as it was. CLIs not seen this time
+/// stay with their old last_seen, and so do those of other system accounts.
 pub fn merge(old: Vec<Installed>, new: Vec<Installed>) -> Vec<Installed> {
-    let mut by: BTreeMap<String, Installed> = old.into_iter().map(|i| (i.cli.clone(), i)).collect();
+    let key = |i: &Installed| (i.os_account.clone(), i.cli.clone());
+    let mut by: BTreeMap<_, Installed> = old.into_iter().map(|i| (key(&i), i)).collect();
     for mut n in new {
-        if let Some(o) = by.get(&n.cli) {
-            n.first_seen = o.first_seen.clone();
+        let was = by.remove(&key(&n));
+        // From before system accounts were told apart.
+        if let Some(o) = was.or_else(|| by.remove(&(None, n.cli.clone()))) {
+            n.first_seen = o.first_seen;
+            n.recorded = o.recorded;
+            n.version = n.version.or(o.version);
+            if n.probe == NOT_ASKED {
+                n.probe = o.probe;
+            }
+            if n.signed_in.is_none() {
+                (n.signed_in, n.account_mark) = (o.signed_in, o.account_mark);
+            }
         }
-        by.insert(n.cli.clone(), n);
+        by.insert(key(&n), n);
     }
     by.into_values().collect()
-}
-
-pub fn save(root: &Path, list: &[Installed]) -> io::Result<()> {
-    let v = Value::Array(list.iter().map(Installed::to_json).collect());
-    let text = crate::canonical::to_string(&v).map_err(io::Error::other)?;
-    std::fs::create_dir_all(crate::store::config_dir(root))?;
-    std::fs::write(installed_file(root), text)
 }
 
 /// How long a CLI may take to say its version.
@@ -398,10 +392,18 @@ const VERSION_LIMIT: Duration = Duration::from_secs(5);
 /// service first, which takes more than 5 s on a busy machine.
 pub(crate) const PROBE_LIMIT: Duration = Duration::from_secs(20);
 
+/// The most bytes that such an answer has.
+pub(crate) const PRINTS: u64 = 64 * 1024;
+
 /// Runs a read-only command and returns its stdout, or None when it fails to
 /// start or takes longer than `limit`.
 pub trait Runner {
     fn output(&mut self, program: &Path, args: &[&str], limit: Duration) -> Option<String>;
+    /// The same with what it prints as errors: some CLIs say there whether
+    /// they are signed in.
+    fn all(&mut self, program: &Path, args: &[&str], limit: Duration) -> Option<String> {
+        self.output(program, args, limit)
+    }
 }
 
 /// The real runner: no window, no stdin.
@@ -409,44 +411,43 @@ pub struct System;
 
 impl Runner for System {
     fn output(&mut self, program: &Path, args: &[&str], limit: Duration) -> Option<String> {
-        use std::io::Read;
-        use std::process::{Command, Stdio};
-        let mut cmd = Command::new(program);
-        cmd.args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = cmd.spawn().ok()?;
-        let mut stdout = child.stdout.take()?;
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut s = String::new();
-            let _ = stdout.read_to_string(&mut s);
-            let _ = tx.send(s);
-        });
-        let start = std::time::Instant::now();
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) if start.elapsed() < limit => {
-                    std::thread::sleep(Duration::from_millis(25))
-                }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-            }
-        }
-        // A service the command left running may hold its output open.
-        rx.recv_timeout(limit.saturating_sub(start.elapsed())).ok()
+        let mut command = quiet::command(program);
+        let out = quiet::output(command.args(args), vec![], limit, PRINTS).ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
     }
+
+    fn all(&mut self, program: &Path, args: &[&str], limit: Duration) -> Option<String> {
+        let mut command = quiet::command(program);
+        command.args(args).stderr(std::process::Stdio::piped());
+        let out = quiet::output(&mut command, vec![], limit, PRINTS).ok()?;
+        let both = [out.stdout, vec![b'\n'], out.stderr].concat();
+        Some(String::from_utf8_lossy(&both).into_owned())
+    }
+}
+
+/// Ask one CLI for its usage: what the installed list says of it, and the
+/// events to record.
+fn probe(
+    c: &Cli,
+    path: &Path,
+    runner: &mut dyn Runner,
+    at: &str,
+) -> (String, Vec<Map<String, Value>>) {
+    let Some(p) = c.probe else {
+        return ("installed, no probe".into(), Vec::new());
+    };
+    let Some(out) = runner.output(path, &p.command[1..], PROBE_LIMIT) else {
+        let failed = failed_event(c.agent, "no answer", at);
+        return ("probe failed".into(), vec![failed]);
+    };
+    let readings = probe_readings(&p, &out);
+    let mut events = Vec::new();
+    if readings.is_empty() {
+        events.push(failed_event(c.agent, "no reading in the answer", at));
+    }
+    events.extend(readings.iter().map(|r| reading_event(c.agent, r, at)));
+    let said = format!("probed {at} ({} readings)", readings.len());
+    (said, events)
 }
 
 /// One scan: find, version, probe. Returns the installed list for this
@@ -466,24 +467,10 @@ pub fn survey(
         let version = runner
             .output(&f.path, c.version, VERSION_LIMIT)
             .and_then(|o| parse_version(&o));
-        let probe = match c.probe {
-            None => "installed, no probe".to_owned(),
-            Some(p) => match runner.output(&f.path, p.args, PROBE_LIMIT) {
-                None => {
-                    events.push(failed_event(c.agent, "no answer", at));
-                    "probe failed".to_owned()
-                }
-                Some(out) => {
-                    let rs = probe_readings(&p, &out);
-                    let n = rs.len();
-                    if n == 0 {
-                        events.push(failed_event(c.agent, "no reading in the answer", at));
-                    }
-                    events.extend(rs.iter().map(|r| reading_event(c.agent, r, at)));
-                    format!("probed {at} ({n} readings)")
-                }
-            },
-        };
+        let (probe, found) = probe(c, &f.path, runner, at);
+        // Nobody who is signed out has figures.
+        let read = found.iter().any(|e| !e.contains_key("failed"));
+        events.extend(found);
         list.push(Installed {
             cli: c.name.into(),
             path: f.path.display().to_string(),
@@ -492,138 +479,183 @@ pub fn survey(
             probe,
             first_seen: at.into(),
             last_seen: at.into(),
+            signed_in: read.then_some(true),
+            ..Installed::default()
         });
     }
     (list, events)
 }
 
 /// `aeon scan [--root DIR]`: survey, merge into installed.json, record
-/// readings; returns the view's lines.
+/// readings and what is new about the tools; returns the view's lines.
 pub fn run_scan(root: &Path) -> io::Result<Vec<String>> {
-    let at = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let home =
-        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
-    let dirs = search_dirs(std::env::var_os("PATH"), home.as_deref());
-    let (list, events) = survey(CLIS, &dirs, &mut System, &at);
+    let at = seconds(now());
+    let (list, events) = survey(CLIS, &own_dirs(), &mut System, &at);
     for e in events {
         crate::store::record::append(root, e)?;
     }
-    let merged = merge(load(root), list);
-    save(root, &merged)?;
+    let merged = take_in(root, list, &mut System, &at)?;
+    let merged = own(root, merged);
     Ok(merged.iter().map(Installed::line).collect())
 }
 
-/// A dispatch request over liminal-net (`aeon-dispatch`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct DispatchRequest {
-    pub task: String,
-    pub cli: String,
-    pub args: Vec<String>,
-    pub sender_pid: u32,
-    pub sender_user: String,
-    /// The task's brief, a path relative to the project folder.
-    pub brief: String,
-    /// The branch the task starts from.
-    pub base: String,
+/// Ask the tools of a scan for their sign-in, merge the scan into
+/// installed.json and write into the ledger what is new about them.
+fn take_in(
+    root: &Path,
+    mut list: Vec<Installed>,
+    runner: &mut dyn Runner,
+    at: &str,
+) -> io::Result<Vec<Installed>> {
+    let me = crate::tools::me(root);
+    if me.is_some() {
+        crate::tools::ask(root, &mut list, runner);
+    }
+    for row in &mut list {
+        row.os_account = me.clone();
+    }
+    tell(root, me, at, |old| merge(old, list))
 }
 
-/// What the node can see of the project folder: whether a brief (a path
-/// already checked to stay inside the tree) is a file there, and whether a
-/// branch exists.
-pub struct Tree<'a> {
-    pub brief: &'a dyn Fn(&str) -> bool,
-    pub base: &'a dyn Fn(&str) -> bool,
-}
-
-/// Whether `brief` is a relative path that stays inside the tree: no root,
-/// prefix or drive, no `..`, forward or back slashes alike.
-pub fn brief_inside(brief: &str) -> bool {
-    !brief.is_empty()
-        && !brief.starts_with(['/', '\\'])
-        && !brief.contains(':')
-        && brief.split(['/', '\\']).all(|c| !c.is_empty() && c != "..")
-}
-
-/// Whether `base` is a plain branch name (no option, no range, no ref
-/// syntax git would read as something else).
-pub fn base_plain(base: &str) -> bool {
-    !base.is_empty()
-        && !base.starts_with(['-', '/'])
-        && !base.ends_with(['/', '.'])
-        && !base.contains("..")
-        && !base.contains("@{")
-        && !base.ends_with(".lock")
-        && base
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_./+".contains(c))
-}
-
-/// Same rules as signals: same user, not from inside a run's tree; the CLI
-/// must be one the scan found; the brief must be a file inside the
-/// project folder and the base an existing branch. Every decision is audited.
-pub fn admit_dispatch(
-    req: &DispatchRequest,
-    me: &str,
-    inside: impl Fn(u32) -> bool,
-    installed: &[Installed],
-    tree: &Tree<'_>,
-    audit: &mut dyn FnMut(&DispatchRequest, &Result<(), String>),
-) -> Result<(), String> {
-    let decision = if req.sender_user != me {
-        Err("refused: another user".to_owned())
-    } else if inside(req.sender_pid) {
-        Err("refused: sender inside the run's tree".to_owned())
-    } else if !req.task.contains("::") {
-        Err("refused: task is not TASK::PROJECT".to_owned())
-    } else if !installed.iter().any(|i| i.cli == req.cli) {
-        Err(format!("refused: {} is not an installed CLI", req.cli))
-    } else if !brief_inside(&req.brief) {
-        Err("refused: brief outside the project folder".to_owned())
-    } else if !(tree.brief)(&req.brief) {
-        Err("refused: brief missing".to_owned())
-    } else if !base_plain(&req.base) {
-        Err("refused: base is not a branch name".to_owned())
-    } else if !(tree.base)(&req.base) {
-        Err("refused: base branch missing".to_owned())
-    } else {
-        Ok(())
-    };
-    audit(req, &decision);
-    decision
-}
-
-/// The audit line for a dispatch decision (no arguments are logged beyond
-/// the CLI and task).
-pub fn audit_line(req: &DispatchRequest, decision: &Result<(), String>, at: &str) -> String {
-    let v = json!({"at": at, "kind": "aeon-dispatch", "task": req.task, "cli": req.cli,
-        "brief": req.brief, "base": req.base,
-        "sender_pid": req.sender_pid, "sender_user": req.sender_user,
-        "decision": match decision { Ok(()) => "admitted".to_owned(), Err(e) => e.clone() }});
-    crate::canonical::to_string(&v).unwrap_or_default()
-}
-
-/// Whether `pid` descends from one of `roots` (a run's tree), walking
-/// parents at most 64 steps (a cycle or a reused pid ends the walk).
-pub fn descends(pid: u32, parent: impl Fn(u32) -> Option<u32>, roots: &[u32]) -> bool {
-    let mut at = pid;
-    for _ in 0..64 {
-        if roots.contains(&at) {
-            return true;
+/// Change the stored list, and write into the ledger what is new about the
+/// tools of the system account `me`.
+fn tell(
+    root: &Path,
+    me: Option<String>,
+    at: &str,
+    change: impl FnOnce(Vec<Installed>) -> Vec<Installed>,
+) -> io::Result<Vec<Installed>> {
+    let mut done = Ok(());
+    let list = update(root, |old| {
+        let mut list = change(old);
+        if let Some(me) = me {
+            let keys = crate::sign::system(root);
+            done = crate::tools::record(root, &*keys, &me, &mut list, at);
         }
-        match parent(at) {
-            Some(p) if p != at && p != 0 => at = p,
-            _ => return false,
+        list
+    })?;
+    done.map_err(io::Error::other)?;
+    Ok(list)
+}
+
+/// Write into the ledger what is new about the tools without looking again.
+pub(crate) fn settle(root: &Path) -> io::Result<()> {
+    let me = crate::tools::me(root);
+    tell(root, me, &seconds(now()), |old| old).map(drop)
+}
+
+/// Where this user's programs are.
+pub(crate) fn own_dirs() -> Vec<PathBuf> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    let mut dirs = search_dirs(std::env::var_os("PATH"), home.map(PathBuf::from).as_deref());
+    dirs.extend(crate::settings::here().paths("providers.folders"));
+    dirs
+}
+
+/// Change the stored list. The search and the readings run side by side, and
+/// so may other programs: each waits for the one before it.
+fn update(
+    root: &Path,
+    change: impl FnOnce(Vec<Installed>) -> Vec<Installed>,
+) -> io::Result<Vec<Installed>> {
+    let path = installed_file(root);
+    let _one = crate::files::change(&path)?;
+    let list = change(stored(root)?.unwrap_or_default());
+    let rows = Value::Array(list.iter().map(Installed::row).collect());
+    crate::files::replace(&path, crate::canonical::text(&rows).as_bytes())?;
+    Ok(list)
+}
+
+/// Find the installed CLIs and their versions, and ask none for its usage.
+pub(crate) fn look_up(
+    root: &Path,
+    dirs: &[PathBuf],
+    runner: &mut dyn Runner,
+    at: &str,
+) -> io::Result<()> {
+    let quiet: Vec<_> = CLIS.iter().map(|c| Cli { probe: None, ..*c }).collect();
+    let (mut list, _) = survey(&quiet, dirs, runner, at);
+    for found in &mut list {
+        let asks = |c: &Cli| c.name == found.cli && c.probe.is_some();
+        if CLIS.iter().any(asks) {
+            found.probe = NOT_ASKED.into();
         }
     }
-    false
+    take_in(root, list, runner, at).map(drop)
 }
 
-/// How often the live view scans on its own.
+/// What came of asking one CLI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asked {
+    Read,
+    Failed,
+    /// It is not installed.
+    Absent,
+}
+
+/// Ask the installed CLI of this name for its usage and record the answer.
+pub(crate) fn ask(root: &Path, name: &str) -> Asked {
+    ask_with(root, name, &own_dirs(), &mut System, || seconds(now()))
+}
+
+fn ask_with(
+    root: &Path,
+    name: &str,
+    dirs: &[PathBuf],
+    runner: &mut dyn Runner,
+    at: impl Fn() -> String,
+) -> Asked {
+    let own = |c: &&Cli| c.name == name && c.probe.is_some();
+    let Some(c) = CLIS.iter().find(own) else {
+        return Asked::Absent;
+    };
+    let Some(found) = scan(&[*c], dirs).pop() else {
+        return Asked::Absent;
+    };
+    let at = at();
+    let (said, events) = probe(c, &found.path, runner, &at);
+    let mut asked = Asked::Read;
+    for e in events {
+        let failed = e.contains_key("failed");
+        if crate::store::record::append(root, e).is_err() || failed {
+            asked = Asked::Failed;
+        }
+    }
+    // Only `aeon --installed` shows this. The next search writes a record,
+    // where it is one that the tool is signed in.
+    let me = crate::tools::me(root);
+    let signed_in = (asked == Asked::Read).then_some(true);
+    let _ = update(root, |mut old| {
+        let mine =
+            |o: &&mut Installed| o.cli == name && (o.os_account.is_none() || o.os_account == me);
+        match old.iter_mut().find(mine) {
+            Some(row) => {
+                row.probe = said;
+                row.signed_in = signed_in.or(row.signed_in);
+            }
+            None => old.push(Installed {
+                cli: name.into(),
+                path: found.path.display().to_string(),
+                provider: c.provider.into(),
+                probe: said,
+                first_seen: at.clone(),
+                last_seen: at,
+                os_account: me,
+                signed_in,
+                ..Installed::default()
+            }),
+        }
+        old
+    });
+    asked
+}
+
+/// How often the live view looks for installed CLIs on its own.
 pub const EVERY: Duration = Duration::from_secs(10 * 60);
 
-/// The live view's scan schedule: on start, every `EVERY`, and on demand;
-/// one scan at a time, off the view's thread.
+/// The live view's search for installed CLIs: on start, every `EVERY`, and on
+/// demand; one at a time, off the view's thread. It asks none for its usage:
+/// each provider has a countdown of its own for that.
 pub struct Scanner {
     root: PathBuf,
     last: Option<std::time::Instant>,
@@ -649,7 +681,12 @@ impl Scanner {
     pub fn poll(&mut self, now: std::time::Instant, forced: bool) -> bool {
         let root = self.root.clone();
         self.start(now, forced, move || {
-            let _ = run_scan(&root);
+            let _ = look_up(
+                &root,
+                &own_dirs(),
+                &mut System,
+                &seconds(crate::clock::now()),
+            );
         })
     }
 
@@ -681,518 +718,4 @@ impl Scanner {
 pub mod dispatch;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct Tmp(PathBuf);
-    impl Tmp {
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-    impl Drop for Tmp {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    fn tree() -> Tmp {
-        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let d = std::env::temp_dir().join(format!("aeon-discover-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        Tmp(d)
-    }
-
-    fn touch(p: &Path) {
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, b"").unwrap();
-    }
-
-    fn exe(name: &str) -> String {
-        if cfg!(windows) {
-            format!("{name}.exe")
-        } else {
-            name.to_owned()
-        }
-    }
-
-    struct Canned(BTreeMap<String, String>);
-    impl Runner for Canned {
-        fn output(&mut self, program: &Path, args: &[&str], _: Duration) -> Option<String> {
-            let stem = program.file_stem()?.to_str()?.to_owned();
-            self.0.get(&format!("{stem} {}", args.join(" "))).cloned()
-        }
-    }
-
-    #[test]
-    fn a_fixture_tree_finds_the_clis() {
-        let t = tree();
-        let a = t.path().join("a");
-        let b = t.path().join("b");
-        touch(&b.join(exe("claude")));
-        touch(&a.join(exe("codex")));
-        touch(&b.join(exe("codex")));
-        touch(&a.join(exe("agy")));
-        touch(&a.join("unrelated"));
-        std::fs::create_dir_all(a.join(exe("grok"))).unwrap(); // a dir, not a file
-        let found = scan(CLIS, &[a.clone(), b.clone()]);
-        let names: Vec<_> = found.iter().map(|f| f.cli).collect();
-        assert_eq!(names, ["claude", "codex", "agy"]);
-        assert_eq!(found[1].path, a.join(exe("codex")));
-    }
-
-    #[test]
-    fn search_dirs_have_path_then_home_places() {
-        let p = std::env::join_paths(["/x", "/y", "/x"]).unwrap();
-        let d = search_dirs(Some(p), Some(Path::new("/h")));
-        assert_eq!(d[0], PathBuf::from("/x"));
-        assert_eq!(d[1], PathBuf::from("/y"));
-        assert_eq!(d.iter().filter(|x| **x == Path::new("/x")).count(), 1);
-        assert!(d.contains(&Path::new("/h").join(".cargo/bin")));
-    }
-
-    #[test]
-    fn versions_are_parsed() {
-        assert_eq!(
-            parse_version("2.1.3 (Claude Code)").as_deref(),
-            Some("2.1.3")
-        );
-        assert_eq!(
-            parse_version("codex-cli v0.98.0\n").as_deref(),
-            Some("0.98.0")
-        );
-        assert_eq!(
-            parse_version("ollama version is 0.13.1").as_deref(),
-            Some("0.13.1")
-        );
-        assert_eq!(parse_version("no version here."), None);
-    }
-
-    #[test]
-    fn probes_turn_into_readings() {
-        let out = "plan: pro\n5h window: 42% used, resets 2026-12-22T03:00:00Z\n\
-                   weekly: 87.5% used; resets 2026-12-28T00:00:00+00:00\nmonthly: unknown\n";
-        let rs = parse_probe(out);
-        assert_eq!(
-            rs,
-            [
-                Reading {
-                    window: "5h",
-                    used_pct: 42.,
-                    resets_at: "2026-12-22T03:00:00Z".into()
-                },
-                Reading {
-                    window: "weekly",
-                    used_pct: 87.5,
-                    resets_at: "2026-12-28T00:00:00Z".into()
-                },
-            ]
-        );
-        let e = reading_event("Codex", &rs[1], "2026-12-21T10:00:00Z");
-        let mut check = crate::ledger::Replay::default();
-        assert!(check.accept(e.clone()).is_some(), "replay refuses {e:?}");
-    }
-
-    #[test]
-    fn survey_versions_probes_and_records() {
-        const T: &[Cli] = &[
-            Cli {
-                name: "codex",
-                agent: "Codex",
-                provider: "openai",
-                executables: &["codex"],
-                version: &["--version"],
-                probe: Some(Probe {
-                    args: &["usage"],
-                    windows: &[],
-                    parse: None,
-                }),
-            },
-            Cli {
-                name: "claude",
-                agent: "Claude",
-                provider: "anthropic",
-                executables: &["claude"],
-                version: &["--version"],
-                probe: None,
-            },
-        ];
-        let t = tree();
-        touch(&t.path().join(exe("codex")));
-        touch(&t.path().join(exe("claude")));
-        let mut r = Canned(BTreeMap::from([
-            ("codex --version".into(), "codex-cli 0.98.0".into()),
-            (
-                "codex usage".into(),
-                "weekly 30% resets 2026-12-28T00:00:00Z".into(),
-            ),
-            ("claude --version".into(), "2.1.3 (Claude Code)".into()),
-        ]));
-        let at = "2026-12-21T10:00:00Z";
-        let (list, events) = survey(T, &[t.path().to_owned()], &mut r, at);
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0].version.as_deref(), Some("0.98.0"));
-        assert!(list[0].probe.contains("1 readings"));
-        assert_eq!(list[1].probe, "installed, no probe");
-        assert_eq!(events.len(), 1);
-        let root = tree();
-        for e in events {
-            crate::store::record::append(root.path(), e).unwrap();
-        }
-        let now = chrono::DateTime::parse_from_rfc3339(at).unwrap().to_utc();
-        let usage = crate::store::readings(root.path(), now);
-        assert!(usage.contains_key("Codex"), "{:?}", usage.keys());
-    }
-
-    #[test]
-    fn the_installed_table_is_the_last_scans() {
-        let home = tree();
-        let e = installed(home.path(), false).unwrap_err().to_string();
-        assert!(e.contains("no scan is stored yet") && e.contains("`aeon scan`"));
-        let row = |cli: &str, version: Option<&str>| Installed {
-            cli: cli.into(),
-            path: format!("/bin/{cli}"),
-            version: version.map(Into::into),
-            provider: "openai".into(),
-            probe: "installed, no probe".into(),
-            first_seen: "2026-12-20T00:00:00Z".into(),
-            last_seen: "2026-12-21T00:00:00Z".into(),
-        };
-        let rows = [row("codex", Some("0.98.0")), row("other", None)];
-        let path = installed_file(home.path());
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let stored = Value::Array(rows.iter().map(Installed::to_json).collect());
-        std::fs::write(&path, stored.to_string()).unwrap();
-        let table = installed(home.path(), false).unwrap();
-        let words: Vec<Vec<_>> = table
-            .lines()
-            .map(|l| l.split_whitespace().collect())
-            .collect();
-        assert_eq!(words[0], ["NAME", "VERSION", "PROVIDER", "PROBE", "PATH"]);
-        let probe = ["installed,", "no", "probe"];
-        let line = |cli, version, path| [&[cli, version, "openai"], &probe[..], &[path]].concat();
-        assert_eq!(words[1], line("codex", "0.98.0", "/bin/codex"));
-        assert_eq!(words[2], line("other", "?", "/bin/other"));
-        assert_eq!(words.len(), 3);
-        let json: Value = serde_json::from_str(&installed(home.path(), true).unwrap()).unwrap();
-        assert_eq!(json, stored);
-        std::fs::write(&path, "{\"a\":").unwrap();
-        let e = installed(home.path(), true).unwrap_err().to_string();
-        assert!(e.contains("installed.json"), "{e}");
-    }
-
-    #[test]
-    fn refused_probe_is_recorded_and_the_last_reading_stays_marked() {
-        const T: &[Cli] = &[Cli {
-            name: "grok",
-            agent: "Grok",
-            provider: "xai",
-            executables: &["grok"],
-            version: &["--version"],
-            probe: Some(GROK_USAGE),
-        }];
-        let t = tree();
-        touch(&t.path().join(exe("grok")));
-        let mut r = Canned(BTreeMap::from([
-            ("grok --version".into(), "grok 1.0.112".into()),
-            (
-                "grok usage --json".into(),
-                "`grok usage` can't show your plan's usage here yet. Run /usage inside grok instead."
-                    .into(),
-            ),
-        ]));
-        let root = tree();
-        let old = Reading {
-            window: "weekly",
-            used_pct: 12.,
-            resets_at: "2026-12-24T00:00:00Z".into(),
-        };
-        crate::store::record::append(
-            root.path(),
-            reading_event("Grok", &old, "2026-12-17T10:00:00Z"),
-        )
-        .unwrap();
-        let at = "2026-12-21T10:00:00Z";
-        let (_, events) = survey(T, &[t.path().to_owned()], &mut r, at);
-        assert_eq!(events.len(), 1);
-        assert!(events[0]["failed"].is_string() && !events[0].contains_key("used_pct"));
-        for e in events {
-            crate::store::record::append(root.path(), e).unwrap();
-        }
-        let now = chrono::DateTime::parse_from_rfc3339(at).unwrap().to_utc();
-        let usage = crate::store::readings(root.path(), now);
-        let grok = &usage["Grok"];
-        assert_eq!((grok.balance(), grok.pace), ("88%".into(), "behind"));
-        let note = grok.note(now);
-        assert_eq!(note.as_deref(), Some("read 4d ago, probe failed"));
-    }
-
-    #[test]
-    fn merge_keeps_first_seen_and_saves() {
-        let i = |v: &str, f: &str| Installed {
-            cli: "codex".into(),
-            path: "p".into(),
-            version: Some(v.into()),
-            provider: "openai".into(),
-            probe: String::new(),
-            first_seen: f.into(),
-            last_seen: f.into(),
-        };
-        let m = merge(
-            vec![i("1.0", "2026-12-01T00:00:00Z")],
-            vec![i("2.0", "2026-12-21T00:00:00Z")],
-        );
-        assert_eq!(m.len(), 1);
-        assert_eq!(m[0].first_seen, "2026-12-01T00:00:00Z");
-        assert_eq!(m[0].last_seen, "2026-12-21T00:00:00Z");
-        assert_eq!(m[0].version.as_deref(), Some("2.0"));
-        let root = tree();
-        save(root.path(), &m).unwrap();
-        assert_eq!(load(root.path()), m);
-    }
-
-    #[test]
-    fn dispatch_requests_are_admitted_and_refused() {
-        let installed = vec![Installed {
-            cli: "codex".into(),
-            path: "p".into(),
-            version: None,
-            provider: String::new(),
-            probe: String::new(),
-            first_seen: String::new(),
-            last_seen: String::new(),
-        }];
-        let ok = DispatchRequest {
-            task: "T1::Aeon".into(),
-            cli: "codex".into(),
-            args: vec![],
-            sender_pid: 10,
-            sender_user: "me".into(),
-            brief: "tasks/briefs/T1.md".into(),
-            base: "main".into(),
-        };
-        let tree = Tree {
-            brief: &|b| b == "tasks/briefs/T1.md",
-            base: &|b| b == "main",
-        };
-        let mut log = Vec::new();
-        let mut audit =
-            |r: &DispatchRequest, d: &Result<(), String>| log.push(audit_line(r, d, "t"));
-        assert_eq!(
-            admit_dispatch(&ok, "me", |_| false, &installed, &tree, &mut audit),
-            Ok(())
-        );
-        let other = DispatchRequest {
-            sender_user: "you".into(),
-            ..ok.clone()
-        };
-        assert!(
-            admit_dispatch(&other, "me", |_| false, &installed, &tree, &mut audit)
-                .unwrap_err()
-                .contains("another user")
-        );
-        assert!(
-            admit_dispatch(&ok, "me", |p| p == 10, &installed, &tree, &mut audit)
-                .unwrap_err()
-                .contains("inside the run's tree")
-        );
-        let missing = DispatchRequest {
-            cli: "grok".into(),
-            ..ok.clone()
-        };
-        assert!(
-            admit_dispatch(&missing, "me", |_| false, &installed, &tree, &mut audit)
-                .unwrap_err()
-                .contains("not an installed CLI")
-        );
-        let bad = DispatchRequest {
-            task: "T1".into(),
-            ..ok.clone()
-        };
-        assert!(admit_dispatch(&bad, "me", |_| false, &installed, &tree, &mut audit).is_err());
-        assert_eq!(log.len(), 5);
-        assert!(log[0].contains("admitted") && log[1].contains("another user"));
-        assert!(
-            log[0].contains("\"brief\":\"tasks/briefs/T1.md\"")
-                && log[0].contains("\"base\":\"main\"")
-        );
-        let refused = |r: DispatchRequest, log: &mut Vec<String>| {
-            let mut audit =
-                |r: &DispatchRequest, d: &Result<(), String>| log.push(audit_line(r, d, "t"));
-            admit_dispatch(&r, "me", |_| false, &installed, &tree, &mut audit).unwrap_err()
-        };
-        let mut log = Vec::new();
-        for (brief, why) in [
-            ("../secrets/T1.md", "brief outside the project folder"),
-            ("/etc/T1.md", "brief outside the project folder"),
-            ("C:/x/T1.md", "brief outside the project folder"),
-            ("tasks\\..\\..\\T1.md", "brief outside the project folder"),
-            ("", "brief outside the project folder"),
-            ("tasks/briefs/T2.md", "brief missing"),
-        ] {
-            let r = DispatchRequest {
-                brief: brief.into(),
-                ..ok.clone()
-            };
-            assert!(refused(r, &mut log).contains(why), "{brief}");
-        }
-        for (base, why) in [
-            ("feature", "base branch missing"),
-            ("--upload-pack=x", "base is not a branch name"),
-            ("main..evil", "base is not a branch name"),
-            ("", "base is not a branch name"),
-        ] {
-            let r = DispatchRequest {
-                base: base.into(),
-                ..ok.clone()
-            };
-            assert!(refused(r, &mut log).contains(why), "{base}");
-        }
-        assert_eq!(log.len(), 10, "every refusal is audited");
-        assert!(log[5].contains("brief missing") && log[6].contains("base branch missing"));
-    }
-
-    #[test]
-    fn grok_and_agy_probes_turn_into_readings() {
-        let grok = r#"{"status":"ok","partialFailure":null,"period":"weekly","usedPercent":61.5,"resetsAt":"2026-12-28T00:00:00Z"}"#;
-        let rs = probe_readings(&GROK_USAGE, grok);
-        assert_eq!(rs.len(), 1);
-        assert_eq!((rs[0].window, rs[0].used_pct), ("weekly", 61.5));
-        assert!(rs[0].resets_at.starts_with("2026-12-28T00:00:00"));
-        assert!(probe_readings(&GROK_USAGE, "not json").is_empty());
-        let agy = "Gemini Models\tWeekly Limit Remaining\t75%\t2026-12-28T00:00:00Z\n\
-                   Gemini Models\tFive Hour Limit Remaining\t10%\t2026-12-21T15:00:00Z\n";
-        let rs = probe_readings(&AGY_USAGE, agy);
-        let got: Vec<_> = rs.iter().map(|r| (r.window, r.used_pct)).collect();
-        assert_eq!(got, [("weekly", 25.), ("5h", 90.)]);
-        // The table wires them: grok and agy probe, gemini has none.
-        let by = |n: &str| CLIS.iter().find(|c| c.name == n).unwrap();
-        assert_eq!(by("grok").probe.unwrap().args, ["usage", "--json"]);
-        assert_eq!(by("agy").probe.unwrap().args, ["usage"]);
-        assert!(by("gemini").probe.is_none());
-        assert!(by("claude").probe.is_none() && by("codex").probe.is_none());
-    }
-
-    /// `grok usage --json` of Grok 2.0.25, as printed.
-    const GROK_2: &str = r#"{
-  "status": "ok",
-  "plan": "Premium",
-  "period": "weekly",
-  "usedPercent": 3.401950162513543,
-  "resetsAt": "2026-12-28T18:04:11Z",
-  "payAsYouGo": {
-    "mode": "unlimited",
-    "usedCents": 0
-  },
-  "partialFailure": null
-}
-"#;
-
-    #[test]
-    fn a_fractional_grok_reading_is_kept_whole_and_shown_rounded() {
-        let rs = probe_readings(&GROK_USAGE, GROK_2);
-        assert_eq!(rs.len(), 1);
-        assert_eq!(
-            (rs[0].window, rs[0].used_pct),
-            ("weekly", 3.401950162513543)
-        );
-        assert_eq!(rs[0].resets_at, "2026-12-28T18:04:11.000000000Z");
-        let root = tree();
-        let at = "2026-12-21T19:00:00Z";
-        crate::store::record::append(root.path(), reading_event("Grok", &rs[0], at)).unwrap();
-        let now = at.parse().unwrap();
-        let usage = crate::store::readings(root.path(), now);
-        assert_eq!(usage["Grok"].balance(), "96.6%");
-    }
-
-    #[test]
-    fn a_usage_probe_gets_longer_than_a_version_call() {
-        struct Limits(Vec<(String, u64)>);
-        impl Runner for Limits {
-            fn output(&mut self, _: &Path, args: &[&str], limit: Duration) -> Option<String> {
-                self.0.push((args.join(" "), limit.as_secs()));
-                None
-            }
-        }
-        let t = tree();
-        touch(&t.path().join(exe("grok")));
-        let mut r = Limits(Vec::new());
-        survey(CLIS, &[t.path().to_owned()], &mut r, "2026-12-21T10:00:00Z");
-        let asked = [("--version".into(), 5), ("usage --json".into(), 20)];
-        assert_eq!(r.0, asked);
-    }
-
-    #[test]
-    fn a_slow_scan_holds_up_nobody() {
-        let mut s = Scanner::new(PathBuf::from("unused"));
-        let t0 = std::time::Instant::now();
-        let (go, wait) = std::sync::mpsc::channel::<()>();
-        let (tell, done) = std::sync::mpsc::channel();
-        // This scan ends only after `start` has returned to its caller.
-        assert!(s.start(t0, false, move || {
-            let _ = wait.recv_timeout(Duration::from_secs(10));
-            let _ = tell.send(std::thread::current().id());
-        }));
-        assert!(!s.due(t0 + EVERY, true), "one at a time");
-        go.send(()).unwrap();
-        assert_ne!(done.recv().unwrap(), std::thread::current().id());
-    }
-
-    #[test]
-    fn survey_records_grok_usage() {
-        let t = tree();
-        touch(&t.path().join(exe("grok")));
-        let mut r = Canned(BTreeMap::from([
-            ("grok --version".into(), "grok 1.2.3".into()),
-            (
-                "grok usage --json".into(),
-                r#"{"status":"ok","period":"weekly","usedPercent":40,"resetsAt":"2026-12-28T00:00:00Z"}"#.into(),
-            ),
-        ]));
-        let (list, events) = survey(CLIS, &[t.path().to_owned()], &mut r, "2026-12-21T10:00:00Z");
-        assert_eq!(list.len(), 1);
-        assert!(list[0].probe.contains("1 readings"), "{}", list[0].probe);
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0]["agent"], "Grok");
-    }
-
-    #[test]
-    fn descends_walks_parents_to_a_run() {
-        let parents = BTreeMap::from([(30u32, 20u32), (20, 10), (10, 1), (7, 7)]);
-        let parent = |p: u32| parents.get(&p).copied();
-        assert!(descends(30, parent, &[10]));
-        assert!(descends(10, parent, &[10]));
-        assert!(!descends(30, parent, &[99]));
-        assert!(!descends(7, parent, &[10]));
-        assert!(!descends(5, parent, &[10]));
-    }
-
-    #[test]
-    fn scans_on_start_every_ten_minutes_and_on_demand() {
-        let s = Scanner::new(PathBuf::from("unused"));
-        let t0 = std::time::Instant::now();
-        assert!(s.due(t0, false), "on start");
-        let s = Scanner {
-            last: Some(t0),
-            ..Scanner::new(PathBuf::from("unused"))
-        };
-        assert!(!s.due(t0 + Duration::from_secs(60), false));
-        assert!(s.due(t0 + Duration::from_secs(60), true), "on a key");
-        assert!(s.due(t0 + EVERY, false), "every ten minutes");
-        s.busy.store(true, std::sync::atomic::Ordering::SeqCst);
-        assert!(!s.due(t0 + EVERY, true), "one at a time");
-    }
-
-    /// Opt-in: scan this machine for real (runs `--version`).
-    #[test]
-    #[ignore]
-    fn integration_real_scan() {
-        if std::env::var_os("AEON_INTEGRATION").as_deref() != Some("1".as_ref()) {
-            return;
-        }
-        let root = tree();
-        let lines = run_scan(root.path()).unwrap();
-        eprintln!("{}", lines.join("\n"));
-    }
-}
+mod tests;

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Monthly coding universe and daily cost of a solved Verified task.
 use super::*;
+use crate::files::replace_private;
 use chrono::{Datelike, NaiveDate};
 use std::{fs, path::PathBuf};
-use storage::publish;
 
 const RANKINGS: &str = "https://openrouter.ai/rankings?category=programming&view=month";
 use super::{aider::AIDER, swebench::VERIFIED};
@@ -43,7 +43,7 @@ impl<'a> Cache<'a> {
             None => return Err(io::Error::other(format!("missing {name}"))),
         };
         fs::create_dir_all(&dir)?;
-        publish(&path, body.as_bytes())?;
+        replace_private(&path, body.as_bytes())?;
         read(&path)
     }
 
@@ -87,7 +87,7 @@ impl<'a> Cache<'a> {
         fs::create_dir_all(&dir)?;
         let import = |name: &str| -> io::Result<String> {
             let f = dir.join(name);
-            publish(&f, read(&manual.join(name))?.as_bytes())?;
+            replace_private(&f, read(&manual.join(name))?.as_bytes())?;
             read(&f)
         };
         let coding: Value = serde_json::from_str(&import("coding.json")?)?;
@@ -138,7 +138,7 @@ impl<'a> Cache<'a> {
             return Err(io::Error::other("no scored basket members"));
         }
         let review = json!({"date":self.date,"rows":rows,"scores":scores});
-        publish(&path, &crate::canonical::to_vec_pretty(&review)?)?;
+        replace_private(&path, &crate::canonical::to_vec_pretty(&review)?)?;
         Ok(review)
     }
 
@@ -164,7 +164,8 @@ impl<'a> Cache<'a> {
             return Err(io::Error::other("invalid review size"));
         }
         let mut total = 0.;
-        let mut dropped = vec![];
+        // Left out for want of a score, and kept at yesterday's price.
+        let (mut dropped, mut held) = (vec![], vec![]);
         for entry in review["rows"]
             .as_array()
             .ok_or_else(|| io::Error::other("invalid review"))?
@@ -202,7 +203,7 @@ impl<'a> Cache<'a> {
                 && !(0.1..=10.).contains(&(ppm / old))
             {
                 eprintln!("basket: price outside 10x daily range for {id:?}");
-                dropped.push(id);
+                held.push(id);
                 ppm = old;
                 price_date = date;
             }
@@ -229,7 +230,7 @@ impl<'a> Cache<'a> {
             index += w * m["p_i"].as_f64().unwrap();
         }
         Ok(json!({
-            "members": members, "dropped": dropped, "P_std": index,
+            "members": members, "dropped": dropped, "held_price": held, "P_std": index,
             "as_of": self.date, "review_date": review["date"],
             "aider_as_of": aider.as_ref().map(|_|self.date),
             "sources": {
@@ -341,8 +342,7 @@ mod tier_tests {
 
     #[test]
     fn review_excludes_zero_and_missing_scores_and_renormalises_weights() {
-        let root = std::env::temp_dir().join(format!("aeon-score-filter-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
+        let root = crate::scratch::test_dir("score-filter");
         let saved = root.join("saved");
         fs::create_dir(&saved).unwrap();
         for entry in fs::read_dir("tests/fixtures/market/basket").unwrap() {

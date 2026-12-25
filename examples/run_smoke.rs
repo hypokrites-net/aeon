@@ -4,11 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("aeon-t259-{}-{}", std::process::id(), name));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch(name: &str) -> aeon::scratch::Scratch {
+    aeon::scratch::test_dir(&format!("t259-{name}"))
 }
 
 fn aeon(dir: &Path, extra: &[&str], program: &[&str]) -> Command {
@@ -67,7 +64,6 @@ fn exit_code_and_stdio_pass_through() {
     assert!(text.contains("\"type\":\"end\""), "{text}");
     assert!(text.contains("\"exit_code\":3"), "{text}");
     assert_summary_matches(&log);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 fn every_descendant_is_in_the_log_and_the_summary_matches() {
@@ -87,7 +83,6 @@ fn every_descendant_is_in_the_log_and_the_summary_matches() {
     assert!(text.contains("child b"), "{text}");
     assert!(proc_starts(&text) >= 3, "{text}");
     assert_summary_matches(&log);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 fn timeout_kills_the_tree() {
@@ -133,7 +128,6 @@ fn timeout_kills_the_tree() {
     let summary = summary_json(&log);
     assert!(summary.contains("\"timed_out\""), "{summary}");
     assert_summary_matches(&log);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 fn api_error_output_sets_the_flag_and_mixed_output_does_not() {
@@ -162,7 +156,6 @@ fn api_error_output_sets_the_flag_and_mixed_output_does_not() {
         !mixed_summary.contains("all_model_calls_failed"),
         "{mixed_summary}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 fn a_missing_command_exits_127() {
@@ -179,7 +172,6 @@ fn a_missing_command_exits_127() {
     assert_eq!(output.status.code(), Some(127));
     let text = actions(&log);
     assert!(text.contains("spawn_error"), "{text}");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 fn usage_is_exit_2() {

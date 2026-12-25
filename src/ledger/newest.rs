@@ -11,8 +11,9 @@
 //! the 5h window: it is `weekly`. One taken later is weekly when its reset is
 //! that of a reading already known as weekly. Anything else keeps its name.
 use super::{Ledger, Replay};
+use crate::names::agent_name;
 use crate::{history::amount, report::hourly::parse_time};
-use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -53,7 +54,7 @@ fn used(event: &Value) -> Option<f64> {
 }
 
 fn utc(raw: &str) -> Option<String> {
-    Some(parse_time(raw)?.to_rfc3339_opts(SecondsFormat::AutoSi, true))
+    Some(crate::clock::exact(parse_time(raw)?))
 }
 
 /// The readings and failed probes in `records.db`, as ledger probe events.
@@ -114,7 +115,7 @@ fn stored(root: &Path) -> Vec<Value> {
 }
 
 /// Give every probe event its provider's current name and its window's name.
-fn name_windows(events: &mut [&mut Value]) {
+pub(crate) fn name_windows(events: &mut [&mut Value]) {
     // The resets known to be weekly, by agent and the name they came under.
     let mut weekly: BTreeMap<(String, String), BTreeSet<i64>> = BTreeMap::new();
     let reset = |e: &Value| parse_time(text(e, "resets_at"));
@@ -122,7 +123,7 @@ fn name_windows(events: &mut [&mut Value]) {
         let Some(name) = e["agent"].as_str() else {
             continue;
         };
-        let name = crate::report::hourly::agent_name(crate::agent_name(name));
+        let name = agent_name(name);
         let window = text(e, "window").to_owned();
         if let (Some(at), Some(reset)) = (seen(e), reset(e)) {
             let left = reset - at;
@@ -164,10 +165,12 @@ fn name_windows(events: &mut [&mut Value]) {
     }
 }
 
-/// Add what `records.db` holds to the events read from `records/*.jsonl`. A
-/// reading both stores hold is kept once, as the event files have it.
+/// Add what `records.db` holds to the events read from `records/*.jsonl`, and
+/// when a figure that did not change was read again. A reading both stores
+/// hold is kept once, as the event files have it.
 pub(crate) fn merge(records: &mut Vec<Value>, root: &Path) {
     let mut stored = stored(root);
+    stored.extend(crate::store::readings::between(root, records));
     let mut probes: Vec<_> = records
         .iter_mut()
         .filter(|r| r["event"] == "probe")
@@ -241,7 +244,7 @@ impl Newest {
 /// `observed_at` wins; a reading from after `now`, over 100%, or further from
 /// its reset than its window is long is not valid.
 pub(crate) fn newest(ledger: &Ledger, now: Time) -> BTreeMap<(String, String), Newest> {
-    let name = |agent: &str| crate::report::hourly::agent_name(agent);
+    let name = |agent: &str| agent_name(agent);
     let mut out: BTreeMap<_, Newest> = BTreeMap::new();
     let mut resets: BTreeMap<_, BTreeSet<Time>> = BTreeMap::new();
     for (pool, events) in &ledger.probes {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-MCP tools read files under ROOT through the module behind each CLI
+//! The tools that read files under ROOT through the module behind each CLI
 //! command; nothing here writes, starts a process or uses the network.
-use crate::{bench, history::storage, market, profile, run::policy};
+use crate::{bench, history::storage, market, profile, run::condition, run::evaluate};
 use chrono::DateTime;
 use serde_json::{Map, Value, json};
 use std::{collections::BTreeMap, fs, path::Path};
@@ -27,20 +27,22 @@ pub fn quota(root: &Path, args: &Args) -> Value {
 
 /// The rows of `aeon runs --json --root ROOT/logs`.
 pub fn run_rows(root: &Path) -> Result<Vec<Value>, String> {
+    let machine = condition::machine().ok();
+    rows_on(root, machine.as_ref())
+}
+
+fn rows_on(root: &Path, machine: Option<&condition::Machine>) -> Result<Vec<Value>, String> {
     let logs = root.join("logs");
-    if !logs.is_dir() {
-        return Ok(Vec::new());
-    }
-    // The CLI also appends flags.jsonl. Only inspect the snapshots here.
-    let mut rows = Vec::new();
-    for dir in policy::log_dirs(&logs).map_err(|e| format!("{}: {e}", logs.display()))? {
-        if let Some(row) =
-            policy::inspect(&dir, |_| {}).map_err(|e| format!("{}: {e}", dir.display()))?
-        {
-            rows.push(row);
-        }
-    }
-    Ok(rows)
+    let mut notes = evaluate::Notes::default();
+    let found = match logs.is_dir() {
+        true => evaluate::log_dirs(&logs, &mut notes),
+        false => Ok(Default::default()),
+    };
+    // The CLI also appends flags.jsonl. Only inspect the runs here.
+    let row = |dir: &Path| evaluate::inspect(dir, |_| {});
+    found
+        .and_then(|dirs| evaluate::rows(dirs, root, machine, &mut notes, row))
+        .map_err(|e| e.to_string())
 }
 
 pub fn bench_results(root: &Path) -> Result<Value, String> {
@@ -55,7 +57,9 @@ pub fn bench_results(root: &Path) -> Result<Value, String> {
     for row in report.as_array().ok_or("expected bench report rows")? {
         let agent = row["agent"].as_str().ok_or("missing bench agent")?;
         let current = latest.entry(agent).or_insert(row);
-        if row["last_run"].as_u64() > current["last_run"].as_u64() {
+        // A pass that was struck never hides an earlier one that counts.
+        let order = |r: &Value| (r["measured"] != false, r["last_run"].as_u64());
+        if order(row) > order(current) {
             *current = row;
         }
     }
@@ -65,9 +69,13 @@ pub fn bench_results(root: &Path) -> Result<Value, String> {
 /// Live state: every run under ROOT/logs that is running, quiet or stalled,
 /// grouped by agent, with state counts over all runs seen.
 pub fn agent_status(root: &Path, args: &Args) -> Result<Value, String> {
+    Ok(status_of(run_rows(root)?, args))
+}
+
+fn status_of(rows: Vec<Value>, args: &Args) -> Value {
     let want = arg(args, "agent");
     let mut agents: BTreeMap<String, Value> = BTreeMap::new();
-    for row in run_rows(root)? {
+    for row in rows {
         let agent = row["agent"].as_str().unwrap_or("").to_owned();
         if want.is_some_and(|w| !same(w, &agent)) {
             continue;
@@ -82,7 +90,7 @@ pub fn agent_status(root: &Path, args: &Args) -> Result<Value, String> {
             entry["active"].as_array_mut().unwrap().push(row);
         }
     }
-    Ok(json!({"agents": agents}))
+    json!({"agents": agents})
 }
 
 /// Ledger run records (ROOT/records/*.jsonl), filtered by agent, task and
@@ -94,7 +102,15 @@ pub fn agent_runs(root: &Path, args: &Args) -> Result<Value, String> {
     };
     let (ledger, _) = storage::read_ledger(root).map_err(|e| e.to_string())?;
     let mut runs = Vec::new();
-    for (id, stages) in &ledger.runs {
+    // A run that does not count is still shown, with why.
+    let struck = ledger.struck.iter().filter_map(|(id, row)| {
+        let stages = row["stages"].as_object()?;
+        Some((id, stages, Some(&row["strike"])))
+    });
+    let counted = ledger.runs.iter().map(|(id, stages)| (id, stages, None));
+    let mut all: Vec<_> = counted.chain(struck).collect();
+    all.sort_by_key(|(id, ..)| *id);
+    for (id, stages, strike) in all {
         let field = |k: &str| {
             stages
                 .values()
@@ -113,10 +129,14 @@ pub fn agent_runs(root: &Path, args: &Args) -> Result<Value, String> {
         {
             continue;
         }
-        runs.push(json!({
+        let mut run = json!({
             "run_id": id, "agent": agent, "task": task,
             "ts": ts.map(|t| t.to_rfc3339()), "stages": stages,
-        }));
+        });
+        if let Some(strike) = strike {
+            run["struck"] = strike.clone();
+        }
+        runs.push(run);
     }
     Ok(json!({"runs": runs}))
 }
@@ -207,12 +227,11 @@ pub fn profile(root: &Path, args: &Args) -> Result<Value, String> {
     let inp = profile::Inputs {
         ledger: crate::store::ledger_dir(root),
         benchmarks: crate::store::benchmarks(root),
-        bench: crate::store::bench(root),
     };
     profile::build(&inp, arg(args, "agent")).map_err(|e| e.to_string())
 }
 
-/// The A1-MARKET basket and each source's fetched date, from
+/// The market basket and each source's fetched date, from
 /// `aeon market show --json --root ROOT/market` (never refreshes).
 pub fn market(root: &Path) -> Result<Value, String> {
     let dir = crate::store::market_dir(root);
@@ -245,32 +264,29 @@ pub fn market(root: &Path) -> Result<Value, String> {
     }))
 }
 
+pub(super) fn feedback(
+    root: &Path,
+    name: &str,
+    args: serde_json::Map<String, Value>,
+) -> Result<Value, String> {
+    crate::strike::program(root, name.trim_end_matches("_runs"), args).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
-    struct Fixture(PathBuf);
+    struct Fixture(crate::scratch::Scratch);
 
     impl Fixture {
         fn new(name: &str) -> Self {
-            let path =
-                std::env::temp_dir().join(format!("aeon-mcp-tools-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir(&path).unwrap();
-            Self(path)
+            Self(crate::scratch::test_dir(&format!("mcp-tools-{name}")))
         }
 
         fn write(&self, name: &str, contents: impl AsRef<[u8]>) {
             let path = self.0.join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, contents).unwrap();
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -504,7 +520,7 @@ mod tests {
     #[test]
     fn status_counts_repeated_states_and_lists_quiet_and_stalled_runs() {
         let root = Fixture::new("states");
-        let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
+        let now = crate::clock::now();
         for (id, minutes) in [("new", 0), ("still", 12), ("lost", 9000), ("gone", 9001)] {
             let ts = (now - chrono::TimeDelta::minutes(minutes)).to_rfc3339();
             root.write(
@@ -515,7 +531,8 @@ mod tests {
                 ),
             );
         }
-        let status = agent_status(&root.0, &Args::new()).unwrap();
+        // Without this machine's processes: a restart since would end them.
+        let status = status_of(rows_on(&root.0, None).unwrap(), &Args::new());
         let alpha = &status["agents"]["Alpha"];
         assert_eq!(
             alpha["states"],
@@ -544,20 +561,15 @@ mod tests {
     }
 
     #[test]
-    fn profile_reads_the_bench_and_benchmark_folders() {
+    fn profile_reads_the_benchmark_folder() {
         let root = Fixture::new("profile-inputs");
         root.write(
             "records/events.jsonl",
             "{\"event\":\"end\",\"run_id\":\"a\",\"agent\":\"Codex\",\"model\":\"model-a\",\"exit\":0}\n",
         );
-        root.write(
-            "bench/results.jsonl",
-            "{\"agent\":\"Codex\",\"model\":\"model-a\",\"pass\":true,\"skills\":[\"parsing\"]}\n",
-        );
         root.write("benchmarks/aider/2026-01-02.json", r#"{"body":"none"}"#);
         let found = profile(&root.0, &Args::new()).unwrap();
         let row = &found["profiles"][0];
-        assert!(row["bench"]["skills"]["parsing"].is_object(), "{row}");
         assert!(row["published"].get("aider_polyglot").is_some(), "{row}");
     }
 }

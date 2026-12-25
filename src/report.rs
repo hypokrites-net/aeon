@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-REPORTS (D92, T596): reports built into Aeon, not plugins. A report is
+//! Reports built into Aeon. A report is
 //! a module under src/report/ implementing [`Report`]; [`registry`] names them.
 //!
 //! `aeon report list` and `aeon report NAME [json|--json|text] [--root DIR]
@@ -8,13 +8,18 @@
 
 pub mod agent;
 pub mod build;
+pub(crate) mod figures;
 pub mod gitlines;
 pub mod hourly;
 pub mod ledger;
 pub mod pace;
+mod page;
+pub(crate) mod records;
+pub mod usage;
 pub mod value;
 pub mod weekly;
 
+use crate::WRONG_WORDS;
 use chrono::NaiveDate;
 use serde_json::Value;
 use std::ffi::OsString;
@@ -49,6 +54,7 @@ pub fn registry() -> Vec<Box<dyn Report>> {
         Box::new(ledger::LedgerReport),
         Box::new(weekly::Weekly),
         Box::new(agent::AgentReport(None)),
+        Box::new(usage::UsageReport),
     ]
 }
 
@@ -70,36 +76,86 @@ pub enum Format {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Invocation {
     List,
+    Rating {
+        root: PathBuf,
+        agent: Option<String>,
+        role: Option<String>,
+        history: bool,
+        json: bool,
+        of: Of,
+    },
     Show {
         name: String,
         format: Format,
         root: PathBuf,
         day: Option<NaiveDate>,
+        of: Of,
     },
     Build {
         name: String,
         root: PathBuf,
         day: Option<NaiveDate>,
+        host: Option<String>,
     },
 }
 
-pub const USAGE: &str = "expected report list or report NAME [json|--json|text|build] [--root DIR] [--day YYYY-MM-DD] [--agent NAME (report agent)]";
+/// Whose results are looked at.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Of {
+    #[default]
+    All,
+    /// Those of one host.
+    Host(String),
+    /// Those of every host, each by itself.
+    Each,
+}
+
+/// Print what `one` gives for the results asked for. Those of each host: with
+/// `json` as `{"hosts": {ID: DOCUMENT}}`, else as texts below their IDs.
+pub(crate) fn by_host(
+    root: &Path,
+    of: &Of,
+    json: bool,
+    one: impl Fn() -> Result<String, String>,
+) -> Result<String, String> {
+    match of {
+        Of::All => return one(),
+        Of::Host(host) => return crate::host::with(root, Some(host), one),
+        Of::Each => {}
+    }
+    let mut parts = Vec::new();
+    for host in crate::host::each(root)? {
+        let text = crate::host::with(root, Some(&host), &one)?;
+        parts.push((host, text));
+    }
+    if !json {
+        let part = |(host, text): &(String, String)| format!("Host {host}\n{}\n", text.trim_end());
+        return Ok(parts.iter().map(part).collect::<Vec<_>>().join("\n"));
+    }
+    let mut hosts = serde_json::Map::new();
+    for (host, text) in parts {
+        let doc = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        hosts.insert(host, doc);
+    }
+    Ok(crate::canonical::text(&serde_json::json!({"hosts": hosts})) + "\n")
+}
 
 /// Parses the words after `aeon report`.
 pub fn parse(args: &[OsString]) -> Result<Invocation, String> {
     let words: Vec<&str> = args
         .iter()
-        .map(|a| a.to_str().ok_or_else(|| USAGE.to_string()))
+        .map(|a| a.to_str().ok_or(WRONG_WORDS))
         .collect::<Result<_, _>>()?;
     match words.as_slice() {
         ["list"] => return Ok(Invocation::List),
-        [] | ["list", ..] => return Err(USAGE.into()),
+        [] | ["list", ..] => return Err(WRONG_WORDS.into()),
         _ => {}
     }
     let name = words[0].to_string();
     let (mut format, mut root, mut day) = (None, crate::store::default_root(), None);
     let mut build = false;
     let mut who: Option<String> = None;
+    let mut of = Of::All;
     let mut it = words[1..].iter();
     while let Some(w) = it.next() {
         match *w {
@@ -107,17 +163,19 @@ pub fn parse(args: &[OsString]) -> Result<Invocation, String> {
             "text" if format.is_none() && !build => format = Some(Format::Text),
             "build" if format.is_none() && !build => build = true,
             "--agent" if name == "agent" && who.is_none() => {
-                who = Some(it.next().ok_or_else(|| USAGE.to_string())?.to_string())
+                who = Some(it.next().ok_or(WRONG_WORDS)?.to_string())
             }
-            "--root" => root = it.next().ok_or_else(|| USAGE.to_string())?.into(),
+            "--host" if of == Of::All => of = Of::Host(it.next().ok_or(WRONG_WORDS)?.to_string()),
+            "--by-host" if of == Of::All => of = Of::Each,
+            "--root" => root = it.next().ok_or(WRONG_WORDS)?.into(),
             "--day" => {
-                let d = it.next().ok_or_else(|| USAGE.to_string())?;
+                let d = it.next().ok_or(WRONG_WORDS)?;
                 day = Some(
                     NaiveDate::parse_from_str(d, "%Y-%m-%d")
                         .map_err(|_| format!("--day {d}: expected YYYY-MM-DD"))?,
                 );
             }
-            _ => return Err(USAGE.into()),
+            _ => return Err(WRONG_WORDS.into()),
         }
     }
     let name = match who {
@@ -126,13 +184,24 @@ pub fn parse(args: &[OsString]) -> Result<Invocation, String> {
         None => name,
     };
     if build {
-        return Ok(Invocation::Build { name, root, day });
+        let host = match of {
+            Of::All => None,
+            Of::Host(host) => Some(host),
+            Of::Each => return Err("report NAME build takes --host ID, not --by-host".into()),
+        };
+        return Ok(Invocation::Build {
+            name,
+            root,
+            day,
+            host,
+        });
     }
     Ok(Invocation::Show {
         name,
         format: format.unwrap_or(Format::Default),
         root,
         day,
+        of,
     })
 }
 
@@ -150,6 +219,29 @@ pub fn unknown(name: &str) -> String {
     format!("no report {name} (reports: {})", names.join(", "))
 }
 
+/// The data document of `report`, which says so when the chain of the records
+/// it rests on is broken ([`crate::chain`]).
+pub fn data(report: &dyn Report, root: &Path, day: Option<NaiveDate>) -> Result<Value, String> {
+    let mut data = report.data(root, day)?;
+    crate::chain::note(root, &mut data);
+    crate::host::note(root, &mut data);
+    Ok(data)
+}
+
+/// The lines of a document's `chain` and of its hosts, below the text made
+/// of it.
+pub(crate) fn with_chain(mut text: String, data: &Value) -> String {
+    let chain = data["chain"]["text"].as_str().map(str::to_owned);
+    for line in chain.into_iter().chain(crate::host::line(data)) {
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&line.replace(char::is_control, " "));
+        text.push('\n');
+    }
+    text
+}
+
 /// The printed output of one report (without the final newline for JSON).
 pub fn render(
     name: &str,
@@ -158,15 +250,14 @@ pub fn render(
     format: Format,
 ) -> Result<String, String> {
     let report = find(name).ok_or_else(|| unknown(name))?;
-    let data = report.data(root, day)?;
+    let data = data(report.as_ref(), root, day)?;
+    let text = |data| Some(with_chain(report.text(data)?, data));
     match format {
         Format::Json => Ok(crate::canonical::text(&data)),
-        Format::Text => report
-            .text(&data)
-            .ok_or_else(|| format!("report {name} has no text form; use json")),
-        Format::Default => Ok(report
-            .text(&data)
-            .unwrap_or_else(|| crate::canonical::text(&data))),
+        Format::Text => {
+            text(&data).ok_or_else(|| format!("report {name} has no text form; use json"))
+        }
+        Format::Default => Ok(text(&data).unwrap_or_else(|| crate::canonical::text(&data))),
     }
 }
 
@@ -174,15 +265,55 @@ pub fn render(
 pub fn execute(inv: &Invocation) -> Result<String, String> {
     match inv {
         Invocation::List => Ok(list()),
+        Invocation::Rating {
+            root,
+            agent,
+            role,
+            history,
+            json,
+            of,
+        } => by_host(root, of, *json, || {
+            let now = crate::clock::now();
+            let mut doc = crate::bench::rating::read(
+                root,
+                now.timestamp(),
+                agent.as_deref(),
+                role.as_deref(),
+                *history,
+            )
+            .map_err(|e| e.to_string())?;
+            crate::chain::note(root, &mut doc);
+            crate::host::note(root, &mut doc);
+            Ok(if *json {
+                crate::canonical::text(&doc) + "\n"
+            } else {
+                with_chain(crate::bench::rating::text(&doc), &doc)
+            })
+        }),
         Invocation::Show {
             name,
             format,
             root,
             day,
+            of,
         } => {
-            render(name, root, *day, *format).map(|s| if s.ends_with('\n') { s } else { s + "\n" })
+            let report = find(name).ok_or_else(|| unknown(name))?;
+            let texts = *format != Format::Json && report.text(&Value::Null).is_some();
+            by_host(root, of, !texts, || {
+                let text = render(name, root, *day, *format)?;
+                Ok(if text.ends_with('\n') {
+                    text
+                } else {
+                    text + "\n"
+                })
+            })
         }
-        Invocation::Build { name, root, day } => build::build(name, root, *day).map(|b| {
+        Invocation::Build {
+            name,
+            root,
+            day,
+            host,
+        } => crate::host::with(root, host.as_deref(), || build::build(name, root, *day)).map(|b| {
             let mut out = format!("{}\n", b.json.display());
             if let Some(h) = b.html {
                 out += &format!("{}\n", h.display());

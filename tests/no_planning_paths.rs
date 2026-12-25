@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! T1453: Aeon reads nothing from a planning tree. No source file opens a
+//! Aeon reads nothing from a planning tree. No source file opens a
 //! `ledger/`, `agents/`, `brief`, `next/`, `prompt-state` or `data/` path
 //! relative to a root, nor reads the planning-only environment and files.
 use std::fs;
@@ -31,6 +31,13 @@ fn all() -> Vec<(PathBuf, String)> {
             (p, text)
         })
         .collect()
+}
+
+fn manual_pages() -> impl Iterator<Item = PathBuf> {
+    fs::read_dir("docs/manual")
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
 }
 
 // The literal a `join(` opens with, after `"` or `format!("`.
@@ -108,7 +115,7 @@ fn texts_name_the_database_file_the_code_opens() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut texts = all();
     for doc in [
-        "README.md",
+        "docs/manual/settings.md",
         "skill/SKILL.md",
         "skill/references/commands.md",
         "skill/references/json.md",
@@ -117,6 +124,13 @@ fn texts_name_the_database_file_the_code_opens() {
         let text = fs::read_to_string(root.join(doc)).unwrap();
         assert!(text.contains(file.to_str().unwrap()), "{doc}");
         texts.push((doc.into(), text));
+    }
+    for path in [PathBuf::from("README.md")]
+        .into_iter()
+        .chain(manual_pages())
+    {
+        let text = fs::read_to_string(&path).unwrap();
+        texts.push((path, text));
     }
     let found: Vec<_> = texts
         .iter()
@@ -130,9 +144,9 @@ fn texts_name_the_database_file_the_code_opens() {
     assert!(found.is_empty(), "{old} is named in:\n{}", found.join("\n"));
 }
 
-/// T1606: no text names a file Aeon does not open or a script it does not
+/// No text names a file Aeon does not open or a script it does not
 /// ship, whether in the code's messages and comments or in the manuals. The
-/// design (DESIGN.md) and the changelog speak of the past and are left out.
+/// changelog speaks of the past and is left out.
 #[test]
 fn texts_name_no_planning_file() {
     let files = [
@@ -159,6 +173,13 @@ fn texts_name_no_planning_file() {
         "tools/dispatch",
         "tools/accept-gate",
         "tools/ledger",
+        // Projects of those who wrote Aeon: an example is anyone's.
+        "::Zeta",
+        "Xiu",
+        "AI M&C",
+        "LIMINAL-NET",
+        "Skillz",
+        "linux-utilities",
     ];
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut found = Vec::new();
@@ -174,6 +195,7 @@ fn texts_name_no_planning_file() {
     }
     for doc in [
         "README.md",
+        "DESIGN.md",
         "bench/README.md",
         "docs/ACTIONS.md",
         "docs/BRIEF-EXPORT.md",
@@ -188,10 +210,14 @@ fn texts_name_no_planning_file() {
         "skill/references/mcp.md",
         "skill/references/recipes.md",
         "skill/references/rules.md",
-    ] {
-        let text = fs::read_to_string(root.join(doc)).unwrap();
-        check(Path::new(doc), &text, &files);
-        check(Path::new(doc), &text, &in_manuals);
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .chain(manual_pages())
+    {
+        let text = fs::read_to_string(root.join(&doc)).unwrap();
+        check(&doc, &text, &files);
+        check(&doc, &text, &in_manuals);
     }
     assert!(
         found.is_empty(),

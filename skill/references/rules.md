@@ -23,7 +23,13 @@
 
 ## Diagnose failures
 
-Run `aeon runs --json --root LOGS` and match the unique `run_id`.
+Run `aeon run --explain RID` first: it gives the likely cause and whose fault
+it is. A run lost to the setup, a permission, a limit or the provider is in no
+figure, so correct the setup before you try again. When a run is invalid for a
+reason Aeon cannot see, propose `aeon flag RID --reason TEXT --by MODEL`.
+Quote a retained line as evidence and describe the fix. Use your own model
+name. Self-reports and unsupported claims wait for the owner. Never edit records.
+For a live run use `aeon runs --json --root LOGS` and match the unique `run_id`.
 Check `state`, `last_progress`, `flags` and `exit_code` before retrying.
 
 - **Quiet or stalled.** Check output, tree CPU, token growth and worktree

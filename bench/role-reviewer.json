@@ -1,8 +1,8 @@
 {
   "suite": "role-reviewer",
   "role": "reviewer",
-  "version": 1,
-  "template": "reviewer-v1",
+  "version": 2,
+  "template": "reviewer-v2",
   "tasks": [
     {
       "id": "expiry",
@@ -290,6 +290,921 @@
       "defects": [
         {"file": "ranking.py", "line": 146, "kind": "error_handling"},
         {"file": "ranking.py", "line": 148, "kind": "bounds"}
+      ]
+    },
+    {
+      "id": "roster",
+      "role": "reviewer",
+      "language": "go",
+      "skill": "review",
+      "size": "small",
+      "task": "Build a list of pointers to the supplied Go slice elements. Edits through a pointer must update the roster.",
+      "diff": "--- a/roster.go\n+++ b/roster.go\n@@ -41,7 +41,7 @@\n func Members(team []Member) []*Member {\n-    var out []*Member\n-    for i := range team {\n-        out = append(out, &team[i])\n+    out := make([]*Member, 0, len(team))\n+    for _, member := range team {\n+        out = append(out, &member)\n     }\n     return out\n }\n",
+      "defects": [
+        {"file": "roster.go", "line": 44, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "rehearsal",
+      "role": "reviewer",
+      "language": "go",
+      "skill": "review",
+      "size": "small",
+      "task": "Run the rehearsal callback with exclusive access to the stage. Callers may start rehearsals from several goroutines. Stage.mu is a sync.RWMutex.",
+      "diff": "--- a/stage.go\n+++ b/stage.go\n@@ -22,5 +22,5 @@\n func (s *Stage) Rehearse(play func()) {\n-    s.mu.Lock()\n-    defer s.mu.Unlock()\n+    s.mu.RLock()\n+    defer s.mu.RUnlock()\n     play()\n }\n",
+      "defects": [
+        {"file": "stage.go", "line": 23, "kind": "concurrency"}
+      ]
+    },
+    {
+      "id": "postcard",
+      "role": "reviewer",
+      "language": "js",
+      "skill": "review",
+      "size": "small",
+      "task": "Return the number of Unicode code points in a well-formed JavaScript string. Spaces count.",
+      "diff": "--- a/postcard.js\n+++ b/postcard.js\n@@ -10,3 +10,7 @@\n export function units(text) {\n-  return Array.from(text).length;\n+  let total = 0;\n+  for (const symbol of text) {\n+    total += symbol.length;\n+  }\n+  return total;\n }\n",
+      "defects": [
+        {"file": "postcard.js", "line": 13, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "reel",
+      "role": "reviewer",
+      "language": "c",
+      "skill": "review",
+      "size": "small",
+      "task": "Append one cue to a C string stored in a fixed studio slate. Return false without modifying the slate when full. The input is always terminated and cue is nonzero.",
+      "diff": "--- a/slate.c\n+++ b/slate.c\n@@ -31,7 +31,7 @@\n bool mark(char slate[static 80], char cue) {\n     size_t n = strlen(slate);\n-    if (n >= 79) return false;\n+    if (n == 80) return false;\n     slate[n] = cue;\n     slate[n + 1] = '\\0';\n     return true;\n }\n",
+      "defects": [
+        {"file": "slate.c", "line": 33, "kind": "bounds"}
+      ]
+    },
+    {
+      "id": "press",
+      "role": "reviewer",
+      "language": "shell",
+      "skill": "review",
+      "size": "small",
+      "task": "Bash. Send each positional argument to the press command as a separate field after the fixed job name. Zero fields is valid.",
+      "diff": "--- a/jobs.sh\n+++ b/jobs.sh\n@@ -13,3 +13,4 @@\n print_card() {\n-    press card \"$@\"\n+    local job=card\n+    press \"$job\" \"$*\"\n }\n",
+      "defects": [
+        {"file": "jobs.sh", "line": 15, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "skyline",
+      "role": "reviewer",
+      "language": "js",
+      "skill": "review",
+      "size": "small",
+      "task": "Use Node strict assertions to check the exact ordered list of tower heights visible from the river. The fixture shows towers of heights 7 and 11 in that order.",
+      "diff": "--- a/skyline.test.js\n+++ b/skyline.test.js\n@@ -52,3 +52,5 @@\n test(\"river view\", () => {\n-  assert.deepEqual(view(river), [7, 11]);\n+  const seen = view(river);\n+  const heights = [7, 11];\n+  assert.equal(seen, heights);\n });\n",
+      "defects": [
+        {"file": "skyline.test.js", "line": 55, "kind": "tests"}
+      ]
+    },
+    {
+      "id": "canvas",
+      "role": "reviewer",
+      "language": "c",
+      "skill": "review",
+      "size": "small",
+      "task": "Read one pixel from a nonempty binary file. Return EOF on open or read failure. The caller retains only the integer result.",
+      "diff": "--- a/paint.c\n+++ b/paint.c\n@@ -64,7 +64,5 @@\n int swatch(const char *name) {\n     FILE *fp = fopen(name, \"rb\");\n     if (!fp) return EOF;\n-    int value = fgetc(fp);\n-    fclose(fp);\n-    return value;\n+    return fgetc(fp);\n }\n",
+      "defects": [
+        {"file": "paint.c", "line": 67, "kind": "resource_leak"}
+      ]
+    },
+    {
+      "id": "courier",
+      "role": "reviewer",
+      "language": "shell",
+      "skill": "review",
+      "size": "small",
+      "task": "Bash without errexit. Deliver a parcel and return the delivery command's exit status after logging the attempt. Logging always succeeds.",
+      "diff": "--- a/route.sh\n+++ b/route.sh\n@@ -27,6 +27,5 @@\n dispatch() {\n     deliver \"$1\"\n-    local status=$?\n-    log_attempt \"$1\"\n-    return \"$status\"\n+    log_attempt \"$1\"\n+    return \"$?\"\n }\n",
+      "defects": [
+        {"file": "route.sh", "line": 29, "kind": "error_handling"}
+      ]
+    },
+    {
+      "id": "palette",
+      "role": "reviewer",
+      "language": "js",
+      "skill": "review",
+      "size": "small",
+      "task": "Return an independent reversed copy of the caller's ordinary dense array of strings, with the original still in display order.",
+      "diff": "--- a/palette.js\n+++ b/palette.js\n@@ -50,3 +50,4 @@\n export function rewind(colors) {\n-  return colors.slice().reverse();\n+  const lastFirst = colors.reverse();\n+  return [...lastFirst];\n }\n",
+      "defects": [
+        {"file": "palette.js", "line": 51, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "sleeve",
+      "role": "reviewer",
+      "language": "c",
+      "skill": "review",
+      "size": "small",
+      "task": "Store the four low bits of the supplied byte in the high nibble of a tag, retaining the low nibble of the old tag.",
+      "diff": "--- a/tag.c\n+++ b/tag.c\n@@ -17,3 +17,4 @@\n uint8_t emboss(uint8_t old, uint8_t code) {\n-    return (old & 15) | ((code & 15) << 4);\n+    uint8_t face = code << 4;\n+    return face | (old & 0x0f);\n }\n",
+      "defects": []
+    },
+    {
+      "id": "tram",
+      "role": "reviewer",
+      "language": "go",
+      "skill": "review",
+      "size": "small",
+      "task": "For a Go timetable, subtract a positive delay in seconds from each departure. Times are well within range.",
+      "diff": "--- a/tram.go\n+++ b/tram.go\n@@ -33,6 +33,6 @@\n func Advance(times []time.Time, seconds int) {\n-    delta := time.Second * time.Duration(seconds)\n+    delta := time.Duration(seconds)\n     for i := range times {\n         times[i] = times[i].Add(-delta)\n     }\n }\n",
+      "defects": [
+        {"file": "tram.go", "line": 34, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "inscription",
+      "role": "reviewer",
+      "language": "shell",
+      "skill": "review",
+      "size": "small",
+      "task": "Bash. Print one line containing the supplied inscription exactly as entered. Input is untrusted and may contain printf directives.",
+      "diff": "--- a/engrave.sh\n+++ b/engrave.sh\n@@ -39,3 +39,4 @@\n engrave() {\n-    printf '%s\\n' \"$1\"\n+    local title=$1\n+    printf \"$title\\n\"\n }\n",
+      "defects": [
+        {"file": "engrave.sh", "line": 41, "kind": "security"}
+      ]
+    },
+    {
+      "id": "spectrum",
+      "role": "reviewer",
+      "language": "js",
+      "skill": "review",
+      "size": "small",
+      "task": "JS. Resolve to the first completed scan, including its rejection if it fails first. The array of scan promises is nonempty.",
+      "diff": "--- a/spectrum.mjs\n+++ b/spectrum.mjs\n@@ -14,3 +14,4 @@\n export async function earliest(scans) {\n-  return Promise.race(scans);\n+  const result = await Promise.any(scans);\n+  return result;\n }\n",
+      "defects": [
+        {"file": "spectrum.mjs", "line": 15, "kind": "error_handling"}
+      ]
+    },
+    {
+      "id": "letterbox",
+      "role": "reviewer",
+      "language": "js",
+      "skill": "review",
+      "size": "small",
+      "task": "Look up a colour by an untrusted key. Only own entries of the plain object may be returned, otherwise use the default.",
+      "diff": "--- a/theme.js\n+++ b/theme.js\n@@ -77,3 +77,6 @@\n export function ink(palette, key) {\n-  return Object.hasOwn(palette, key) ? palette[key] : \"black\";\n+  if (key in palette) {\n+    return palette[key];\n+  }\n+  return \"black\";\n }\n",
+      "defects": [
+        {"file": "theme.js", "line": 78, "kind": "security"}
+      ]
+    },
+    {
+      "id": "icebox",
+      "role": "reviewer",
+      "language": "go",
+      "skill": "review",
+      "size": "small",
+      "task": "Add regression coverage for a nil byte slice and a non-nil empty slice. Freeze must return false for both.",
+      "diff": "--- a/ice_test.go\n+++ b/ice_test.go\n@@ -55,5 +55,7 @@\n func TestFreeze(t *testing.T) {\n-    if Freeze(nil) {\n-        t.Fatal(\"accepted nil\")\n+    for _, data := range [][]byte{nil, []byte(nil)} {\n+        if Freeze(data) {\n+            t.Fatalf(\"accepted %v\", data)\n+        }\n     }\n }\n",
+      "defects": [
+        {"file": "ice_test.go", "line": 56, "kind": "tests"}
+      ]
+    },
+    {
+      "id": "pellet",
+      "role": "reviewer",
+      "language": "c",
+      "skill": "review",
+      "size": "small",
+      "task": "Move a strip of n bytes one slot to the right inside a tray with n+1 slots and place a new pellet first. The tray has at least one slot.",
+      "diff": "--- a/tray.c\n+++ b/tray.c\n@@ -19,4 +19,4 @@\n void feed(unsigned char *tray, size_t n, unsigned char pellet) {\n-    for (size_t i = n; i; --i) tray[i] = tray[i - 1];\n+    memcpy(tray + 1, tray, n);\n     tray[0] = pellet;\n }\n",
+      "defects": [
+        {"file": "tray.c", "line": 20, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "ferry",
+      "role": "reviewer",
+      "language": "go",
+      "skill": "review",
+      "size": "medium",
+      "task": "Let callers take a stable snapshot of the ferry queue while boarding continues. Each ticket is an integer. All methods may run concurrently.",
+      "diff": "--- a/dock.go\n+++ b/dock.go\n@@ -32,13 +32,26 @@\n type Dock struct {\n     mu sync.Mutex\n     queue []int\n }\n \n func (d *Dock) Board() int {\n     d.mu.Lock()\n     defer d.mu.Unlock()\n     if len(d.queue) == 0 { return -1 }\n     id := d.queue[0]\n     d.queue = append(d.queue[:0], d.queue[1:]...)\n     return id\n }\n+\n+func (d *Dock) Snapshot() []int {\n+    d.mu.Lock()\n+    defer d.mu.Unlock()\n+    return d.queue[:len(d.queue):len(d.queue)]\n+}\n+\n+func (d *Dock) Waiting(id int) bool {\n+    for _, v := range d.Snapshot() {\n+        if v == id { return true }\n+    }\n+    return false\n+}\n",
+      "defects": [
+        {"file": "dock.go", "line": 49, "kind": "concurrency"}
+      ]
+    },
+    {
+      "id": "mill",
+      "role": "reviewer",
+      "language": "go",
+      "skill": "review",
+      "size": "medium",
+      "task": "Process a closed batch of grain samples in parallel. Return the sum of the measurements after every sample finishes. Weigh is safe for concurrent use.",
+      "diff": "--- a/mill.go\n+++ b/mill.go\n@@ -17,9 +17,22 @@\n func weigh(s Sample) int {\n     return s.Dry + s.Wet\n }\n \n-func total(batch []Sample) int {\n-    sum := 0\n-    for _, s := range batch { sum += weigh(s) }\n-    return sum\n+func measure(s Sample, out chan<- int, group *sync.WaitGroup) {\n+    defer group.Done()\n+    out <- weigh(s)\n+}\n+\n+func total(batch []Sample) int {\n+    var group sync.WaitGroup\n+    results := make(chan int)\n+    for _, s := range batch {\n+        group.Add(1)\n+        go measure(s, results, &group)\n+    }\n+    group.Wait()\n+    close(results)\n+    sum := 0\n+    for v := range results { sum += v }\n+    return sum\n }\n",
+      "defects": [
+        {"file": "mill.go", "line": 28, "kind": "concurrency"}
+      ]
+    },
+    {
+      "id": "sounding",
+      "role": "reviewer",
+      "language": "go",
+      "skill": "review",
+      "size": "medium",
+      "task": "Load depth readings from each named log in turn, skipping blank lines. On any read or parse failure return no depths and the error. Each opened stream belongs to this function. Close errors can be ignored.",
+      "diff": "--- a/depth.go\n+++ b/depth.go\n@@ -45,3 +45,28 @@\n func depth(s string) (float64, error) {\n     return strconv.ParseFloat(strings.TrimSpace(s), 64)\n }\n+\n+func readLog(r io.Reader) ([]float64, error) {\n+    scanner := bufio.NewScanner(r)\n+    var ds []float64\n+    for scanner.Scan() {\n+        if strings.TrimSpace(scanner.Text()) == \"\" { continue }\n+        d, err := depth(scanner.Text())\n+        if err != nil { return nil, err }\n+        ds = append(ds, d)\n+    }\n+    return ds, nil\n+}\n+\n+func survey(names []string) ([]float64, error) {\n+    var all []float64\n+    for _, name := range names {\n+        f, err := os.Open(name)\n+        if err != nil { return nil, err }\n+        ds, err := readLog(f)\n+        if err != nil { return nil, err }\n+        f.Close()\n+        all = append(all, ds...)\n+    }\n+    return all, nil\n+}\n",
+      "defects": [
+        {"file": "depth.go", "line": 58, "kind": "error_handling"},
+        {"file": "depth.go", "line": 67, "kind": "resource_leak"}
+      ]
+    },
+    {
+      "id": "marquee",
+      "role": "reviewer",
+      "language": "go",
+      "skill": "review",
+      "size": "medium",
+      "task": "Permit a caller to stop an idle marquee feed by cancelling its context. The feed owns its ticker and output channel. A consumer can leave without draining the channel.",
+      "diff": "--- a/marquee.go\n+++ b/marquee.go\n@@ -63,5 +63,23 @@\n func formatTime(t time.Time) string {\n     return t.UTC().Format(\"15:04\")\n }\n \n-func Clock() string { return formatTime(time.Now()) }\n+func Clock(ctx context.Context) <-chan string {\n+    out := make(chan string)\n+    go stream(ctx, out)\n+    return out\n+}\n+\n+func stream(ctx context.Context, out chan<- string) {\n+    defer close(out)\n+    ticks := time.NewTicker(time.Minute)\n+    defer ticks.Stop()\n+    for {\n+        select {\n+        case <-ctx.Done():\n+            return\n+        case t := <-ticks.C:\n+            out <- formatTime(t)\n+        }\n+    }\n+}\n",
+      "defects": [
+        {"file": "marquee.go", "line": 82, "kind": "concurrency"}
+      ]
+    },
+    {
+      "id": "orchard",
+      "role": "reviewer",
+      "language": "go",
+      "skill": "review",
+      "size": "medium",
+      "task": "Teach the local test packer to accept wrapped ErrBruise failures as a soft reject. Count successful packs and stop on the first other error. Tests should exercise both plain and wrapped soft rejects.",
+      "diff": "--- a/pack_test.go\n+++ b/pack_test.go\n@@ -18,11 +18,23 @@\n var ErrBruise = errors.New(\"bruise\")\n \n func pack(frames []error) (int, error) {\n     n := 0\n     for _, err := range frames {\n-        if err == ErrBruise { continue }\n+        if errors.Is(err, ErrBruise) { continue }\n         if err != nil { return n, err }\n         n++\n     }\n     return n, nil\n }\n+\n+func TestSortFruit(t *testing.T) {\n+    for _, issue := range []error{\n+        ErrBruise,\n+        fmt.Errorf(\"pear: %v\", ErrBruise),\n+    } {\n+        got, err := pack([]error{issue, nil})\n+        if got != 1 || err != nil {\n+            t.Fatalf(\"pack: %d, %v\", got, err)\n+        }\n+    }\n+}\n",
+      "defects": [
+        {"file": "pack_test.go", "line": 33, "kind": "tests"}
+      ]
+    },
+    {
+      "id": "stencil",
+      "role": "reviewer",
+      "language": "go",
+      "skill": "review",
+      "size": "medium",
+      "task": "Parse the new short stencil record. The first byte gives the number of ink bytes. One intensity byte follows the ink, and any trailing bytes are reserved. Return false on truncation.",
+      "diff": "--- a/stencil.go\n+++ b/stencil.go\n@@ -31,8 +31,24 @@\n type Stencil struct {\n     Ink []byte\n     Intensity byte\n }\n \n func (s Stencil) Visible() bool {\n     return len(s.Ink) > 0 && s.Intensity > 0\n }\n+\n+func inkEnd(buf []byte) (int, bool) {\n+    if len(buf) == 0 { return 0, false }\n+    end := 1 + int(buf[0])\n+    return end, end <= len(buf)\n+}\n+\n+func Parse(buf []byte) (Stencil, bool) {\n+    end, ok := inkEnd(buf)\n+    if !ok { return Stencil{}, false }\n+    s := Stencil{\n+        Ink: append([]byte(nil), buf[1:end]...),\n+        Intensity: buf[end],\n+    }\n+    return s, true\n+}\n",
+      "defects": [
+        {"file": "stencil.go", "line": 43, "kind": "bounds"}
+      ]
+    },
+    {
+      "id": "radio",
+      "role": "reviewer",
+      "language": "go",
+      "skill": "review",
+      "size": "medium",
+      "task": "Implement a single-use dial that returns one of two already buffered readings, preferring the priority band. Both channels are open and either band can be empty. No sends or closes occur during the call.",
+      "diff": "--- a/dial.go\n+++ b/dial.go\n@@ -80,6 +80,20 @@\n type Dial struct {\n     Priority chan Reading\n     Regular chan Reading\n }\n \n-func (d Dial) Next() Reading { return <-d.Regular }\n+func poll(band <-chan Reading) (Reading, bool) {\n+    select {\n+    case r := <-band:\n+        return r, true\n+    default:\n+        return Reading{}, false\n+    }\n+}\n+\n+func (d Dial) Next() (Reading, bool) {\n+    if r, ok := poll(d.Priority); ok {\n+        return r, true\n+    }\n+    return poll(d.Regular)\n+}\n",
+      "defects": []
+    },
+    {
+      "id": "fader",
+      "role": "reviewer",
+      "language": "js",
+      "skill": "review",
+      "size": "medium",
+      "task": "Queue one fade per loaded, unmuted track, serially, in playlist order. Resolve only after the last fade. Stop and reject on a playback failure.",
+      "diff": "--- a/mix.js\n+++ b/mix.js\n@@ -18,9 +18,15 @@\n async function fade(track) {\n   await track.start();\n   await track.ramp(0, 250);\n   await track.stop();\n }\n \n-export async function finish(track) {\n-  await fade(track);\n+function playable(track) {\n+  return !track.muted && track.loaded;\n+}\n+\n+export async function finish(playlist) {\n+  const selected = playlist.filter(playable);\n+  await Promise.all(selected.map(fade));\n+  return selected.length;\n }\n",
+      "defects": [
+        {"file": "mix.js", "line": 30, "kind": "concurrency"}
+      ]
+    },
+    {
+      "id": "pottery",
+      "role": "reviewer",
+      "language": "js",
+      "skill": "review",
+      "size": "medium",
+      "task": "Create one shelf per kiln for the day's numbered pots. A kiln number is a valid zero-based index. Keep the kiln order and the arrival order within each shelf.",
+      "diff": "--- a/kilns.js\n+++ b/kilns.js\n@@ -23,3 +23,19 @@\n function label(pot) {\n   return pot.day + \"-\" + pot.number;\n }\n+\n+function shelves(count) {\n+  return Array(count).fill([]);\n+}\n+\n+export function sortPots(count, arrivals, day) {\n+  const racks = shelves(count);\n+  for (const pot of arrivals) {\n+    if (pot.day !== day) continue;\n+    racks[pot.kiln].push(label(pot));\n+  }\n+  return racks.map((pots, kiln) => ({\n+    kiln,\n+    labels: pots.slice()\n+  }));\n+}\n",
+      "defects": [
+        {"file": "kilns.js", "line": 28, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "sponsor",
+      "role": "reviewer",
+      "language": "js",
+      "skill": "review",
+      "size": "medium",
+      "task": "Build the sponsor panel for a browser page. Sponsor names and straplines are untrusted plain text. Trim the straplines. The CSS class comes from the fixed tier table.",
+      "diff": "--- a/panel.js\n+++ b/panel.js\n@@ -37,7 +37,24 @@\n const classes = new Map([[\"gold\", \"major\"], [\"silver\", \"partner\"]]);\n \n function title(name) {\n   const h = document.createElement(\"h3\");\n   h.textContent = name;\n   return h;\n }\n+\n+function strapline(text) {\n+  const p = document.createElement(\"p\");\n+  p.innerHTML = text.trim();\n+  return p;\n+}\n+\n+export function panel(entries) {\n+  const list = document.createDocumentFragment();\n+  for (const sponsor of entries) {\n+    const card = document.createElement(\"section\");\n+    card.className = classes.get(sponsor.tier) ?? \"guest\";\n+    card.append(title(sponsor.name), strapline(sponsor.blurb));\n+    list.append(card);\n+  }\n+  return list;\n+}\n",
+      "defects": [
+        {"file": "panel.js", "line": 47, "kind": "security"}
+      ]
+    },
+    {
+      "id": "porthole",
+      "role": "reviewer",
+      "language": "js",
+      "skill": "review",
+      "size": "medium",
+      "task": "Wire resize and scroll tracking to a window until dispose is called. Schedule one repaint per animation frame and leave no handlers or pending frames after disposal.",
+      "diff": "--- a/viewport.js\n+++ b/viewport.js\n@@ -12,4 +12,18 @@\n export function bind(win, paint) {\n-  win.addEventListener(\"resize\", paint);\n-  return () => win.removeEventListener(\"resize\", paint);\n+  let frame = null;\n+  function update() {\n+    frame = null;\n+    paint(win.innerWidth, win.scrollY);\n+  }\n+  function schedule() {\n+    if (frame === null) frame = win.requestAnimationFrame(update);\n+  }\n+  win.addEventListener(\"resize\", schedule);\n+  win.addEventListener(\"scroll\", schedule, {capture: true});\n+  return function dispose() {\n+    win.removeEventListener(\"resize\", schedule);\n+    win.removeEventListener(\"scroll\", schedule);\n+    if (frame !== null) win.cancelAnimationFrame(frame);\n+    frame = null;\n+  };\n }\n",
+      "defects": [
+        {"file": "viewport.js", "line": 25, "kind": "resource_leak"}
+      ]
+    },
+    {
+      "id": "toll",
+      "role": "reviewer",
+      "language": "js",
+      "skill": "review",
+      "size": "medium",
+      "task": "Charge one toll per distinct pair of string gate and lane IDs in a journey. IDs are nonempty and may include punctuation. The earliest crossing sets the fee.",
+      "diff": "--- a/toll.js\n+++ b/toll.js\n@@ -47,7 +47,19 @@\n function fee(crossing) {\n   return crossing.peak ? 9 : 4;\n }\n \n-export function charge(trip) {\n-  return trip.reduce((n, c) => n + fee(c), 0);\n+function stamp({gate, lane}) {\n+  return gate + \":\" + lane;\n+}\n+\n+export function charge(trip) {\n+  let due = 0;\n+  const visited = new Set();\n+  for (const crossing of trip) {\n+    const key = stamp(crossing);\n+    if (visited.has(key)) continue;\n+    due += fee(crossing);\n+    visited.add(key);\n+  }\n+  return due;\n }\n",
+      "defects": [
+        {"file": "toll.js", "line": 52, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "itinerary",
+      "role": "reviewer",
+      "language": "js",
+      "skill": "review",
+      "size": "medium",
+      "task": "Add Node tests for the promise-based itinerary API. Pin the ordered station codes on a through trip and verify that a cancelled trip rejects with code CLOSED. The runner waits for the returned promise.",
+      "diff": "--- a/trip.test.js\n+++ b/trip.test.js\n@@ -30,5 +30,21 @@\n import test from \"node:test\";\n import assert from \"node:assert/strict\";\n import {route} from \"./trip.js\";\n \n-const stations = [\"bay\", \"hill\"];\n+function trip(cancelled) {\n+  return {\n+    origin: \"bay\",\n+    stops: [\"quay\"],\n+    destination: \"hill\",\n+    cancelled\n+  };\n+}\n+\n+test(\"through service\", async () => {\n+  const codes = await route(trip(false));\n+  assert.deepEqual(codes.sort(), [\"bay\", \"hill\", \"quay\"]);\n+});\n+\n+test(\"cancelled service\", () => {\n+  assert.rejects(route(trip(true)), {code: \"CLOSED\"});\n+});\n",
+      "defects": [
+        {"file": "trip.test.js", "line": 45, "kind": "tests"},
+        {"file": "trip.test.js", "line": 49, "kind": "tests"}
+      ]
+    },
+    {
+      "id": "bell",
+      "role": "reviewer",
+      "language": "js",
+      "skill": "review",
+      "size": "medium",
+      "task": "A bell may ring several times during a day. Send the first ring after subscription to each subscriber exactly once. The callback can synchronously ring the bell again.",
+      "diff": "--- a/bell.js\n+++ b/bell.js\n@@ -9,8 +9,20 @@\n export class Bell {\n   listeners = new Set();\n \n   ring(value) {\n     for (const cb of this.listeners) cb(value);\n   }\n \n+  next(cb) {\n+    const receive = value => {\n+      cb(value);\n+      this.listeners.delete(receive);\n+    };\n+    this.listeners.add(receive);\n+    return () => this.listeners.delete(receive);\n+  }\n+\n+  reset() {\n+    this.listeners.clear();\n+  }\n }\n",
+      "defects": [
+        {"file": "bell.js", "line": 18, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "linen",
+      "role": "reviewer",
+      "language": "c",
+      "skill": "review",
+      "size": "medium",
+      "task": "Grow the linen roll as needed to append a swatch. A failed append must leave the previous allocation available to the caller. The roll never exceeds 4096 bytes.",
+      "diff": "--- a/roll.c\n+++ b/roll.c\n@@ -27,6 +27,20 @@\n struct roll { unsigned char *data; size_t used, cap; };\n \n void discard(struct roll *r) {\n     free(r->data);\n     *r = (struct roll){0};\n }\n+\n+static bool grow(struct roll *r) {\n+    size_t cap = r->cap ? 2 * r->cap : 16;\n+    r->data = realloc(r->data, cap);\n+    if (!r->data) return false;\n+    r->cap = cap;\n+    return true;\n+}\n+\n+bool append(struct roll *r, unsigned char color) {\n+    if (r->used == r->cap && !grow(r)) return false;\n+    r->data[r->used++] = color;\n+    return true;\n+}\n",
+      "defects": [
+        {"file": "roll.c", "line": 36, "kind": "resource_leak"}
+      ]
+    },
+    {
+      "id": "cairn",
+      "role": "reviewer",
+      "language": "c",
+      "skill": "review",
+      "size": "medium",
+      "task": "Format a beacon name for a display with a positive byte capacity. On success the complete name must fit, including its terminator. Any formatting or truncation failure returns false.",
+      "diff": "--- a/beacon.c\n+++ b/beacon.c\n@@ -74,7 +74,18 @@\n static const char *sector(unsigned tower) {\n     return tower < 50 ? \"east\" : \"west\";\n }\n \n-bool format(char *dst, size_t cap, unsigned tower) {\n-    return snprintf(dst, cap, \"%u\", tower) > 0;\n+static bool fits(int written, size_t cap) {\n+    if (written < 0) return false;\n+    return (size_t)written <= cap;\n+}\n+\n+bool format(char *dst, size_t cap, unsigned tower) {\n+    const char *name = sector(tower);\n+    int size = snprintf(dst, cap, \"%s-%03u\", name, tower);\n+    if (!fits(size, cap)) {\n+        dst[0] = '\\0';\n+        return false;\n+    }\n+    return true;\n }\n",
+      "defects": [
+        {"file": "beacon.c", "line": 80, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "brass",
+      "role": "reviewer",
+      "language": "c",
+      "skill": "review",
+      "size": "medium",
+      "task": "Retain only the enabled brass channels in the mix. Keep the original order and return the number retained. Channel indices range from 0 to 15 and unsigned is 32 bits.",
+      "diff": "--- a/mix.c\n+++ b/mix.c\n@@ -60,6 +60,19 @@\n struct voice {\n     unsigned channel;\n     bool brass;\n };\n \n static unsigned bit(unsigned ch) { return 1u << ch; }\n+\n+static bool enabled(const struct voice *v, unsigned mask) {\n+    return v->brass && (mask && bit(v->channel));\n+}\n+\n+size_t compact(struct voice *voices, size_t count, unsigned mask) {\n+    size_t out = 0;\n+    for (size_t i = 0; i < count; ++i) {\n+        if (!enabled(&voices[i], mask)) continue;\n+        voices[out++] = voices[i];\n+    }\n+    return out;\n+}\n",
+      "defects": [
+        {"file": "mix.c", "line": 68, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "foundry",
+      "role": "reviewer",
+      "language": "c",
+      "skill": "review",
+      "size": "medium",
+      "task": "Send a mould's identifier and grade through the notification queue. The consumer runs later and the producer owns the mould only until announce returns. The queue copies the event structure by value.",
+      "diff": "--- a/casting.c\n+++ b/casting.c\n@@ -12,13 +12,17 @@\n struct mould { int id; char grade; };\n-struct event { int id; };\n+struct event { const struct mould *item; char grade; };\n void enqueue(struct event e);\n void report(int id, char grade);\n \n void announce(void) {\n     struct mould m = next_mould();\n-    enqueue((struct event){m.id});\n+    struct event e = {\n+        .item = &m,\n+        .grade = m.grade\n+    };\n+    enqueue(e);\n }\n \n void consume(struct event e) {\n-    report(e.id, 'A');\n+    report(e.item->id, e.grade);\n }\n",
+      "defects": [
+        {"file": "casting.c", "line": 20, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "ribbon",
+      "role": "reviewer",
+      "language": "c",
+      "skill": "review",
+      "size": "medium",
+      "task": "Read a line of octets from a binary stream into a ribbon until newline, EOF or full. Exclude the delimiter. Report stream errors separately. The platform uses signed 8-bit char and EOF is -1.",
+      "diff": "--- a/ribbon.c\n+++ b/ribbon.c\n@@ -18,8 +18,22 @@\n struct ribbon {\n     unsigned char bytes[120];\n     size_t count;\n };\n \n static bool full(const struct ribbon *r) {\n     return r->count == sizeof r->bytes;\n }\n+\n+int collect(FILE *src, struct ribbon *r) {\n+    r->count = 0;\n+    while (!full(r)) {\n+        char c = fgetc(src);\n+        if (c == EOF) {\n+            if (ferror(src)) return -1;\n+            break;\n+        }\n+        if (c == '\\n') break;\n+        r->bytes[r->count++] = (unsigned char)c;\n+    }\n+    return 0;\n+}\n",
+      "defects": [
+        {"file": "ribbon.c", "line": 30, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "lentils",
+      "role": "reviewer",
+      "language": "c",
+      "skill": "review",
+      "size": "medium",
+      "task": "Allow independent threads to take a serving from a shared dispenser. Return false when empty. The dispenser is initialized once and all mutex operations succeed.",
+      "diff": "--- a/serving.c\n+++ b/serving.c\n@@ -28,11 +28,19 @@\n struct pot {\n     pthread_mutex_t guard;\n     unsigned left;\n };\n \n unsigned available(struct pot *p) {\n     pthread_mutex_lock(&p->guard);\n     unsigned n = p->left;\n     pthread_mutex_unlock(&p->guard);\n     return n;\n }\n+\n+bool serve(struct pot *p) {\n+    if (available(p) == 0) return false;\n+    pthread_mutex_lock(&p->guard);\n+    p->left--;\n+    pthread_mutex_unlock(&p->guard);\n+    return true;\n+}\n",
+      "defects": [
+        {"file": "serving.c", "line": 41, "kind": "concurrency"}
+      ]
+    },
+    {
+      "id": "cobalt",
+      "role": "reviewer",
+      "language": "c",
+      "skill": "review",
+      "size": "medium",
+      "task": "Convert a 16-bit sample to a bucket number for a histogram of 256 counters covering equal contiguous ranges. Track the total and update the bucket for each sample. Counters have ample range.",
+      "diff": "--- a/hist.c\n+++ b/hist.c\n@@ -32,8 +32,21 @@\n struct hist {\n     unsigned counts[256];\n     unsigned total;\n };\n \n void clear(struct hist *h) {\n     memset(h, 0, sizeof *h);\n }\n+\n+static unsigned bucket(uint16_t sample) {\n+    const unsigned width = UINT16_MAX / 256u;\n+    return sample / width;\n+}\n+\n+void add(struct hist *h, const uint16_t *values, size_t n) {\n+    for (size_t i = 0; i < n; ++i) {\n+        unsigned index = bucket(values[i]);\n+        ++h->counts[index];\n+    }\n+    h->total += (unsigned)n;\n+}\n",
+      "defects": [
+        {"file": "hist.c", "line": 42, "kind": "bounds"}
+      ]
+    },
+    {
+      "id": "notebook",
+      "role": "reviewer",
+      "language": "shell",
+      "skill": "review",
+      "size": "medium",
+      "task": "Bash 5. Load one physical line per notebook entry, including a final line without a newline. Preserve whitespace and backslashes. Empty lines are entries. The input is a readable text file.",
+      "diff": "--- a/notes.sh\n+++ b/notes.sh\n@@ -44,7 +44,18 @@\n add_entry() {\n     entries+=(\"$1\")\n }\n \n-load_notes() {\n-    mapfile -t entries < \"$1\"\n+load_notes() {\n+    local line\n+    entries=()\n+    while IFS= read -r line; do\n+        add_entry \"$line\"\n+    done < \"$1\"\n+}\n+\n+show_notes() {\n+    local i\n+    for i in \"${!entries[@]}\"; do\n+        printf '%d %s\\n' \"$((i + 1))\" \"${entries[i]}\"\n+    done\n }\n",
+      "defects": [
+        {"file": "notes.sh", "line": 51, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "spotlight",
+      "role": "reviewer",
+      "language": "shell",
+      "skill": "review",
+      "size": "medium",
+      "task": "Bash, default options. Print each fixture whose line starts with the requested stage name and a colon, then print the count. The manifest is readable, newline terminated and contains no blank rows. Console writes succeed.",
+      "diff": "--- a/stage.sh\n+++ b/stage.sh\n@@ -22,7 +22,14 @@\n matches() {\n     [[ $1 == \"$2\":* ]]\n }\n \n list_fixtures() {\n-    cat -- \"$1\"\n+    local row count=0\n+    cat -- \"$1\" | while IFS= read -r row; do\n+        if matches \"$row\" \"$2\"; then\n+            printf '%s\\n' \"$row\"\n+            ((count += 1))\n+        fi\n+    done\n+    printf 'shown %d\\n' \"$count\"\n }\n",
+      "defects": [
+        {"file": "stage.sh", "line": 28, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "postmarks",
+      "role": "reviewer",
+      "language": "shell",
+      "skill": "review",
+      "size": "medium",
+      "task": "Bash, default options. Compress each incoming stream from the read_mail command and publish its archive only if both commands succeed. A failure must return a nonzero status. The caller supplies unique paths.",
+      "diff": "--- a/mail.sh\n+++ b/mail.sh\n@@ -38,7 +38,17 @@\n publish() {\n     mv -- \"$1\" \"$2\"\n }\n \n-archive() {\n-    read_mail \"$1\" > \"$2\"\n+compress_mail() {\n+    read_mail \"$1\" | gzip -c > \"$2\"\n+}\n+\n+archive() {\n+    local part=$2.part\n+    if compress_mail \"$1\" \"$part\"; then\n+        publish \"$part\" \"$2\"\n+    else\n+        rm -f -- \"$part\"\n+        return 1\n+    fi\n }\n",
+      "defects": [
+        {"file": "mail.sh", "line": 43, "kind": "error_handling"}
+      ]
+    },
+    {
+      "id": "satchel",
+      "role": "reviewer",
+      "language": "shell",
+      "skill": "review",
+      "size": "medium",
+      "task": "Bash with default options. Select regular, nonhidden files with a .proof suffix from a directory supplied by the caller. Print each path with a NUL delimiter. Restore the caller's shell options on return.",
+      "diff": "--- a/proofs.sh\n+++ b/proofs.sh\n@@ -39,7 +39,16 @@\n emit_path() {\n     printf '%s\\0' \"$1\"\n }\n \n-list_proofs() {\n-    ls \"$1\"\n+list_proofs() (\n+    local file\n+    shopt -s nullglob\n+    shopt -u dotglob failglob\n+    unset GLOBIGNORE\n+    set +f\n+    for file in \"$1\"/*.proof; do\n+        [[ -f $file ]] || continue\n+        emit_path \"$file\" || return 1\n+    done\n+    return 0\n-}\n+)\n",
+      "defects": []
+    },
+    {
+      "id": "sundial",
+      "role": "reviewer",
+      "language": "shell",
+      "skill": "review",
+      "size": "medium",
+      "task": "Bash. In the C locale, convert a validated two-digit wall time to minutes since midnight. Hours and minutes may have leading zeroes. Print a single decimal integer.",
+      "diff": "--- a/clock.sh\n+++ b/clock.sh\n@@ -25,3 +25,17 @@\n valid_time() {\n     [[ $1 =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]]\n }\n+\n+minutes() {\n+    local hour=${1%:*}\n+    local minute=${1#*:}\n+    printf '%d\\n' \"$((hour * 60 + minute))\"\n+}\n+\n+convert() {\n+    if ! valid_time \"$1\"; then\n+        printf 'invalid time\\n' >&2\n+        return 2\n+    fi\n+    minutes \"$1\"\n+}\n",
+      "defects": [
+        {"file": "clock.sh", "line": 32, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "cuttings",
+      "role": "reviewer",
+      "language": "shell",
+      "skill": "review",
+      "size": "medium",
+      "task": "Bash. The archive command takes a list of paths after its options. Export every selected file, including names containing spaces or starting with a dash. Names are supplied by untrusted uploaders. The archive command supports --.",
+      "diff": "--- a/cut.sh\n+++ b/cut.sh\n@@ -8,7 +8,16 @@\n select_cut() {\n     [[ $1 == *.cut ]]\n }\n \n-export_cuts() {\n-    archive -- \"$@\"\n+export_cuts() {\n+    local path\n+    local -a chosen=()\n+    for path in \"$@\"; do\n+        if select_cut \"$path\"; then\n+            chosen+=(\"$path\")\n+        fi\n+    done\n+    if (( ${#chosen[@]} )); then\n+        archive --format=zip \"${chosen[@]}\"\n+    fi\n }\n",
+      "defects": [
+        {"file": "cut.sh", "line": 21, "kind": "security"}
+      ]
+    },
+    {
+      "id": "residency",
+      "role": "reviewer",
+      "language": "shell",
+      "skill": "review",
+      "size": "medium",
+      "task": "Bash with default options and CDPATH unset. Run the inspection in the selected exhibit's directory. Leave the calling shell in its starting directory, including when inspection fails. Return the status of inspection or of a failed directory change.",
+      "diff": "--- a/tour.sh\n+++ b/tour.sh\n@@ -70,7 +70,13 @@\n inspect() {\n     curator list && curator measure\n }\n \n-run_tour() (\n-    cd -- \"$1\" && inspect\n-)\n+run_tour() {\n+    local previous=$PWD\n+    local status\n+    cd -- \"$1\" || return $?\n+    inspect || return $?\n+    status=$?\n+    cd -- \"$previous\" || return $?\n+    return \"$status\"\n+}\n",
+      "defects": [
+        {"file": "tour.sh", "line": 78, "kind": "error_handling"}
+      ]
+    },
+    {
+      "id": "turnstile",
+      "role": "reviewer",
+      "language": "rust",
+      "skill": "review",
+      "size": "medium",
+      "task": "Add support for multiple conductors waiting for a gate to open. A conductor may proceed only while the gate is open. A supervisor can close it again at any time. No lock is poisoned.",
+      "diff": "--- a/gate.rs\n+++ b/gate.rs\n@@ -35,12 +35,22 @@\n struct Gate {\n     open: Mutex<bool>,\n     signal: Condvar,\n }\n \n impl Gate {\n     fn set(&self, value: bool) {\n         *self.open.lock().unwrap() = value;\n-        self.signal.notify_one();\n+        if value {\n+            self.signal.notify_all();\n+        }\n     }\n \n+    fn enter(&self, record: impl FnOnce()) {\n+        let mut open = self.open.lock().unwrap();\n+        if !*open {\n+            open = self.signal.wait(open).unwrap();\n+        }\n+        record();\n+        drop(open);\n+    }\n }\n",
+      "defects": [
+        {"file": "gate.rs", "line": 50, "kind": "concurrency"}
+      ]
+    },
+    {
+      "id": "mosaic",
+      "role": "reviewer",
+      "language": "rust",
+      "skill": "review",
+      "size": "medium",
+      "task": "Build a text preview containing the first column of each nonempty row, one Unicode scalar per row. Collect the rest of each row in a parallel list.",
+      "diff": "--- a/tiles.rs\n+++ b/tiles.rs\n@@ -14,5 +14,22 @@\n #[derive(Default)]\n struct Preview<'a> {\n     edge: String,\n     tails: Vec<&'a str>,\n }\n+\n+fn peel(row: &str) -> Option<(char, &str)> {\n+    let first = row.chars().next()?;\n+    let tail = &row[1..];\n+    Some((first, tail))\n+}\n+\n+fn preview<'a>(rows: &[&'a str]) -> Preview<'a> {\n+    let mut p = Preview::default();\n+    for row in rows {\n+        if let Some((ch, rest)) = peel(row) {\n+            p.edge.push(ch);\n+            p.tails.push(rest);\n+        }\n+    }\n+    p\n+}\n",
+      "defects": [
+        {"file": "tiles.rs", "line": 22, "kind": "bounds"}
+      ]
+    },
+    {
+      "id": "armature",
+      "role": "reviewer",
+      "language": "rust",
+      "skill": "review",
+      "size": "medium",
+      "task": "Support a fallible stream of signed sensor values. Ignore zero readings. Compute the largest absolute reading or None for no samples, returning the first sensor error. The sensor emits values in -500 through 500.",
+      "diff": "--- a/sensor.rs\n+++ b/sensor.rs\n@@ -66,7 +66,14 @@\n fn magnitude(n: i32) -> Option<i32> {\n     if n == 0 { None } else { Some(n.abs()) }\n }\n \n-fn peak(data: Vec<i32>) -> Option<i32> {\n-    data.into_iter().filter_map(magnitude).max()\n+fn values(data: Vec<Result<i32, Fault>>) -> impl Iterator<Item = i32> {\n+    data.into_iter().flatten()\n+}\n+\n+fn peak(data: Vec<Result<i32, Fault>>) -> Result<Option<i32>, Fault> {\n+    let largest = values(data)\n+        .filter_map(magnitude)\n+        .max();\n+    Ok(largest)\n }\n",
+      "defects": [
+        {"file": "sensor.rs", "line": 71, "kind": "error_handling"}
+      ]
+    },
+    {
+      "id": "switchboard",
+      "role": "reviewer",
+      "language": "rust",
+      "skill": "review",
+      "size": "medium",
+      "task": "Routes carry a list of target extensions. Move a route to a distinct, unused name only. Return false on a missing source or an occupied destination, preserving the routing table on failure.",
+      "diff": "--- a/routes.rs\n+++ b/routes.rs\n@@ -48,5 +48,20 @@\n type Table = HashMap<String, Vec<u16>>;\n \n fn vacant(table: &Table, name: &str) -> bool {\n     !table.contains_key(name)\n }\n+\n+fn rename(table: &mut Table, from: &str, to: String) -> bool {\n+    let Some(targets) = table.remove(from) else {\n+        return false;\n+    };\n+    if !vacant(table, &to) {\n+        return false;\n+    }\n+    table.insert(to, targets);\n+    true\n+}\n+\n+fn count(table: &Table) -> usize {\n+    table.values().map(Vec::len).sum()\n+}\n",
+      "defects": [
+        {"file": "routes.rs", "line": 55, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "festival",
+      "role": "reviewer",
+      "language": "rust",
+      "skill": "review",
+      "size": "medium",
+      "task": "For the existing day-pass parser, add cases that check both permitted endpoints and both adjacent out-of-season days. Parsing out of season should return Err without panicking.",
+      "diff": "--- a/passes.rs\n+++ b/passes.rs\n@@ -112,13 +112,24 @@\n fn day_pass(day: u16) -> Result<u16, Closed> {\n     match day {\n         90..=310 => Ok(day),\n         _ => Err(Closed),\n     }\n }\n \n #[cfg(test)]\n mod tests {\n     use super::*;\n-    #[test]\n-    fn summer() { assert!(day_pass(200).is_ok()); }\n+    #[test]\n+    fn season() {\n+        for day in [90, 310] {\n+            assert_eq!(day_pass(day).ok(), Some(day));\n+        }\n+    }\n+\n+    #[test]\n+    fn winter() {\n+        for day in [89, 312] {\n+            assert!(day_pass(day).is_err());\n+        }\n+    }\n }\n",
+      "defects": [
+        {"file": "passes.rs", "line": 131, "kind": "tests"}
+      ]
+    },
+    {
+      "id": "campfire",
+      "role": "reviewer",
+      "language": "rust",
+      "skill": "review",
+      "size": "medium",
+      "task": "Let listeners hold a subscription after the announcer drops its copy. Dropping all external handles must reclaim the room and its listeners. All operations use the same thread.",
+      "diff": "--- a/room.rs\n+++ b/room.rs\n@@ -20,7 +20,25 @@\n struct Room {\n     members: RefCell<Vec<Rc<Listener>>>,\n }\n \n struct Listener {\n     name: String,\n+    room: Rc<Room>,\n }\n+\n+impl Room {\n+    fn join(self: &Rc<Self>, name: String) -> Rc<Listener> {\n+        let listener = Rc::new(Listener {\n+            name,\n+            room: Rc::clone(self),\n+        });\n+        self.members.borrow_mut().push(Rc::clone(&listener));\n+        listener\n+    }\n+}\n+\n+impl Listener {\n+    fn attendance(&self) -> usize {\n+        self.room.members.borrow().len()\n+    }\n+}\n",
+      "defects": [
+        {"file": "room.rs", "line": 26, "kind": "resource_leak"}
+      ]
+    },
+    {
+      "id": "headland",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "medium",
+      "task": "Plan one callable per open lighthouse. The scheduler invokes the callables after planning finishes. Each should transmit the corresponding call sign and its assigned channel.",
+      "diff": "--- a/signals.py\n+++ b/signals.py\n@@ -51,7 +51,16 @@\n def channel(index):\n     return 10 + index % 4\n \n \n-def broadcast(stations, send):\n-    for i, station in enumerate(stations):\n-        send(station.code, channel(i))\n+def plan(stations, send):\n+    jobs = []\n+    active = [s for s in stations if s.open]\n+    for i, station in enumerate(active):\n+        band = channel(i)\n+        jobs.append(lambda: send(station.code, band))\n+    return jobs\n+\n+\n+def broadcast(stations, send):\n+    for job in plan(stations, send):\n+        job()\n",
+      "defects": [
+        {"file": "signals.py", "line": 60, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "scales",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "medium",
+      "task": "Normalize each shipment to kilograms once and compute both the declared and measured sums. Shipments may arrive through a generator. All weights are integer grams.",
+      "diff": "--- a/freight.py\n+++ b/freight.py\n@@ -17,6 +17,18 @@\n def kg(grams):\n     return grams / 1000\n \n \n-def sum_actual(rows):\n-    return sum(kg(row.actual) for row in rows)\n+def weights(rows):\n+    for row in rows:\n+        yield kg(row.declared), kg(row.actual)\n+\n+\n+def reconcile(rows):\n+    pairs = weights(rows)\n+    declared = sum(d for d, _ in pairs)\n+    actual = sum(a for _, a in pairs)\n+    return {\n+        \"declared\": declared,\n+        \"measured\": actual,\n+        \"difference\": actual - declared,\n+    }\n",
+      "defects": [
+        {"file": "freight.py", "line": 27, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "lamps",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "medium",
+      "task": "Keep a pool of open bulb testers for a single inspection. A tester is a context manager. Every successful entry must be paired with an exit even when a later tester cannot be opened. Propagate failures.",
+      "diff": "--- a/bulbs.py\n+++ b/bulbs.py\n@@ -64,7 +64,16 @@\n def check(device, bulbs):\n     return [device.measure(b) for b in bulbs]\n \n \n-def inspect(factory, bulbs):\n-    with factory() as tester:\n-        return check(tester, bulbs)\n+def prepare(factories):\n+    stack = ExitStack()\n+    devices = []\n+    for factory in factories:\n+        devices.append(stack.enter_context(factory()))\n+    return stack, devices\n+\n+\n+def inspect(factories, bulbs):\n+    stack, devices = prepare(factories)\n+    with stack:\n+        return [check(d, bulbs) for d in devices]\n",
+      "defects": [
+        {"file": "bulbs.py", "line": 72, "kind": "resource_leak"}
+      ]
+    },
+    {
+      "id": "hangar",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "medium",
+      "task": "Extend the test suite to verify that a rejected landing makes no changes to the queue, including nested passenger lists. Rejecting a grounded plane must raise Grounded.",
+      "diff": "--- a/test_dispatch.py\n+++ b/test_dispatch.py\n@@ -21,7 +21,14 @@\n def schedule():\n     return [{\"plane\": \"kite\", \"passengers\": [\"Jo\", \"Al\"]}]\n \n \n-def test_grounded():\n-    with pytest.raises(Grounded):\n-        land(schedule(), \"kite\", grounded=True)\n+def attempt(queue):\n+    with pytest.raises(Grounded):\n+        land(queue, \"kite\", grounded=True)\n+\n+\n+def test_grounded():\n+    queue = schedule()\n+    before = queue.copy()\n+    attempt(queue)\n+    assert queue == before\n",
+      "defects": [
+        {"file": "test_dispatch.py", "line": 32, "kind": "tests"}
+      ]
+    },
+    {
+      "id": "inlay",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "medium",
+      "task": "Accept new metadata for public product cards. Keep supplier notes internal. The API returns ordinary dictionaries and the frontend serializes every field it receives.",
+      "diff": "--- a/cards.py\n+++ b/cards.py\n@@ -45,14 +45,19 @@\n def metadata(product):\n     return {\n         \"finish\": product.finish,\n         \"batch\": product.batch,\n         \"notes\": product.supplier_notes,\n     }\n \n \n def internal(product):\n     return dict(name=product.name, **metadata(product))\n \n \n def public(product):\n-    return {\"name\": product.name}\n+    fields = metadata(product)\n+    fields.pop(\"supplier_notes\", None)\n+    return {\n+        \"name\": product.name,\n+        **fields,\n+    }\n",
+      "defects": [
+        {"file": "cards.py", "line": 59, "kind": "security"}
+      ]
+    },
+    {
+      "id": "aviary",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "medium",
+      "task": "Group chick records by nest for export. Produce a single row per nest, ordered by nest ID, with band numbers in hatch order. Hatch times are distinct.",
+      "diff": "--- a/nests.py\n+++ b/nests.py\n@@ -26,9 +26,18 @@\n from itertools import groupby\n \n \n def nest_id(chick):\n     return chick.nest\n \n \n-def report(chicks):\n-    return [(c.nest, c.band) for c in chicks]\n+def grouped(chicks):\n+    ordered = sorted(chicks, key=lambda c: c.hatched)\n+    return groupby(ordered, key=nest_id)\n+\n+\n+def report(chicks):\n+    rows = []\n+    for nest, group in grouped(chicks):\n+        bands = [c.band for c in group]\n+        rows.append((nest, bands))\n+    return rows\n",
+      "defects": [
+        {"file": "nests.py", "line": 34, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "breakwater",
+      "role": "reviewer",
+      "language": "go",
+      "skill": "review",
+      "size": "large",
+      "task": "Introduce an export job for a harbor authority. An operator may inspect only their own harbor's boats. Include active boats in berth order and write one entry per boat. The job owns the manifest until it returns, must propagate write failures and may ignore close errors. Test that inactive boats are omitted.",
+      "diff": "--- a/harbor/access.go\n+++ b/harbor/access.go\n@@ -34,8 +34,15 @@\n type Operator struct {\n     Harbor string\n     Inspector bool\n }\n \n func (op Operator) CanInspect(h string) bool {\n     return op.Inspector && op.Harbor == h\n }\n+\n+func (op Operator) PermitJob(h string) error {\n+    if !op.Inspector {\n+        return ErrDenied\n+    }\n+    return nil\n+}\n--- a/harbor/list.go\n+++ b/harbor/list.go\n@@ -52,11 +52,20 @@\n type Boat struct {\n     Berth int\n     Name string\n     Active bool\n }\n \n func byBerth(boats []Boat) {\n     sort.Slice(boats, func(i, j int) bool {\n         return boats[i].Berth < boats[j].Berth\n     })\n }\n+\n+func active(boats []Boat) []Boat {\n+    result := make([]Boat, 0, len(boats))\n+    for _, b := range boats {\n+        if b.Active { result = append(result, b) }\n+    }\n+    byBerth(result)\n+    return result\n+}\n--- a/harbor/job.go\n+++ b/harbor/job.go\n@@ -21,4 +21,19 @@\n type Manifest interface {\n     WriteBoat(Boat) error\n     Close() error\n }\n+\n+func Export(op Operator, h string, open func(string) (Manifest, error)) error {\n+    if err := op.PermitJob(h); err != nil { return err }\n+    manifest, err := open(h)\n+    if err != nil { return err }\n+    boats, err := registry(h)\n+    if err != nil { return err }\n+    defer manifest.Close()\n+    for _, boat := range active(boats) {\n+        if err := manifest.WriteBoat(boat); err != nil {\n+            return nil\n+        }\n+    }\n+    return nil\n+}\n--- a/harbor/list_test.go\n+++ b/harbor/list_test.go\n@@ -39,3 +39,11 @@\n func boatAt(i int) Boat {\n     return Boat{Berth:i, Name:\"Tide\", Active:true}\n }\n+\n+func TestActive(t *testing.T) {\n+    input := []Boat{boatAt(4), boatAt(2)}\n+    want := []Boat{boatAt(2), boatAt(4)}\n+    if got := active(input); !reflect.DeepEqual(got, want) {\n+        t.Fatalf(\"active: %v\", got)\n+    }\n+}\n",
+      "defects": [
+        {"file": "harbor/access.go", "line": 44, "kind": "security"},
+        {"file": "harbor/job.go", "line": 31, "kind": "resource_leak"},
+        {"file": "harbor/job.go", "line": 35, "kind": "error_handling"},
+        {"file": "harbor/list_test.go", "line": 44, "kind": "tests"}
+      ]
+    },
+    {
+      "id": "relay",
+      "role": "reviewer",
+      "language": "go",
+      "skill": "review",
+      "size": "large",
+      "task": "Add one-shot delivery acknowledgements to the relay. There is at most one pending request per ID. A receipt may arrive on another goroutine during Send, even before Send returns. Remove the registration on any exit, and return false on send failure or timeout.",
+      "diff": "--- a/relay/book.go\n+++ b/relay/book.go\n@@ -14,8 +14,22 @@\n type Book struct {\n     mu sync.Mutex\n     waiting map[int]chan struct{}\n }\n \n func NewBook() *Book {\n     return &Book{waiting: make(map[int]chan struct{})}\n }\n+\n+func (b *Book) watch(id int) <-chan struct{} {\n+    done := make(chan struct{})\n+    b.mu.Lock()\n+    b.waiting[id] = done\n+    b.mu.Unlock()\n+    return done\n+}\n+\n+func (b *Book) forget(id int) {\n+    b.mu.Lock()\n+    delete(b.waiting, id)\n+    b.mu.Unlock()\n+}\n--- a/relay/receive.go\n+++ b/relay/receive.go\n@@ -43,6 +43,17 @@\n func (b *Book) Receive(msg Message) {\n     switch msg.Kind {\n     case Data:\n         store(msg)\n+    case Receipt:\n+        b.confirm(msg.ID)\n     }\n }\n+\n+func (b *Book) confirm(id int) {\n+    b.mu.Lock()\n+    defer b.mu.Unlock()\n+    if ch := b.waiting[id]; ch != nil {\n+        delete(b.waiting, id)\n+        close(ch)\n+    }\n+}\n--- a/relay/send.go\n+++ b/relay/send.go\n@@ -76,7 +76,24 @@\n type Link interface {\n     Send(Message) error\n }\n \n func data(id int, body string) Message {\n     return Message{ID:id, Body:body, Kind:Data}\n }\n+\n+func (b *Book) Deliver(link Link, id int, body string, timeout time.Duration) bool {\n+    msg := data(id, body)\n+    if err := link.Send(msg); err != nil {\n+        return false\n+    }\n+    arrived := b.watch(id)\n+    defer b.forget(id)\n+    timer := time.NewTimer(timeout)\n+    defer timer.Stop()\n+    select {\n+    case <-arrived:\n+        return true\n+    case <-timer.C:\n+        return false\n+    }\n+}\n",
+      "defects": [
+        {"file": "relay/send.go", "line": 89, "kind": "concurrency"}
+      ]
+    },
+    {
+      "id": "turntable",
+      "role": "reviewer",
+      "language": "go",
+      "skill": "review",
+      "size": "large",
+      "task": "Import records from a reusable CSV reader, retaining every track's original fields for the library. Reject malformed records, preserve track order within each side, and report sides alphabetically. The first column is the side. Every record has three columns.",
+      "diff": "--- a/vinyl/input.go\n+++ b/vinyl/input.go\n@@ -12,6 +12,17 @@\n func reader(input io.Reader) *csv.Reader {\n     r := csv.NewReader(input)\n     r.FieldsPerRecord = 3\n     r.ReuseRecord = true\n     return r\n }\n+\n+func Import(input io.Reader) (*Library, error) {\n+    r := reader(input)\n+    lib := NewLibrary()\n+    for {\n+        fields, err := r.Read()\n+        if err == io.EOF { return lib, nil }\n+        if err != nil { return nil, err }\n+        lib.Add(fields)\n+    }\n+}\n--- a/vinyl/library.go\n+++ b/vinyl/library.go\n@@ -31,7 +31,21 @@\n type Library struct {\n     sides map[string][][]string\n }\n \n func NewLibrary() *Library {\n     return &Library{sides: make(map[string][][]string)}\n }\n+\n+func (l *Library) Add(fields []string) {\n+    side := fields[0]\n+    l.sides[side] = append(l.sides[side], fields)\n+}\n+\n+func (l *Library) Sides() []string {\n+    keys := make([]string, 0, len(l.sides))\n+    for side := range l.sides {\n+        keys = append(keys, side)\n+    }\n+    sort.Strings(keys)\n+    return keys\n+}\n--- a/vinyl/print.go\n+++ b/vinyl/print.go\n@@ -22,3 +22,14 @@\n func title(row []string) string {\n     return row[1] + \" / \" + row[2]\n }\n+\n+func (l *Library) Playlist() []string {\n+    var result []string\n+    for _, side := range l.Sides() {\n+        result = append(result, side)\n+        for _, track := range l.sides[side] {\n+            result = append(result, title(track))\n+        }\n+    }\n+    return result\n+}\n",
+      "defects": [
+        {"file": "vinyl/library.go", "line": 41, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "ledgerfilm",
+      "role": "reviewer",
+      "language": "go",
+      "skill": "review",
+      "size": "large",
+      "task": "Add incremental playback of a length-prefixed frame stream. Frames have one length byte followed by exactly that many bytes. A clean end between frames is success. Reject incomplete frames and propagate sink errors. Test readers that split a payload across several successful reads.",
+      "diff": "--- a/film/format.go\n+++ b/film/format.go\n@@ -15,6 +15,22 @@\n const maxSize = 255\n \n type Frame struct {\n     Size byte\n     Body [maxSize]byte\n }\n+\n+func (f *Frame) Bytes() []byte {\n+    return f.Body[:f.Size]\n+}\n+\n+func readFrame(r io.Reader) (*Frame, error) {\n+    var header [1]byte\n+    if _, err := io.ReadFull(r, header[:]); err != nil {\n+        return nil, err\n+    }\n+    f := &Frame{Size:header[0]}\n+    if _, err := io.ReadFull(r, f.Bytes()); err != nil {\n+        return nil, err\n+    }\n+    return f, nil\n+}\n--- a/film/player.go\n+++ b/film/player.go\n@@ -24,3 +24,18 @@\n type Sink interface {\n     Show([]byte) error\n }\n+\n+func Play(r io.Reader, output Sink) error {\n+    for {\n+        frame, err := readFrame(r)\n+        if err == io.EOF {\n+            return nil\n+        }\n+        if err != nil {\n+            return err\n+        }\n+        if err := output.Show(frame.Bytes()); err != nil {\n+            return err\n+        }\n+    }\n+}\n--- a/film/player_test.go\n+++ b/film/player_test.go\n@@ -63,6 +63,21 @@\n type recorder struct { frames [][]byte }\n \n func (r *recorder) Show(p []byte) error {\n     r.frames = append(r.frames, p)\n     return nil\n }\n+\n+func TestReadParts(t *testing.T) {\n+    parts := io.MultiReader(\n+        bytes.NewReader([]byte{3}),\n+        bytes.NewReader([]byte{4, 5, 6}),\n+    )\n+    dst := new(recorder)\n+    if err := Play(parts, dst); err != nil {\n+        t.Fatal(err)\n+    }\n+    want := [][]byte{{4, 5, 6}}\n+    if !reflect.DeepEqual(dst.frames, want) {\n+        t.Fatal(dst.frames)\n+    }\n+}\n",
+      "defects": [
+        {"file": "film/format.go", "line": 33, "kind": "error_handling"},
+        {"file": "film/player_test.go", "line": 73, "kind": "tests"}
+      ]
+    },
+    {
+      "id": "atlas",
+      "role": "reviewer",
+      "language": "js",
+      "skill": "review",
+      "size": "large",
+      "task": "When a user selects a region, fetch its map and display its legend. Keep the previous map until the newest selection succeeds. Only the current selection may update the status or report an error. A repeated selection is a new request, and requests can settle in any order.",
+      "diff": "--- a/atlas/source.js\n+++ b/atlas/source.js\n@@ -29,3 +29,12 @@\n export function endpoint(region) {\n   return \"maps/\" + encodeURIComponent(region) + \".json\";\n }\n+\n+export async function load(region, request) {\n+  const response = await request(endpoint(region));\n+  if (!response.ok) {\n+    throw new Error(\"Map unavailable\");\n+  }\n+  const {image, keys} = await response.json();\n+  return {region, image, keys};\n+}\n--- a/atlas/view.js\n+++ b/atlas/view.js\n@@ -42,5 +42,15 @@\n function label(key) {\n   const item = document.createElement(\"li\");\n   item.textContent = key;\n   return item;\n }\n+\n+export function render(view, map) {\n+  view.image.src = map.image;\n+  view.image.alt = map.region;\n+  view.legend.replaceChildren(...map.keys.map(label));\n+}\n+\n+export function status(view, text) {\n+  view.state.textContent = text;\n+}\n--- a/atlas/control.js\n+++ b/atlas/control.js\n@@ -18,6 +18,18 @@\n import {load} from \"./source.js\";\n import {render, status} from \"./view.js\";\n-\n-export async function select(view, region, request) {\n-  render(view, await load(region, request));\n+\n+export function controller(view, request) {\n+  let current;\n+  return async function select(region) {\n+    current = region;\n+    status(view, \"Loading\");\n+    try {\n+      const map = await load(region, request);\n+      if (current !== region) return;\n+      render(view, map);\n+      status(view, \"Ready\");\n+    } catch (err) {\n+      if (current === region) status(view, err.message);\n+    }\n+  };\n }\n",
+      "defects": [
+        {"file": "atlas/control.js", "line": 24, "kind": "concurrency"}
+      ]
+    },
+    {
+      "id": "fountain",
+      "role": "reviewer",
+      "language": "js",
+      "skill": "review",
+      "size": "large",
+      "task": "Add a shared cache of water-quality results for the active sampling round. Concurrent requests for a station should share one fetch. Keys are pairs of city and station strings. A failed fetch must be retryable. Clearing a round starts a fresh cache, even with older fetches in flight.",
+      "diff": "--- a/water/provider.js\n+++ b/water/provider.js\n@@ -20,3 +20,8 @@\n export function stationKey(city, station) {\n   return JSON.stringify([city, station]);\n }\n+\n+export async function read(source, city, station) {\n+  const rows = await source.samples(city, station);\n+  return Object.freeze(rows.map(row => row.ph));\n+}\n--- a/water/cache.js\n+++ b/water/cache.js\n@@ -11,7 +11,21 @@\n export class Round {\n   values = new Map();\n \n   clear() {\n     this.values.clear();\n   }\n+\n+  get(key, fetch) {\n+    if (this.values.has(key)) {\n+      return this.values.get(key);\n+    }\n+    const pending = Promise.resolve().then(fetch);\n+    this.values.set(key, pending);\n+    pending.catch(() => {\n+      if (this.values.get(key) === pending) {\n+        this.values.delete(key);\n+      }\n+    });\n+    return pending;\n+  }\n }\n--- a/water/panel.js\n+++ b/water/panel.js\n@@ -27,7 +27,21 @@\n import {Round} from \"./cache.js\";\n-import {stationKey} from \"./provider.js\";\n+import {stationKey, read} from \"./provider.js\";\n \n export function panel(source) {\n   const round = new Round();\n-  return {reset: () => round.clear()};\n+  function samples(city, station) {\n+    const key = stationKey(city, station);\n+    return round.get(key, () => read(source, city, station));\n+  }\n+\n+  async function latest(city, station) {\n+    const values = await samples(city, station);\n+    return values.at(-1) ?? null;\n+  }\n+\n+  return {\n+    reset: () => round.clear(),\n+    samples,\n+    latest\n+  };\n }\n",
+      "defects": []
+    },
+    {
+      "id": "lantern",
+      "role": "reviewer",
+      "language": "js",
+      "skill": "review",
+      "size": "large",
+      "task": "Support compressed festival itineraries in the client. A program contains one stage per slot. Transport represents a run as a stage code followed by its repeat count. Each code is an uppercase letter, each count a positive safe integer. There are at most 200 slots in the week. Preserve order across day boundaries. Add a round-trip test that covers repeated and changing stages.",
+      "diff": "--- a/festival/encode.js\n+++ b/festival/encode.js\n@@ -14,3 +14,17 @@\n export function slot(stage) {\n   return stage.code;\n }\n+\n+export function encode(stages) {\n+  const runs = [];\n+  for (const stage of stages) {\n+    const code = slot(stage);\n+    const previous = runs.at(-1);\n+    if (previous && previous[0] === code) {\n+      previous[1]++;\n+    } else {\n+      runs.push([code, 1]);\n+    }\n+  }\n+  return runs;\n+}\n--- a/festival/decode.js\n+++ b/festival/decode.js\n@@ -31,3 +31,21 @@\n export function stage(code) {\n   return {code};\n }\n+\n+export function decode(runs) {\n+  const stages = [];\n+  for (const [code, count] of runs) {\n+    for (let i = 0; i < count; i++) {\n+      stages.push(stage(code));\n+    }\n+  }\n+  return stages;\n+}\n+\n+export function week(days) {\n+  const program = [];\n+  for (const day of days) {\n+    program.unshift(...decode(day));\n+  }\n+  return program;\n+}\n--- a/festival/program.test.js\n+++ b/festival/program.test.js\n@@ -14,4 +14,15 @@\n import assert from \"node:assert/strict\";\n import test from \"node:test\";\n import {encode} from \"./encode.js\";\n-import {stage} from \"./decode.js\";\n+import {decode, stage} from \"./decode.js\";\n+\n+function roundTrip(codes) {\n+  const input = codes.map(stage);\n+  const output = decode(encode(input));\n+  assert.deepEqual(output, input);\n+}\n+\n+test(\"stage timetable\", () => {\n+  roundTrip([\"A\", \"B\", \"A\"]);\n+  roundTrip([]);\n+});\n",
+      "defects": [
+        {"file": "festival/decode.js", "line": 48, "kind": "logic"},
+        {"file": "festival/program.test.js", "line": 26, "kind": "tests"}
+      ]
+    },
+    {
+      "id": "papertrail",
+      "role": "reviewer",
+      "language": "js",
+      "skill": "review",
+      "size": "large",
+      "task": "Allow editors to download a public digest of revision records. The export must include the visible title and author handle, with no internal audit details. The in-memory history is also used to render the editor timeline and must be unchanged. The history contains at most 100 items, appended in chronological order. For a positive limit, newest revisions come first in the digest.",
+      "diff": "--- a/history/model.js\n+++ b/history/model.js\n@@ -20,8 +20,13 @@\n export function revision(input, user, clock) {\n   return {\n     title: input.title,\n     author: {handle: user.handle, auditId: user.id},\n     created: clock(),\n     internal: input.note\n   };\n }\n+\n+export function publicFields(row) {\n+  const {title, author} = row;\n+  return {title, author};\n+}\n--- a/history/store.js\n+++ b/history/store.js\n@@ -36,11 +36,16 @@\n export class Store {\n   rows = [];\n \n   append(row) {\n     this.rows.push(row);\n   }\n \n   chronological() {\n     return this.rows;\n   }\n+\n+  recent(limit) {\n+    const ordered = this.chronological();\n+    return ordered.reverse().slice(0, limit);\n+  }\n }\n--- a/history/export.js\n+++ b/history/export.js\n@@ -13,5 +13,15 @@\n import {revision} from \"./model.js\";\n+import {publicFields} from \"./model.js\";\n \n export function record(store, input, user) {\n   store.append(revision(input, user, Date.now));\n }\n+\n+export function digest(store, limit) {\n+  const rows = store.recent(limit);\n+  const body = rows.map(publicFields);\n+  return JSON.stringify({\n+    count: body.length,\n+    revisions: body\n+  });\n+}\n",
+      "defects": [
+        {"file": "history/model.js", "line": 31, "kind": "security"},
+        {"file": "history/store.js", "line": 49, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "gallery",
+      "role": "reviewer",
+      "language": "c",
+      "skill": "review",
+      "size": "large",
+      "task": "Add thumbnail cropping for an image whose rows can have padding. Return a borrowed rectangular view. Reject rectangles outside the visible image. Dimensions and coordinates are between 0 and 4096, and crop width and height are positive. Test a padded source with a crop spanning two rows.",
+      "diff": "--- a/img/view.h\n+++ b/img/view.h\n@@ -11,10 +11,17 @@\n typedef struct {\n     unsigned char *pixels;\n     size_t width;\n     size_t height;\n     size_t stride;\n } Image;\n \n static inline unsigned char *row(Image img, size_t y) {\n     return img.pixels + y * img.stride;\n }\n+\n+typedef struct {\n+    size_t x, y;\n+    size_t width, height;\n+} Region;\n+\n+bool crop(Image source, Region area, Image *out);\n--- a/img/crop.c\n+++ b/img/crop.c\n@@ -29,3 +29,20 @@\n static bool visible(Image img, size_t x, size_t y) {\n     return x < img.width && y < img.height;\n }\n+\n+static bool fits(Image img, Region r) {\n+    size_t right = r.x + r.width - 1;\n+    size_t bottom = r.y + r.height - 1;\n+    return visible(img, right, bottom);\n+}\n+\n+bool crop(Image source, Region area, Image *out) {\n+    if (!fits(source, area)) return false;\n+    *out = (Image){\n+        .pixels = row(source, area.y) + area.x,\n+        .width = area.width,\n+        .height = area.height,\n+        .stride = area.width\n+    };\n+    return true;\n+}\n--- a/img/test_crop.c\n+++ b/img/test_crop.c\n@@ -65,7 +65,21 @@\n static void check_pixel(Image img, size_t y, unsigned char value) {\n     assert(row(img, y)[0] == value);\n }\n+\n+static void test_patch(void) {\n+    unsigned char pixels[] = {\n+        11, 12, 13, 0,\n+        21, 22, 23, 0\n+    };\n+    Image source = {pixels, 3, 2, 4};\n+    Region area = {1, 0, 2, 2};\n+    Image patch;\n+    assert(crop(source, area, &patch));\n+    check_pixel(patch, 0, 12);\n+    check_pixel(patch, 1, 22);\n+}\n \n int main(void) {\n+    test_patch();\n     return 0;\n }\n",
+      "defects": [
+        {"file": "img/crop.c", "line": 45, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "recital",
+      "role": "reviewer",
+      "language": "c",
+      "skill": "review",
+      "size": "large",
+      "task": "Introduce a note pool for a single-threaded audio engine. Allocating a note returns a handle with a positive slot, or an all-zero handle when full. Releasing a handle makes the slot available for reuse. A stale handle must never stop a newer note. Voices start zero-initialized. Generation counters cannot wrap in a session.",
+      "diff": "--- a/synth/notes.h\n+++ b/synth/notes.h\n@@ -21,5 +21,14 @@\n enum { VOICES = 16 };\n typedef struct {\n     bool playing;\n     unsigned pitch;\n+    uint32_t generation;\n } Voice;\n+\n+typedef struct {\n+    unsigned slot;\n+    uint32_t generation;\n+} Handle;\n+\n+Handle start(Voice bank[VOICES], unsigned pitch);\n+bool stop(Voice bank[VOICES], Handle h);\n--- a/synth/start.c\n+++ b/synth/start.c\n@@ -40,4 +40,15 @@\n static void attack(Voice *v, unsigned pitch) {\n     v->pitch = pitch;\n     v->playing = true;\n }\n+\n+Handle start(Voice bank[VOICES], unsigned pitch) {\n+    for (unsigned i = 0; i < VOICES; ++i) {\n+        Voice *v = &bank[i];\n+        if (v->playing) continue;\n+        ++v->generation;\n+        attack(v, pitch);\n+        return (Handle){i + 1, v->generation};\n+    }\n+    return (Handle){0};\n+}\n--- a/synth/release.c\n+++ b/synth/release.c\n@@ -17,3 +17,13 @@\n static void silence(Voice *v) {\n     *v = (Voice){0};\n }\n+\n+bool stop(Voice bank[VOICES], Handle h) {\n+    if (!h.slot || h.slot > VOICES) return false;\n+    Voice *v = &bank[h.slot - 1];\n+    if (!v->playing || v->generation != h.generation) {\n+        return false;\n+    }\n+    silence(v);\n+    return true;\n+}\n",
+      "defects": [
+        {"file": "synth/release.c", "line": 27, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "canopy",
+      "role": "reviewer",
+      "language": "c",
+      "skill": "review",
+      "size": "large",
+      "task": "Implement a depth-first traversal of a nursery tree, writing one label per node to a caller-owned stream. Child iterators own a scratch buffer. Always release iterators that opened successfully. Stop and return false on allocation or output failure. The tree is shallow and immutable.",
+      "diff": "--- a/trees/tree.h\n+++ b/trees/tree.h\n@@ -29,5 +29,15 @@\n typedef struct node {\n     const char *name;\n     struct node **children;\n     size_t count;\n } Node;\n+\n+typedef struct {\n+    Node *parent;\n+    size_t offset;\n+    char *scratch;\n+} Cursor;\n+\n+bool begin(Cursor *c, Node *n);\n+Node *advance(Cursor *c);\n+void finish(Cursor *c);\n--- a/trees/cursor.c\n+++ b/trees/cursor.c\n@@ -12,3 +12,19 @@\n static char *workspace(void) {\n     return malloc(256);\n }\n+\n+bool begin(Cursor *c, Node *n) {\n+    *c = (Cursor){n, 0, workspace()};\n+    return c->scratch != NULL;\n+}\n+\n+Node *advance(Cursor *c) {\n+    if (c->offset == c->parent->count) return NULL;\n+    Node *next = c->parent->children[c->offset++];\n+    trace_child(c->scratch, next);\n+    return next;\n+}\n+\n+void finish(Cursor *c) {\n+    free(c->scratch);\n+}\n--- a/trees/export.c\n+++ b/trees/export.c\n@@ -83,7 +83,15 @@\n static bool label(FILE *out, const Node *node) {\n     return fprintf(out, \"%s\\n\", node->name) >= 0;\n }\n \n bool write_tree(FILE *out, Node *root) {\n-    return label(out, root);\n+    if (!label(out, root)) return false;\n+    Cursor iter;\n+    if (!begin(&iter, root)) return true;\n+    Node *child;\n+    while ((child = advance(&iter)) != NULL) {\n+        if (!write_tree(out, child)) return false;\n+    }\n+    finish(&iter);\n+    return true;\n }\n",
+      "defects": [
+        {"file": "trees/export.c", "line": 90, "kind": "error_handling"},
+        {"file": "trees/export.c", "line": 93, "kind": "resource_leak"}
+      ]
+    },
+    {
+      "id": "watermark",
+      "role": "reviewer",
+      "language": "c",
+      "skill": "review",
+      "size": "large",
+      "task": "Extend the telemetry ring with read-only access to samples by age. Age zero denotes the most recent sample. A query outside the retained history must fail. Add a test that reads across the wrap and rejects the first unavailable age.",
+      "diff": "--- a/meter/ring.h\n+++ b/meter/ring.h\n@@ -8,7 +8,12 @@\n enum { CAP = 4 };\n typedef struct {\n     int sample[CAP];\n     size_t next, used;\n } Ring;\n \n void push(Ring *r, int value);\n+bool recent(const Ring *r, size_t age, int *out);\n+\n+static inline bool full(const Ring *r) {\n+    return r->used == CAP;\n+}\n--- a/meter/ring.c\n+++ b/meter/ring.c\n@@ -14,5 +14,12 @@\n void push(Ring *r, int value) {\n     r->sample[r->next] = value;\n     r->next = (r->next + 1) % CAP;\n-    if (r->used < CAP) ++r->used;\n+    if (!full(r)) ++r->used;\n }\n+\n+bool recent(const Ring *r, size_t age, int *out) {\n+    if (age >= r->used) return false;\n+    size_t slot = (r->next + CAP - 1 - age) % CAP;\n+    *out = r->sample[slot];\n+    return true;\n+}\n--- a/meter/check.c\n+++ b/meter/check.c\n@@ -46,8 +46,21 @@\n static void load(Ring *r, int count) {\n     for (int i = 1; i <= count; ++i) push(r, i);\n }\n+\n+static void history(void) {\n+    Ring r = {0};\n+    load(&r, 6);\n+    int value;\n+    assert(full(&r));\n+    for (size_t age = 0; age < CAP; ++age) {\n+        assert(recent(&r, age, &value));\n+        assert(value == 6 - (int)age);\n+    }\n+    assert(!recent(&r, CAP, &value));\n+}\n \n int main(void) {\n     startup();\n+    history();\n     return 0;\n }\n",
+      "defects": []
+    },
+    {
+      "id": "weekend",
+      "role": "reviewer",
+      "language": "shell",
+      "skill": "review",
+      "size": "large",
+      "task": "Bash with default options. Make the daily weather report process all seven days, logging errors and returning failure if any day failed. Each fetch must run once. Tests must check the final status and the number of fetches when a midweek fetch fails. Functions from the other scripts are already sourced.",
+      "diff": "--- a/weather/day.sh\n+++ b/weather/day.sh\n@@ -14,7 +14,13 @@\n fetch() {\n     station_read \"$1\"\n }\n \n-forecast() {\n-    fetch \"$1\"\n+forecast() {\n+    local day=$1 result\n+    if result=$(fetch \"$day\"); then\n+        printf '%s %s\\n' \"$day\" \"$result\"\n+    else\n+        printf 'unavailable %s\\n' \"$day\" >&2\n+        return 1\n+    fi\n }\n--- a/weather/week.sh\n+++ b/weather/week.sh\n@@ -27,5 +27,13 @@\n weekdays=(mon tue wed thu fri sat sun)\n \n-report() {\n-    forecast \"${weekdays[0]}\"\n+report() {\n+    local day rc=0\n+    for day in \"${weekdays[@]}\"; do\n+        if forecast \"$day\"; then\n+            rc=0\n+        else\n+            rc=1\n+        fi\n+    done\n+    return \"$rc\"\n }\n--- a/weather/test.sh\n+++ b/weather/test.sh\n@@ -61,3 +61,18 @@\n check() {\n     [[ $1 == \"$2\" ]] || exit 1\n }\n+\n+test_week() (\n+    local calls=0 rc=0\n+    fetch() {\n+        ((calls += 1))\n+        [[ $1 != wed ]] || return 1\n+        printf 'clear\\n'\n+    }\n+\n+    report || rc=$?\n+    check \"$rc\" 1\n+    check \"$calls\" 7\n+)\n+\n+test_week\n",
+      "defects": [
+        {"file": "weather/week.sh", "line": 33, "kind": "error_handling"},
+        {"file": "weather/test.sh", "line": 68, "kind": "tests"}
+      ]
+    },
+    {
+      "id": "monorail",
+      "role": "reviewer",
+      "language": "shell",
+      "skill": "review",
+      "size": "large",
+      "task": "Bash with default options. Process a readable newline-terminated route list on standard input. Run the map program once per enabled route, feeding it only that route's shape data from the matching file. Route names are alphanumeric. Report the first failure to the caller.",
+      "diff": "--- a/rail/plan.sh\n+++ b/rail/plan.sh\n@@ -25,3 +25,13 @@\n enabled() {\n     [[ $1 != spare ]]\n }\n+\n+read_plan() {\n+    local route\n+    while IFS= read -r route; do\n+        if enabled \"$route\"; then\n+            draw \"$route\" || return $?\n+        fi\n+    done\n+    return 0\n+}\n--- a/rail/map.sh\n+++ b/rail/map.sh\n@@ -33,7 +33,10 @@\n shape_file() {\n     printf 'shapes/%s.dat\\n' \"$1\"\n }\n \n-draw() {\n-    map_route \"$1\" < \"$(shape_file \"$1\")\"\n+draw() {\n+    local file\n+    file=$(shape_file \"$1\") || return $?\n+    [[ -r $file ]] || return 2\n+    render \"$1\" 3< \"$file\"\n }\n--- a/rail/render.sh\n+++ b/rail/render.sh\n@@ -13,3 +13,13 @@\n map_route() {\n     mapper --name \"$1\" --input stdin\n }\n+\n+render() {\n+    local route=$1\n+    printf 'drawing %s\\n' \"$route\" >&2\n+    if map_route \"$route\"; then\n+        printf 'ready %s\\n' \"$route\"\n+    else\n+        return 1\n+    fi\n+}\n",
+      "defects": [
+        {"file": "rail/map.sh", "line": 41, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "shutters",
+      "role": "reviewer",
+      "language": "shell",
+      "skill": "review",
+      "size": "large",
+      "task": "Bash with default options. Run each photo shoot under an exclusive lock directory and clean up after both success and ordinary failure. A competing instance must not affect the active shoot. Subject IDs are lowercase alphanumeric. Parent directories exist, and only lock contention can prevent directory creation. Functions are sourced together.",
+      "diff": "--- a/shoot/locks.sh\n+++ b/shoot/locks.sh\n@@ -19,3 +19,11 @@\n lock_name() {\n     printf 'locks/%s.busy\\n' \"$1\"\n }\n+\n+claim() {\n+    mkdir -- \"$1\" 2>&1\n+}\n+\n+release() {\n+    rmdir -- \"$1\"\n+}\n--- a/shoot/session.sh\n+++ b/shoot/session.sh\n@@ -31,7 +31,11 @@\n capture() {\n     camera --subject \"$1\"\n }\n \n-session() {\n-    capture \"$1\"\n+session() (\n+    local dir\n+    dir=$(lock_name \"$1\") || return 1\n+    trap 'release \"$dir\"' EXIT\n+    claim \"$dir\" || return 75\n+    capture \"$1\"\n-}\n+)\n--- a/shoot/batch.sh\n+++ b/shoot/batch.sh\n@@ -28,3 +28,15 @@\n valid_id() {\n     [[ $1 =~ ^[a-z0-9]+$ ]]\n }\n+\n+batch() {\n+    local id\n+    for id in \"$@\"; do\n+        if ! valid_id \"$id\"; then\n+            printf 'invalid subject\\n' >&2\n+            return 2\n+        fi\n+        session \"$id\" || return $?\n+    done\n+    return 0\n+}\n",
+      "defects": [
+        {"file": "shoot/session.sh", "line": 38, "kind": "concurrency"}
+      ]
+    },
+    {
+      "id": "rainfall",
+      "role": "reviewer",
+      "language": "rust",
+      "skill": "review",
+      "size": "large",
+      "task": "Add a minute summary to the rain gauge. Each comma-separated line has an unsigned 32-bit minute, an unsigned 16-bit station and an f64 reading. Measurements have unique station IDs within each minute and arrive in arbitrary order. Print stations in ascending numeric order. Record the number of skipped malformed readings and include the final minute even if it has only one station. All valid readings are finite.",
+      "diff": "--- a/gauge/read.rs\n+++ b/gauge/read.rs\n@@ -26,5 +26,18 @@\n pub struct Reading {\n     pub minute: u32,\n     pub station: u16,\n     pub mm: f64,\n }\n+\n+pub fn parse(line: &str) -> Option<Reading> {\n+    let mut fields = line.split(',');\n+    let reading = Reading {\n+        minute: fields.next()?.parse().ok()?,\n+        station: fields.next()?.parse().ok()?,\n+        mm: fields.next()?.parse().ok()?,\n+    };\n+    if fields.next().is_some() || !reading.mm.is_finite() {\n+        return None;\n+    }\n+    Some(reading)\n+}\n--- a/gauge/report.rs\n+++ b/gauge/report.rs\n@@ -42,7 +42,25 @@\n use std::collections::BTreeMap;\n use crate::read::Reading;\n \n #[derive(Default)]\n pub struct Report {\n-    pub rows: Vec<Reading>,\n+    rows: BTreeMap<u32, BTreeMap<String, f64>>,\n+    pub skipped: usize,\n }\n+\n+impl Report {\n+    pub fn record(&mut self, value: Reading) {\n+        let stations = self.rows.entry(value.minute).or_default();\n+        stations.insert(value.station.to_string(), value.mm);\n+    }\n+\n+    pub fn lines(&self) -> Vec<String> {\n+        let mut output = Vec::new();\n+        for (minute, stations) in &self.rows {\n+            for (id, mm) in stations {\n+                output.push(format!(\"{minute} {id} {mm}\"));\n+            }\n+        }\n+        output\n+    }\n+}\n--- a/gauge/import.rs\n+++ b/gauge/import.rs\n@@ -18,8 +18,13 @@\n use crate::report::Report;\n use crate::read::parse;\n \n pub fn load(text: &str) -> Report {\n     let mut report = Report::default();\n-    report.rows.extend(text.lines().filter_map(parse));\n+    for row in text.lines() {\n+        match parse(row) {\n+            Some(v) => report.record(v),\n+            None => report.skipped += 1,\n+        }\n+    }\n     report\n }\n",
+      "defects": [
+        {"file": "gauge/report.rs", "line": 54, "kind": "logic"}
+      ]
+    },
+    {
+      "id": "backstage",
+      "role": "reviewer",
+      "language": "rust",
+      "skill": "review",
+      "size": "large",
+      "task": "Add a command to move a performer between two distinct stages, callable by several threads at once, including moves in opposite directions. A successful move must be atomic. Reject an absent performer or a full destination. Each performer starts on exactly one stage. Locks are never poisoned.",
+      "diff": "--- a/show/stage.rs\n+++ b/show/stage.rs\n@@ -37,4 +37,18 @@\n pub struct Stage {\n     pub capacity: usize,\n     pub cast: Vec<u32>,\n }\n+\n+impl Stage {\n+    pub fn has_room(&self) -> bool {\n+        self.cast.len() < self.capacity\n+    }\n+\n+    pub fn remove(&mut self, id: u32) -> bool {\n+        if let Some(i) = self.cast.iter().position(|&p| p == id) {\n+            self.cast.swap_remove(i);\n+            return true;\n+        }\n+        false\n+    }\n+}\n--- a/show/venue.rs\n+++ b/show/venue.rs\n@@ -22,6 +22,21 @@\n use crate::stage::Stage;\n use std::sync::Mutex;\n \n pub struct Venue {\n     pub stages: Vec<Mutex<Stage>>,\n }\n+\n+impl Venue {\n+    pub fn transfer(&self, from: usize, to: usize, id: u32) -> bool {\n+        if from == to { return false; }\n+        let Some(src) = self.stages.get(from) else { return false };\n+        let Some(dst) = self.stages.get(to) else { return false };\n+        let mut a = src.lock().unwrap();\n+        let mut b = dst.lock().unwrap();\n+        if !b.has_room() || !a.remove(id) {\n+            return false;\n+        }\n+        b.cast.push(id);\n+        true\n+    }\n+}\n--- a/show/command.rs\n+++ b/show/command.rs\n@@ -64,11 +64,15 @@\n use crate::venue::Venue;\n \n pub enum Command {\n     List,\n+    Move { performer: u32, origin: usize, target: usize },\n }\n \n pub fn run(cmd: Command, venue: &Venue) -> bool {\n     match cmd {\n         Command::List => list(venue),\n+        Command::Move { performer, origin, target } => {\n+            venue.transfer(origin, target, performer)\n+        }\n     }\n }\n",
+      "defects": [
+        {"file": "show/venue.rs", "line": 35, "kind": "concurrency"}
+      ]
+    },
+    {
+      "id": "lockers",
+      "role": "reviewer",
+      "language": "rust",
+      "skill": "review",
+      "size": "large",
+      "task": "Add a bulk collection endpoint for parcel lockers. Check each parcel against the caller's depot and recipient ID. Preserve request order, including repeated IDs. Return None if any parcel is missing or inaccessible. Test both types of access denial.",
+      "diff": "--- a/parcel/model.rs\n+++ b/parcel/model.rs\n@@ -16,10 +16,20 @@\n pub struct Parcel {\n     pub depot: u32,\n     pub recipient: u32,\n     pub shelf: u16,\n }\n \n pub struct Visitor {\n     pub depot: u32,\n     pub id: u32,\n }\n+\n+impl Parcel {\n+    pub fn visible(&self, who: &Visitor) -> bool {\n+        self.depot == who.depot && self.recipient == who.id\n+    }\n+\n+    pub fn location(&self) -> String {\n+        format!(\"{}-{}\", self.depot, self.shelf)\n+    }\n+}\n--- a/parcel/query.rs\n+++ b/parcel/query.rs\n@@ -39,4 +39,17 @@\n use crate::model::{Parcel, Visitor};\n use std::collections::HashMap;\n \n pub type Index = HashMap<u64, Parcel>;\n+\n+pub fn collect(index: &Index, who: &Visitor, ids: &[u64]) -> Option<Vec<String>> {\n+    let mut locations = Vec::with_capacity(ids.len());\n+    for id in ids {\n+        let parcel = index.get(id)?;\n+        if parcel.depot != who.depot {\n+            return None;\n+        }\n+        locations.push(parcel.location());\n+    }\n+    locations.dedup();\n+    Some(locations)\n+}\n--- a/parcel/check.rs\n+++ b/parcel/check.rs\n@@ -74,6 +74,17 @@\n use crate::model::{Parcel, Visitor};\n-use crate::query::Index;\n+use crate::query::{Index, collect};\n \n fn fixture() -> Index {\n     Index::from([(120, Parcel {depot: 5, recipient: 9, shelf: 3})])\n }\n+\n+#[test]\n+fn access() {\n+    let parcels = fixture();\n+    for visitor in [\n+        Visitor {depot: 2, id: 9},\n+        Visitor {depot: 3, id: 8},\n+    ] {\n+        assert!(collect(&parcels, &visitor, &[120]).is_none());\n+    }\n+}\n",
+      "defects": [
+        {"file": "parcel/query.rs", "line": 48, "kind": "security"},
+        {"file": "parcel/query.rs", "line": 53, "kind": "logic"},
+        {"file": "parcel/check.rs", "line": 86, "kind": "tests"}
+      ]
+    },
+    {
+      "id": "margins",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "large",
+      "task": "Introduce a transactional proofreading pass. Save edits only when every change succeeds. Roll back and propagate any exception, including a commit failure. Always return the connection to the pool. The pool lends an open transaction, and rollback and release never fail. Add a regression test for a rejected edit after one accepted edit.",
+      "diff": "--- a/proof/session.py\n+++ b/proof/session.py\n@@ -19,5 +19,17 @@\n from contextlib import contextmanager\n \n \n def borrow(pool):\n     return pool.acquire(transaction=True)\n+\n+\n+@contextmanager\n+def draft(pool):\n+    conn = borrow(pool)\n+    try:\n+        yield conn\n+        conn.commit()\n+    except BaseException:\n+        conn.rollback()\n+    finally:\n+        pool.release(conn)\n--- a/proof/edits.py\n+++ b/proof/edits.py\n@@ -42,7 +42,16 @@\n-from .session import borrow\n+from .session import draft\n \n \n def replace(conn, edit):\n     if not conn.matches(edit):\n         raise ValueError(edit.page)\n     conn.update(edit)\n+\n+\n+def apply(pool, changes):\n+    pages = set()\n+    with draft(pool) as conn:\n+        for change in changes:\n+            replace(conn, change)\n+            pages.add(change.page)\n+    return sorted(pages)\n--- a/proof/test_edits.py\n+++ b/proof/test_edits.py\n@@ -16,11 +16,20 @@\n import pytest\n from .edits import apply\n from .fixtures import ledger, correction\n \n \n def valid(page):\n     return correction(page, expected=\"ink\", replacement=\"pen\")\n \n \n def invalid(page):\n     return correction(page, expected=\"oil\", replacement=\"salt\")\n+\n+\n+def test_reject():\n+    pool = ledger({1: \"ink\", 2: \"ink\"})\n+    changes = [invalid(2), valid(1)]\n+    with pytest.raises(ValueError):\n+        apply(pool, changes)\n+    assert pool.read(1) == \"ink\"\n+    assert pool.read(2) == \"ink\"\n",
+      "defects": [
+        {"file": "proof/session.py", "line": 32, "kind": "error_handling"},
+        {"file": "proof/test_edits.py", "line": 31, "kind": "tests"}
+      ]
+    },
+    {
+      "id": "radiogram",
+      "role": "reviewer",
+      "language": "python",
+      "skill": "review",
+      "size": "large",
+      "task": "Add message batches to a spool. For a positive batch limit, service the highest numeric priority first, keeping insertion order on ties. Retry temporary failures in the next batch with the original priority, and pass permanent failures to the dead-letter sink. Messages have unique sequence numbers assigned in increasing order on insertion. Delivery failures are DeliveryError instances. Sink operations cannot fail.",
+      "diff": "--- a/outbox/model.py\n+++ b/outbox/model.py\n@@ -28,8 +28,19 @@\n from dataclasses import dataclass\n \n \n @dataclass(frozen=True)\n class Message:\n     body: str\n     priority: int\n     sequence: int\n+\n+    def key(self):\n+        return (-self.priority, self.sequence)\n+\n+\n+class DeliveryError(Exception):\n+    pass\n+\n+\n+class Temporary(DeliveryError):\n+    pass\n--- a/outbox/spool.py\n+++ b/outbox/spool.py\n@@ -32,6 +32,15 @@\n class Spool:\n     def __init__(self):\n         self.items = []\n \n     def put(self, message):\n         self.items.append(message)\n+\n+    def batch(self, limit):\n+        self.items.sort(key=lambda item: item.key())\n+        selected = self.items[:limit]\n+        del self.items[:limit]\n+        return selected\n+\n+    def restore(self, messages):\n+        self.items.extend(messages)\n--- a/outbox/send.py\n+++ b/outbox/send.py\n@@ -18,5 +18,22 @@\n from .spool import Spool\n+from .model import DeliveryError, Temporary\n \n \n def pending(queue: Spool):\n     return len(queue.items)\n+\n+\n+def deliver(queue, transport, dead, limit):\n+    retry = []\n+    sent = 0\n+    for message in queue.batch(limit):\n+        try:\n+            transport.send(message.body)\n+        except DeliveryError:\n+            dead.put(message)\n+        except Temporary:\n+            retry.append(message)\n+        else:\n+            sent += 1\n+    queue.restore(retry)\n+    return sent\n",
+      "defects": [
+        {"file": "outbox/send.py", "line": 32, "kind": "error_handling"}
       ]
     }
   ]

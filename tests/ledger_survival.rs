@@ -1,13 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-LEDGER landing split and survival on temporary git repos (git only).
+//! Landing split and survival on temporary git repos (git only).
 use aeon::ledger::{db, survival};
 use chrono::NaiveDate;
 use rusqlite::{Connection, params};
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{fs, path::Path, process::Command};
 
 fn git(repo: &Path, date: &str, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -63,10 +59,8 @@ const Y: [&str; 3] = [
 /// 01-20: Y's two lines are copied to src/c.rs, the test file is deleted
 /// (day 30: 3 + 2 + 2 = 7 code, 0 test). 03-01: src/b.rs is deleted
 /// (day 90: 4 code). Hand counts.
-fn fixture(name: &str) -> (PathBuf, String) {
-    let repo = std::env::temp_dir().join(format!("aeon-survival-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&repo);
-    fs::create_dir_all(&repo).unwrap();
+fn fixture(name: &str) -> (aeon::scratch::Scratch, String) {
+    let repo = aeon::scratch::test_dir(&format!("survival-{name}"));
     git(&repo, "2020-01-01T12:00:00Z", &["init", "-q", "-b", "main"]);
     write(&repo, "src/a.rs", &["fn base() {}", "fn other() {}"]);
     commit(&repo, "2020-01-01T12:00:00Z");
@@ -181,7 +175,13 @@ fn survival_matches_hand_counts_with_moved_and_copied_lines() {
     let (repo, landed) = fixture("hand");
     let short = &landed[..7];
     let mut conn = ledger(&[("r1", None, short), ("r2", None, "deadbeef")]);
-    let s = survival::update(&mut conn, std::slice::from_ref(&repo), date("2020-12-31")).unwrap();
+    let s = survival::update_with(
+        &mut conn,
+        std::slice::from_ref(&repo),
+        date("2020-12-31"),
+        Default::default(),
+    )
+    .unwrap();
     assert_eq!(
         s,
         survival::Summary {
@@ -219,7 +219,7 @@ fn survival_matches_hand_counts_with_moved_and_copied_lines() {
 fn survival_is_incremental_and_waits_for_due_dates() {
     let (repo, landed) = fixture("incr");
     let mut conn = ledger(&[("r1", Some(repo.to_str().unwrap()), &landed)]);
-    let s = survival::update(&mut conn, &[], date("2020-01-15")).unwrap();
+    let s = survival::update_with(&mut conn, &[], date("2020-01-15"), Default::default()).unwrap();
     assert_eq!(
         s,
         survival::Summary {
@@ -230,12 +230,12 @@ fn survival_is_incremental_and_waits_for_due_dates() {
             ..Default::default()
         }
     );
-    let s = survival::update(&mut conn, &[], date("2020-01-15")).unwrap();
+    let s = survival::update_with(&mut conn, &[], date("2020-01-15"), Default::default()).unwrap();
     assert_eq!(s.checks, 0);
     // A stored check is never redone: a changed value stays.
     conn.execute("UPDATE survival SET lines_alive = 99 WHERE days = 7", [])
         .unwrap();
-    let s = survival::update(&mut conn, &[], date("2020-12-31")).unwrap();
+    let s = survival::update_with(&mut conn, &[], date("2020-12-31"), Default::default()).unwrap();
     assert_eq!(
         s,
         survival::Summary {
@@ -283,9 +283,7 @@ fn test_path_rules() {
 #[test]
 fn rebuild_carries_survival_over() {
     let (repo, landed) = fixture("carry");
-    let root =
-        std::env::temp_dir().join(format!("aeon-survival-carry-root-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = aeon::scratch::test_dir("survival-carry-root");
     fs::create_dir_all(aeon::store::ledger_dir(&root)).unwrap();
     let short = &landed[..10];
     fs::write(
@@ -298,7 +296,7 @@ fn rebuild_carries_survival_over() {
     .unwrap();
     db::build(&root).unwrap();
     let mut conn = Connection::open(aeon::store::ledger_db(&root)).unwrap();
-    let s = survival::update(&mut conn, &[], date("2020-12-31")).unwrap();
+    let s = survival::update_with(&mut conn, &[], date("2020-12-31"), Default::default()).unwrap();
     assert_eq!(s.checks, 4);
     let before = survival_rows(&conn);
     drop(conn);
@@ -313,7 +311,7 @@ fn rebuild_carries_survival_over() {
         )
         .unwrap();
     assert_eq!(split, (landed.clone(), 2, 6));
-    let s = survival::update(&mut conn, &[], date("2020-12-31")).unwrap();
+    let s = survival::update_with(&mut conn, &[], date("2020-12-31"), Default::default()).unwrap();
     assert_eq!(s.checks, 0);
     // Without an old records.db nothing is carried.
     drop(conn);
@@ -331,9 +329,7 @@ fn rebuild_carries_survival_over() {
 /// is `skipped` in the landing row.
 #[test]
 fn non_source_paths_are_skipped_not_blamed() {
-    let repo = std::env::temp_dir().join(format!("aeon-survival-skip-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&repo);
-    fs::create_dir_all(&repo).unwrap();
+    let repo = aeon::scratch::test_dir("survival-skip");
     let d = "2020-01-01T12:00:00Z";
     git(&repo, d, &["init", "-q", "-b", "main"]);
     write(&repo, "README", &["r"]);
@@ -362,10 +358,8 @@ fn non_source_paths_are_skipped_not_blamed() {
             skipped: 3 + 2 + 1 + 1 + 40_000
         }
     );
-    let a = survival::alive(&repo, &landed, &landed).unwrap();
-    assert_eq!(a, survival::Alive { test: 1, code: 2 });
     let mut conn = ledger(&[("r1", Some(repo.to_str().unwrap()), &landed)]);
-    survival::update(&mut conn, &[], date("2020-01-02")).unwrap();
+    survival::update_with(&mut conn, &[], date("2020-01-02"), Default::default()).unwrap();
     let row: (i64, i64, i64) = conn
         .query_row(
             "SELECT test_lines, code_lines, skipped FROM landing",
@@ -374,6 +368,9 @@ fn non_source_paths_are_skipped_not_blamed() {
         )
         .unwrap();
     assert_eq!(row, (1, 2, 40_007));
+    let sql = "SELECT test_alive, code_alive FROM survival";
+    let alive = conn.query_row(sql, [], |r| Ok((r.get(0)?, r.get(1)?)));
+    assert_eq!(alive.unwrap(), (1, 2));
     for p in [
         "logs/x.rs",
         "a/brief/b.md",
@@ -390,10 +387,8 @@ fn non_source_paths_are_skipped_not_blamed() {
     }
 }
 
-fn simple_repo(name: &str, date_s: &str) -> (PathBuf, String) {
-    let repo = std::env::temp_dir().join(format!("aeon-survival-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&repo);
-    fs::create_dir_all(&repo).unwrap();
+fn simple_repo(name: &str, date_s: &str) -> (aeon::scratch::Scratch, String) {
+    let repo = aeon::scratch::test_dir(&format!("survival-{name}"));
     git(&repo, date_s, &["init", "-q", "-b", "main"]);
     write(&repo, "src/a.rs", &[&format!("fn {name}() {{}}")]);
     let c = commit(&repo, date_s);
@@ -415,7 +410,8 @@ fn index_resolves_once_per_repo() {
         ("r3", None, "abcdef12"),
     ]);
     let repos = vec![one.clone(), two.clone()];
-    let s = survival::update(&mut conn, &repos, date("2020-01-01")).unwrap();
+    let s =
+        survival::update_with(&mut conn, &repos, date("2020-01-01"), Default::default()).unwrap();
     assert_eq!((s.indexed, s.unresolved, s.landings), (2, 1, 3));
     let got: Vec<(String, String)> = conn
         .prepare("SELECT repo, commit_id FROM landing WHERE run_id IN ('r1','r2') ORDER BY run_id")
@@ -427,7 +423,8 @@ fn index_resolves_once_per_repo() {
     let t = two.to_string_lossy().into_owned();
     assert_eq!(got, vec![(t.clone(), c2.clone()), (t.clone(), c2b.clone())]);
     // Unchanged HEADs: nothing is re-indexed.
-    let s = survival::update(&mut conn, &repos, date("2020-01-01")).unwrap();
+    let s =
+        survival::update_with(&mut conn, &repos, date("2020-01-01"), Default::default()).unwrap();
     assert_eq!(s.indexed, 0);
     // A new commit in one repo re-indexes that repo only.
     write(&one, "src/c.rs", &["fn c() {}"]);
@@ -437,7 +434,8 @@ fn index_resolves_once_per_repo() {
         params![&c1[..10]],
     )
     .unwrap();
-    let s = survival::update(&mut conn, &repos, date("2020-01-01")).unwrap();
+    let s =
+        survival::update_with(&mut conn, &repos, date("2020-01-01"), Default::default()).unwrap();
     assert_eq!(s.indexed, 1);
     let r4: String = conn
         .query_row("SELECT repo FROM landing WHERE run_id = 'r4'", [], |r| {

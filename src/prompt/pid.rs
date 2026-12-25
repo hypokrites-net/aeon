@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-PROMPT scaffolding controller (T623, reworked T661).
+//! How much a prompt spells out for an agent, set from its real runs.
 //! Per agent·model a gentle loop holds a setpoint: a target landed rate
 //! (default 0.7, a floor) or the ledger's L/10¢. Only *judged* runs count
 //! (a final outcome: landed, failed, rejected, dropped, superseded, done;
@@ -14,17 +14,18 @@
 //! interval excludes the setpoint (and the PID push reaches `STEP_AT`):
 //! below it = more scaffolding; above it = less, only when the lower level
 //! is not known to cost more per landed run (0.7 is a floor, not a target).
-//! The output is a scaffolding level 0-10, mapped in one table ([`LEVELS`])
-//! to template settings and so to a tier. The loop is frozen during a tune
+//! The output is a scaffolding level 0-10, which picks a tier and so a
+//! template ([`tier_for_level`]). The loop is frozen during a tune
 //! probation; `prompt set --level N [--model M]` freezes it (per model with
 //! `--model`) until `--clear`.
 
 use super::ab;
 use super::compile::tier_for_level;
+use crate::names::agent_name;
+use crate::profile::runs;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
 
 pub const DEFAULT_SETPOINT: f64 = 0.7;
@@ -44,109 +45,9 @@ pub const I_MAX: f64 = 0.6;
 pub const STEP_AT: f64 = 0.5;
 pub const MAX_LEVEL: u8 = 10;
 
-/// Controller gains for one agent·model.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Gains {
-    pub kp: f64,
-    pub ki: f64,
-    pub kd: f64,
-}
-
-impl Default for Gains {
-    fn default() -> Self {
-        Gains {
-            kp: KP,
-            ki: KI,
-            kd: KD,
-        }
-    }
-}
-
-impl Gains {
-    fn coefficient(v: &Value) -> Option<f64> {
-        v.as_f64().filter(|x| x.is_finite() && *x >= 0.0)
-    }
-
-    /// Parse partial overrides, filling individual gaps with defaults.
-    pub fn from_json(v: &Value) -> Gains {
-        Gains {
-            kp: Self::coefficient(&v["kp"]).unwrap_or(KP),
-            ki: Self::coefficient(&v["ki"]).unwrap_or(KI),
-            kd: Self::coefficient(&v["kd"]).unwrap_or(KD),
-        }
-    }
-
-    /// Stored calibrations must be complete. The current tuner also writes
-    /// a per-model map at agent level and a flat snapshot under tune.gains.
-    fn stored(a: &Value, model: &str) -> Result<Self, &'static str> {
-        let (v, path) = if let Some(v) = a["tune"]["gains"].get(model) {
-            (v, "tune.gains")
-        } else if let Some(v) = a["gains"].get(model) {
-            (v, "gains")
-        } else {
-            return Ok(Self::default());
-        };
-        Ok(Self {
-            kp: Self::coefficient(&v["kp"]).ok_or(path)?,
-            ki: Self::coefficient(&v["ki"]).ok_or(path)?,
-            kd: Self::coefficient(&v["kd"]).ok_or(path)?,
-        })
-    }
-
-    pub fn to_json(self) -> Value {
-        json!({"kp": self.kp, "ki": self.ki, "kd": self.kd})
-    }
-}
-
-/// What a level means for the compiled prompt.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Settings {
-    pub scope: &'static str,
-    pub code_included: bool,
-    pub example: bool,
-    pub edit_format: &'static str,
-    pub reasoning_budget: &'static str,
-    pub task_size: &'static str,
-}
-
-const fn s(
-    scope: &'static str,
-    code_included: bool,
-    example: bool,
-    edit_format: &'static str,
-    reasoning_budget: &'static str,
-    task_size: &'static str,
-) -> Settings {
-    Settings {
-        scope,
-        code_included,
-        example,
-        edit_format,
-        reasoning_budget,
-        task_size,
-    }
-}
-
-/// The one level table: 0 = the bare brief, 10 = most scaffolding.
-pub const LEVELS: [Settings; 11] = [
-    s("repo", false, false, "free", "low", "large"),
-    s("repo", false, false, "free", "medium", "large"),
-    s("module", false, false, "free", "medium", "large"),
-    s("module", false, false, "diff", "medium", "medium"),
-    s("module", true, false, "diff", "medium", "medium"),
-    s("file", true, false, "diff", "medium", "medium"),
-    s("file", true, true, "diff", "high", "medium"),
-    s("file", true, true, "search-replace", "high", "small"),
-    s("function", true, true, "search-replace", "high", "small"),
-    s("function", true, true, "whole-function", "high", "small"),
-    s("function", true, true, "whole-function", "max", "small"),
-];
-
-pub fn settings_json(level: u8) -> Value {
-    let x = LEVELS[usize::from(level.min(MAX_LEVEL))];
-    json!({"level": level, "tier": tier_for_level(level).name(), "scope": x.scope,
-           "code_included": x.code_included, "example": x.example, "edit_format": x.edit_format,
-           "reasoning_budget": x.reasoning_budget, "task_size": x.task_size})
+/// The gains as `prompt tune-step` and the profile print them.
+pub(crate) fn gains() -> Value {
+    json!({"kp": KP, "ki": KI, "kd": KD})
 }
 
 /// Outcomes that judge a run for good. Anything else (`held`, a run still
@@ -191,104 +92,43 @@ pub fn judged_runs(events: &[Value]) -> Runs {
 /// weighted lines alive, from `ledger::report::alive_by_run`) replaces a
 /// landing's outcome lines when present.
 pub fn judged_runs_with(events: &[Value], alive: &BTreeMap<String, f64>) -> Runs {
-    #[derive(Default)]
-    struct R {
-        agent: String,
-        model: String,
-        start: String,
-        end: String,
-        finished: bool,
-        result: Option<String>,
-        out_lines: Option<f64>,
-        end_lines: f64,
-        usd: Option<f64>,
-        scope: Option<String>,
-        level: Option<u8>,
-    }
-    let mut by: BTreeMap<String, R> = BTreeMap::new();
-    for e in events {
-        let Some(id) = e.get("run_id").and_then(Value::as_str) else {
-            continue;
-        };
-        let r = by.entry(id.to_owned()).or_default();
-        let s = |k: &str| e.get(k).and_then(Value::as_str).map(str::to_owned);
-        let n = |k: &str| e.get(k).and_then(Value::as_f64);
-        match s("event").as_deref().unwrap_or("") {
-            ev @ ("start" | "end") => {
-                if let Some(a) = s("agent") {
-                    r.agent = a;
-                }
-                if let Some(m) = s("model") {
-                    r.model = m;
-                }
-                if let Some(c) = s("prompt_class")
-                    && let Some(sc) = c.split('/').nth(1)
-                {
-                    r.scope = Some(sc.to_owned());
-                }
-                let lv = e.get("prompt_level").and_then(|v| {
-                    v.as_u64()
-                        .or_else(|| v.as_str().and_then(|x| x.parse().ok()))
-                });
-                if let Some(l) = lv {
-                    r.level = Some(l.min(u64::from(MAX_LEVEL)) as u8);
-                }
-                if ev == "start" {
-                    r.start = s("ts").unwrap_or_default();
-                } else {
-                    r.finished = true;
-                    r.end = s("ts").unwrap_or_default();
-                    r.usd = n("usd");
-                    r.end_lines =
-                        n("lines_added").unwrap_or(0.0) + n("lines_deleted").unwrap_or(0.0);
-                }
-            }
-            "outcome" => {
-                if let Some(x) = s("result") {
-                    r.result = Some(x);
-                }
-                r.out_lines = match (n("code_lines"), n("test_lines")) {
-                    (Some(c), Some(t)) if c + t > 0.0 => {
-                        Some(c + crate::ledger::report::TEST_WEIGHT * t)
-                    }
-                    _ => n("landed_added")
-                        .zip(n("landed_removed"))
-                        .map(|(a, d)| a + d)
-                        .or(r.out_lines),
-                };
-            }
-            _ => {}
-        }
-    }
     let mut out: Runs = BTreeMap::new();
-    for (id, r) in by {
-        let Some(result) = r.result.filter(|x| FINAL.contains(&x.as_str())) else {
+    for (id, r) in runs::join(events) {
+        let Some(result) = r.result.as_deref().filter(|x| FINAL.contains(x)) else {
             continue;
         };
-        if !r.finished || r.agent.is_empty() {
+        if !r.finished || r.text("agent").is_empty() {
             continue;
         }
         let landed = result == "landed";
         let lines = if landed {
-            alive
-                .get(&id)
-                .copied()
-                .or(r.out_lines)
-                .unwrap_or(r.end_lines)
+            alive.get(&id).copied().unwrap_or_else(|| r.lines())
         } else {
             0.0
         };
-        let start = if r.start.is_empty() { r.end } else { r.start };
-        out.entry((crate::report::hourly::agent_name(&r.agent), r.model))
+        let level = r.field("prompt_level");
+        let level = level
+            .as_u64()
+            .or_else(|| level.as_str().and_then(|x| x.parse().ok()));
+        out.entry((r.agent(), r.text("model").to_owned()))
             .or_default()
             .push(Run {
-                id,
-                start,
+                start: if r.started.is_empty() {
+                    r.ended.clone()
+                } else {
+                    r.started.clone()
+                },
                 landed,
                 lines,
                 usd: r.usd,
-                scope: r.scope.unwrap_or_else(|| "?".into()),
-                level: r.level,
+                scope: r
+                    .text("prompt_class")
+                    .split('/')
+                    .nth(1)
+                    .unwrap_or("?")
+                    .to_owned(),
+                level: level.map(|l| l.min(u64::from(MAX_LEVEL)) as u8),
+                id,
             });
     }
     for list in out.values_mut() {
@@ -353,10 +193,10 @@ pub fn measure(win: &[&Run], all: &[Run], metric: Metric) -> Measure {
     match metric {
         Metric::Landed => {
             let p = stratified_rate(win, all);
-            let k = (p * n as f64).round() as u32;
+            let k = (p * n as f64).round() as u64;
             Measure {
                 value: Some(p),
-                ci: Some(crate::profile::wilson(k, n as u32)),
+                ci: Some(crate::profile::wilson(k, n as u64)),
             }
         }
         Metric::LinesPerDime => {
@@ -419,7 +259,7 @@ pub struct Pid {
 impl Default for Pid {
     fn default() -> Self {
         Pid {
-            // No data = T3 (A1-PROMPT): the most scaffolding tier's start.
+            // No data = T3: the most scaffolding tier's start.
             level: 8,
             integral: 0.0,
             prev_error: None,
@@ -485,14 +325,7 @@ impl Pid {
 
     /// One decision on `list` (the agent·model's judged runs): see the
     /// module notes. A change restarts the window at `now`.
-    pub fn step(
-        &mut self,
-        list: &[Run],
-        metric: Metric,
-        setpoint: f64,
-        g: Gains,
-        now: &str,
-    ) -> Decision {
+    pub fn step(&mut self, list: &[Run], metric: Metric, setpoint: f64, now: &str) -> Decision {
         let old = self.level;
         let win = window(list, &self.since, old);
         let mut dec = Decision {
@@ -561,9 +394,9 @@ impl Pid {
             self.integral = (self.integral + e).clamp(-I_MAX, I_MAX);
         }
         dec.error = error;
-        dec.p = g.kp * e;
-        dec.i = g.ki * self.integral;
-        dec.d = g.kd * (e - self.prev_error.unwrap_or(e));
+        dec.p = KP * e;
+        dec.i = KI * self.integral;
+        dec.d = KD * (e - self.prev_error.unwrap_or(e));
         self.prev_error = Some(e);
         let u = dec.p + dec.i + dec.d;
         let mut dir: i8 = if pinned || e == 0.0 {
@@ -624,15 +457,7 @@ pub struct Tune<'a> {
 }
 
 fn append_event(root: &Path, ev: &Value) -> io::Result<()> {
-    let path = root.join(ab::EVENTS);
-    if let Some(d) = path.parent() {
-        fs::create_dir_all(d)?;
-    }
-    let mut f = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-    writeln!(f, "{}", serde_json::to_string(ev)?)
+    crate::chain::append_value(root, crate::chain::Log::Prompt, ev)
 }
 
 /// Weighted lines alive per landing run from ROOT/records.db (read only);
@@ -677,7 +502,7 @@ pub fn tune_step(root: &Path, t: &Tune) -> io::Result<Value> {
 pub fn tune_step_on(root: &Path, runs: &Runs, t: &Tune) -> io::Result<Value> {
     let _state_lock = ab::lock_state(root)?;
     let mut state = ab::load_state(root)?;
-    let want = t.agent.map(crate::report::hourly::agent_name);
+    let want = t.agent.map(agent_name);
     let mut rows = Vec::new();
     let mut events = Vec::new();
     for ((agent, model), list) in runs {
@@ -711,14 +536,8 @@ pub fn tune_step_on(root: &Path, runs: &Runs, t: &Tune) -> io::Result<Value> {
             rows.push(row);
             continue;
         }
-        let gains = Gains::stored(a, model).unwrap_or_else(|path| {
-            row["warning"] = json!(format!(
-                "Malformed agents.{agent}.{path}.{model}, using default PID gains"
-            ));
-            Gains::default()
-        });
-        let st = pid.step(list, t.metric, t.setpoint, gains, t.now);
-        row["gains"] = gains.to_json();
+        let st = pid.step(list, t.metric, t.setpoint, t.now);
+        row["gains"] = gains();
         row["window"] = json!(st.n);
         row["measured"] = json!(st.measure.value);
         row["ci95"] = json!(st.measure.ci.map(|(l, h)| [l, h]));
@@ -726,7 +545,6 @@ pub fn tune_step_on(root: &Path, runs: &Runs, t: &Tune) -> io::Result<Value> {
         row["terms"] = json!({"p": st.p, "i": st.i, "d": st.d});
         row["old"] = json!(st.old);
         row["level"] = json!(st.new);
-        row["settings"] = settings_json(st.new);
         row["action"] = json!(st.action);
         row["why"] = json!(st.why);
         if st.new != st.old {
@@ -735,10 +553,7 @@ pub fn tune_step_on(root: &Path, runs: &Runs, t: &Tune) -> io::Result<Value> {
                             "p": st.p, "i": st.i, "d": st.d, "n": st.n,
                             "ci95": row["ci95"], "metric": t.metric.name(),
                             "setpoint": t.setpoint, "measured": st.measure.value});
-            if !a["history"].is_array() {
-                a["history"] = json!([]);
-            }
-            a["history"].as_array_mut().unwrap().push(ev.clone());
+            ab::push_history(a, ev.clone());
             events.push(ev);
         }
         a["pid"][model] = pid.to_json();
@@ -756,14 +571,14 @@ pub fn tune_step_on(root: &Path, runs: &Runs, t: &Tune) -> io::Result<Value> {
     )
 }
 
-/// Current levels for the brief's Profiles slide: each agent·model's level,
+/// Current levels for the hourly report: each agent·model's level,
 /// tier, frozen flag and newest `prompt_level` change.
 pub fn levels(root: &Path) -> Value {
     let state = ab::load_state(root).unwrap_or_else(|_| json!({}));
     let mut out = Vec::new();
     for (agent, a) in state["agents"].as_object().into_iter().flatten() {
         let frozen = a["level_frozen"].as_bool().unwrap_or(false);
-        // T660: the tier of the prompt last sent (null = advisory, none sent),
+        // The tier of the prompt last sent (null = advisory, none sent),
         // not the tier the level maps to.
         let dispatched = a["dispatched_tier"].clone();
         let last = |model: &str| {

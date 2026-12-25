@@ -9,7 +9,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-mod aider;
 mod claude;
 pub(crate) mod claude_live;
 mod codex;
@@ -18,19 +17,16 @@ mod deepseek;
 mod gemini_ag;
 mod gemini_cli;
 pub(crate) mod turn;
+pub(crate) mod words;
 pub use gemini_ag::GeminiAg;
 pub use gemini_cli::GeminiCli;
 mod grok;
 pub(crate) mod grok_bot;
-pub use aider::Aider;
 pub use claude::Claude;
 pub(crate) use claude::counters as claude_usage;
 pub use codex::Codex;
-pub(crate) use codex::log_usage as codex_usage;
 pub use deepseek::DeepSeek;
-pub(crate) use deepseek::parse_turn as aider_turn;
 pub use grok::Grok;
-pub(crate) use grok::log_usage as grok_usage;
 
 /// Tokens (total, output) the CLI's own session files recorded for runs
 /// that started within [start, end]: how a calibration attempt's spend is
@@ -95,7 +91,7 @@ pub(crate) fn quota_time(value: &Value) -> Option<String> {
     } else {
         value.as_str()?.parse::<DateTime<Utc>>().ok()?
     };
-    Some(time.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
+    Some(crate::clock::nanos(time))
 }
 
 pub(crate) fn quota_tail(mut file: fs::File, mut visit: impl FnMut(&[u8])) -> io::Result<()> {
@@ -263,9 +259,8 @@ impl Session {
             session["usage"]["cost_usd"] = field(cost);
         }
         if let Some(span) = &self.span {
-            let format = |t: DateTime<Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
-            session["start"] = field(span.start.map(format));
-            session["end"] = field(span.end.map(format));
+            session["start"] = field(span.start.map(crate::clock::exact));
+            session["end"] = field(span.end.map(crate::clock::exact));
         }
         session
     }

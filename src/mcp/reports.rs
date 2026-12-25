@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-REPORTS over MCP (T597): the `report` and `report_list` tools and the
+//! Reports over MCP: the `report` and `report_list` tools and the
 //! resources report://NAME/today/json, report://NAME/DATE/json and
-//! report://NAME/DATE/html, and report://NAME/today/html (T601). Dated
+//! report://NAME/DATE/html, and report://NAME/today/html. Dated
 //! resources are the files `aeon report NAME build` wrote; today/json is
-//! computed on each read; today/html is the HTML built for today (Pacific),
+//! computed on each read; today/html is the HTML built for today,
 //! or -32002 when none is built yet.
 //!
-//! A built file is read only up to [`MAX_BUILT`] bytes (T1315). A built file
+//! A built file is read only up to [`MAX_BUILT`] bytes. A built file
 //! that is over that bound, not UTF-8 or not a regular file is its own error
 //! naming the report and day (resources: -32603; the tool: `isError`), never
 //! "not found" and never a silent recompute. Only a missing file counts as
@@ -92,7 +92,7 @@ pub fn resources(root: &Path) -> Vec<Value> {
             json!({"uri": format!("report://{n}/today/json"), "name": format!("{n} today"),
                         "mimeType": "application/json"}),
         );
-        if build::file(root, n, today(), "html").is_file() {
+        if build::file(root, n, crate::clock::today(), "html").is_file() {
             out.push(json!({"uri": format!("report://{n}/today/html"),
                             "name": format!("{n} today html"), "mimeType": "text/html"}));
         }
@@ -110,15 +110,8 @@ fn not_found(uri: &str) -> (i64, String) {
     (RESOURCE_NOT_FOUND, format!("resource not found: {uri}"))
 }
 
-/// Today, as the reports count days (Pacific).
-fn today() -> NaiveDate {
-    crate::brief::pacific(chrono::DateTime::<chrono::Utc>::from(
-        std::time::SystemTime::now(),
-    ))
-}
-
 pub fn read(root: &Path, uri: &str) -> Reply {
-    read_on(root, uri, today())
+    read_on(root, uri, crate::clock::today())
 }
 
 /// [`read`] with `today` given.
@@ -144,7 +137,7 @@ pub fn read_on(root: &Path, uri: &str, today: NaiveDate) -> Reply {
     let text = if *day == "today" && *ext == "html" {
         served(today)?
     } else if *day == "today" {
-        r.data(root, None)
+        report::data(r.as_ref(), root, None)
             .map_err(|e| (RESOURCE_NOT_FOUND, format!("{uri}: {e}")))?
             .to_string()
     } else {
@@ -174,7 +167,7 @@ pub fn tool(root: &Path, args: &Map<String, Value>) -> Reply {
         "json" => match day.map(|d| built(d, "json")).transpose() {
             Err(e) => return tool_error(e),
             Ok(Some(Some(t))) => t.trim_end().to_string(),
-            Ok(_) => match r.data(root, day) {
+            Ok(_) => match report::data(r.as_ref(), root, day) {
                 Ok(v) => v.to_string(),
                 Err(e) => return tool_error(e.to_string()),
             },
@@ -186,8 +179,7 @@ pub fn tool(root: &Path, args: &Map<String, Value>) -> Reply {
                     day.map_or("today".into(), |d| d.to_string())
                 ))
             };
-            let data = r
-                .data(root, day)
+            let data = report::data(r.as_ref(), root, day)
                 .map_err(|e| bad(format!("report {name}: {e}")))?;
             let date = build::date_of(&data, day);
             match built(date, "html") {
@@ -206,28 +198,12 @@ pub fn tool(root: &Path, args: &Map<String, Value>) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
-    struct Root(PathBuf);
-
-    impl Drop for Root {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    struct Root(crate::scratch::Scratch);
 
     impl Root {
         fn new(label: &str) -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "aeon-mcp-reports-{label}-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            fs::create_dir(&path).unwrap();
-            Self(path)
+            Self(crate::scratch::test_dir(&format!("mcp-reports-{label}")))
         }
 
         fn write(&self, day: NaiveDate, ext: &str, contents: &str) {
@@ -385,7 +361,7 @@ mod tests {
         };
         assert!(!offered(&root));
         // Tomorrow too, in case midnight passes in between.
-        let day = today();
+        let day = crate::clock::today();
         root.write(day.pred_opt().unwrap(), "html", "old");
         assert!(!offered(&root));
         root.write(day, "html", "page");

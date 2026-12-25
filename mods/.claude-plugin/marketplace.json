@@ -1,0 +1,12 @@
+{
+  "name": "aeon",
+  "description": "What Aeon adds to Claude Code",
+  "owner": { "name": "Aeon" },
+  "plugins": [
+    {
+      "name": "aeon-usage",
+      "source": "./aeon-usage",
+      "description": "Hands Claude's plan usage to Aeon"
+    }
+  ]
+}

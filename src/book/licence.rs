@@ -93,428 +93,161 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn allow_contains_permissive_ids() {
-        for id in [
-            "MIT",
-            "Apache-2.0",
-            "0BSD",
-            "Unlicense",
-            "CC0-1.0",
-            "Zlib",
-            "ISC",
+    fn a_licence_text_is_judged_by_its_words_and_its_id() {
+        let clean = "Clean text with no forbidden words.";
+        for (text, spdx, expected) in [
+            ("", "MIT", "missing"),
+            ("   \n\t  ", "MIT", "missing"),
+            ("For research use only.", "MIT", "research-only"),
+            ("RESEARCH USE ONLY", "MIT", "research-only"),
+            ("This is non-commercial software.", "MIT", "NC"),
+            ("Non-Commercial", "MIT", "NC"),
+            ("noncommercial license applies.", "MIT", "NC"),
+            ("Licensed under BSD-nc terms.", "MIT", "NC"),
+            ("You must share-alike any derivatives.", "MIT", "SA"),
+            ("ShareAlike", "MIT", "SA"),
+            ("This is CC-BY-SA-4.0.", "MIT", "SA"),
+            ("Affero General Public License.", "MIT", "AGPL"),
+            ("AFFERO", "MIT", "AGPL"),
+            ("distributed under agpl-3.0", "MIT", "AGPL"),
+            ("GNU Lesser General Public License v3.", "MIT", "LGPL"),
+            ("lgpl-2.1 applies here", "MIT", "LGPL"),
+            ("GNU General Public License v2.", "MIT", "GPL"),
+            ("gpl-3.0-only", "MIT", "GPL"),
+            ("Mozilla Public License 2.0.", "MIT", "MPL"),
+            ("mpl-2.0 terms", "MIT", "MPL"),
+            ("SIL Open Font License 1.1.", "MIT", "OFL"),
+            ("ofl-1.1 applies", "MIT", "OFL"),
+            ("Permission is hereby granted, free of charge.", "MIT", ""),
+            ("Licensed under the Apache License, Version 2.0.", "Apache-2.0", ""),
+            ("Permission to use, copy, modify, and/or distribute this software.", "0BSD", ""),
+            ("Permission to use, copy, modify, and distribute this software.", "ISC", ""),
+            ("CC0 1.0 Universal", "CC0-1.0", ""),
+            ("This software is provided 'as-is', without any warranty.", "Zlib", ""),
+            ("Free and unencumbered software in the public domain.", "Unlicense", ""),
+            ("Between the Python Software Foundation and you.", "PSF-2.0", ""),
+            ("You are free to share and adapt this material.", "CC-BY-4.0", ""),
+            ("Redistribution and use in source and binary forms.", "BSD-2-Clause", ""),
+            ("Neither the name of the copyright holder may be used.", "BSD-3-Clause", ""),
+            (clean, "WTFPL", "disallowed WTFPL"),
+            (clean, "GPL-3.0", "disallowed GPL-3.0"),
+            (clean, "LGPL-2.1", "disallowed LGPL-2.1"),
+            (clean, "AGPL-3.0", "disallowed AGPL-3.0"),
+            (clean, "MPL-2.0", "disallowed MPL-2.0"),
+            (clean, "OFL-1.1", "disallowed OFL-1.1"),
+            // The words are looked at before the header.
+            ("SPDX-License-Identifier: GPL-3.0\nClean.", "MIT", "GPL"),
+            ("SPDX-License-Identifier: WTFPL\nClean.", "MIT", "disallowed MIT"),
+            ("SPDX-License-Identifier: MIT\nClean.", "MIT", ""),
         ] {
-            assert!(ALLOW.contains(&id), "{id} should be in ALLOW");
+            let got = verdict(text, spdx).err().unwrap_or_default();
+            assert_eq!(got, expected, "{spdx}: {text:?}");
         }
     }
 
     #[test]
-    fn allow_excludes_copyleft() {
-        for id in ["GPL-3.0", "LGPL-2.1", "AGPL-3.0", "MPL-2.0", "OFL-1.1"] {
-            assert!(!ALLOW.contains(&id), "{id} must not be in ALLOW");
+    fn a_task_needs_an_allowed_project_and_its_pinned_licence() {
+        let plain = |spdx, licence| json!({"spdx": spdx, "licence": licence, "bundled": false});
+        let defects = |licence| json!({"id": "defects4j", "spdx": "MIT", "licence": licence});
+        let bundled = |upstream| json!({"spdx": "MIT", "licence": "LICENSE", "bundled": true, "upstream": upstream});
+        let pinned = bundled(
+            json!({"foo/bar": {"abc123": {"licence": "LICENSE", "spdx": "MIT"}}}),
+        );
+        let row = |repo, project, commit| json!({"repo": repo, "project": project, "base_commit": commit});
+        let mit = Some("Permission is hereby granted, free of charge.");
+        for (case, source, row, text, expected) in [
+            (
+                "a refused project",
+                plain("MIT", "LICENSE"),
+                row("pylint-dev/pylint", "", "abc"),
+                None,
+                Err("pylint-dev"),
+            ),
+            (
+                "a refused project in other case",
+                plain("MIT", "LICENSE"),
+                row("Pylint-Dev/PyLint", "", "abc"),
+                None,
+                Err("pylint-dev"),
+            ),
+            (
+                "Chart as the project",
+                defects("LICENSE"),
+                row("some/repo", "Chart", "abc"),
+                None,
+                Err("Chart"),
+            ),
+            (
+                "Chart as the repository",
+                defects("LICENSE"),
+                row("chart", "", "abc"),
+                None,
+                Err("Chart"),
+            ),
+            (
+                "another Defects4J project",
+                defects("LICENSE.txt"),
+                row("other/repo", "Lang", "abc"),
+                None,
+                Ok(("MIT", "LICENSE.txt")),
+            ),
+            (
+                "one licence for the source",
+                plain("Apache-2.0", "NOTICE"),
+                row("foo/bar", "", "def"),
+                None,
+                Ok(("Apache-2.0", "NOTICE")),
+            ),
+            (
+                "no word about bundling",
+                json!({"spdx": "ISC", "licence": "COPYING"}),
+                row("foo/bar", "", "def"),
+                None,
+                Ok(("ISC", "COPYING")),
+            ),
+            (
+                "bundled without a repository",
+                bundled(json!({})),
+                row("", "", "abc123"),
+                None,
+                Err("missing repository pin"),
+            ),
+            (
+                "bundled without a commit",
+                bundled(json!({})),
+                row("foo/bar", "", ""),
+                None,
+                Err("missing repository pin"),
+            ),
+            (
+                "bundled and pinned",
+                pinned.clone(),
+                row("foo/bar", "", "abc123"),
+                mit,
+                Ok(("MIT", "LICENSE")),
+            ),
+            (
+                "a pinned text that is not there",
+                pinned.clone(),
+                row("foo/bar", "", "abc123"),
+                None,
+                Err("missing"),
+            ),
+            (
+                "a pinned text with forbidden words",
+                pinned,
+                row("foo/bar", "", "abc123"),
+                Some("GNU General Public License version 3."),
+                Err("GPL"),
+            ),
+        ] {
+            let files: BTreeMap<_, _> = text
+                .map(|t: &str| ("LICENSE".to_string(), t.as_bytes().to_vec()))
+                .into_iter()
+                .collect();
+            let got = gate(&source, &row, &files);
+            let got = got.as_ref().map(|(a, b)| (*a, *b)).map_err(String::as_str);
+            assert_eq!(got, expected, "{case}");
         }
-    }
-
-    #[test]
-    fn verdict_empty_text_is_missing() {
-        assert_eq!(verdict("", "MIT").unwrap_err(), "missing");
-    }
-
-    #[test]
-    fn verdict_whitespace_only_is_missing() {
-        assert_eq!(verdict("   \n\t  ", "MIT").unwrap_err(), "missing");
-    }
-
-    #[test]
-    fn verdict_rejects_research_only() {
-        assert_eq!(
-            verdict("For research use only.", "MIT").unwrap_err(),
-            "research-only"
-        );
-    }
-
-    #[test]
-    fn verdict_rejects_non_commercial() {
-        assert_eq!(
-            verdict("This is non-commercial software.", "MIT").unwrap_err(),
-            "NC"
-        );
-    }
-
-    #[test]
-    fn verdict_rejects_noncommercial_one_word() {
-        assert_eq!(
-            verdict("noncommercial license applies.", "MIT").unwrap_err(),
-            "NC"
-        );
-    }
-
-    #[test]
-    fn verdict_rejects_hyphen_nc() {
-        assert_eq!(
-            verdict("Licensed under BSD-nc terms.", "MIT").unwrap_err(),
-            "NC"
-        );
-    }
-
-    #[test]
-    fn verdict_rejects_sharealike() {
-        assert_eq!(
-            verdict("You must share-alike any derivatives.", "MIT").unwrap_err(),
-            "SA"
-        );
-    }
-
-    #[test]
-    fn verdict_rejects_hyphen_sa() {
-        assert_eq!(verdict("This is CC-BY-SA-4.0.", "MIT").unwrap_err(), "SA");
-    }
-
-    #[test]
-    fn verdict_rejects_affero() {
-        assert_eq!(
-            verdict("Affero General Public License.", "MIT").unwrap_err(),
-            "AGPL"
-        );
-    }
-
-    #[test]
-    fn verdict_rejects_agpl_lowercase() {
-        assert_eq!(
-            verdict("distributed under agpl-3.0", "MIT").unwrap_err(),
-            "AGPL"
-        );
-    }
-
-    #[test]
-    fn verdict_rejects_lesser_gpl() {
-        assert_eq!(
-            verdict("GNU Lesser General Public License v3.", "MIT").unwrap_err(),
-            "LGPL"
-        );
-    }
-
-    #[test]
-    fn verdict_rejects_lgpl_short() {
-        assert_eq!(verdict("lgpl-2.1 applies here", "MIT").unwrap_err(), "LGPL");
-    }
-
-    #[test]
-    fn verdict_rejects_gpl() {
-        assert_eq!(
-            verdict("GNU General Public License v2.", "MIT").unwrap_err(),
-            "GPL"
-        );
-    }
-
-    #[test]
-    fn verdict_rejects_gpl_short() {
-        assert_eq!(verdict("gpl-3.0-only", "MIT").unwrap_err(), "GPL");
-    }
-
-    #[test]
-    fn verdict_rejects_mpl() {
-        assert_eq!(
-            verdict("Mozilla Public License 2.0.", "MIT").unwrap_err(),
-            "MPL"
-        );
-    }
-
-    #[test]
-    fn verdict_rejects_mpl_short() {
-        assert_eq!(verdict("mpl-2.0 terms", "MIT").unwrap_err(), "MPL");
-    }
-
-    #[test]
-    fn verdict_rejects_ofl() {
-        assert_eq!(
-            verdict("SIL Open Font License 1.1.", "MIT").unwrap_err(),
-            "OFL"
-        );
-    }
-
-    #[test]
-    fn verdict_rejects_ofl_short() {
-        assert_eq!(verdict("ofl-1.1 applies", "MIT").unwrap_err(), "OFL");
-    }
-
-    #[test]
-    fn verdict_accepts_mit_text() {
-        let text = "Permission is hereby granted, free of charge, to any person \
-                    obtaining a copy of this software.";
-        assert!(verdict(text, "MIT").is_ok());
-    }
-
-    #[test]
-    fn verdict_accepts_apache_text() {
-        assert!(verdict(
-            "Licensed under the Apache License, Version 2.0.",
-            "Apache-2.0"
-        )
-        .is_ok());
-    }
-
-    #[test]
-    fn verdict_accepts_zero_bsd() {
-        let text = "Permission to use, copy, modify, and/or distribute this \
-                    software for any purpose with or without fee is hereby granted.";
-        assert!(verdict(text, "0BSD").is_ok());
-    }
-
-    #[test]
-    fn verdict_accepts_cc0() {
-        assert!(verdict("CC0 1.0 Universal", "CC0-1.0").is_ok());
-    }
-
-    #[test]
-    fn verdict_accepts_zlib() {
-        let text = "This software is provided 'as-is', without any express or implied warranty.";
-        assert!(verdict(text, "Zlib").is_ok());
-    }
-
-    #[test]
-    fn verdict_accepts_unlicense() {
-        let text = "This is free and unencumbered software released into the public domain.";
-        assert!(verdict(text, "Unlicense").is_ok());
-    }
-
-    #[test]
-    fn verdict_accepts_psf() {
-        let text = "This LICENSE AGREEMENT is between the Python Software Foundation.";
-        assert!(verdict(text, "PSF-2.0").is_ok());
-    }
-
-    #[test]
-    fn verdict_accepts_cc_by() {
-        assert!(verdict(
-            "You are free to share and adapt this material.",
-            "CC-BY-4.0"
-        )
-        .is_ok());
-    }
-
-    #[test]
-    fn verdict_accepts_bsd2() {
-        let text = "Redistribution and use in source and binary forms are permitted.";
-        assert!(verdict(text, "BSD-2-Clause").is_ok());
-    }
-
-    #[test]
-    fn verdict_accepts_bsd3() {
-        let text = "Neither the name of the copyright holder nor the names of its \
-                    contributors may be used to endorse or promote products.";
-        assert!(verdict(text, "BSD-3-Clause").is_ok());
-    }
-
-    #[test]
-    fn verdict_accepts_isc() {
-        let text = "Permission to use, copy, modify, and distribute this software \
-                    for any purpose with or without fee is hereby granted.";
-        assert!(verdict(text, "ISC").is_ok());
-    }
-
-    #[test]
-    fn verdict_rejects_unknown_spdx() {
-        let text = "Some permissive-sounding licence text without forbidden words.";
-        assert_eq!(verdict(text, "WTFPL").unwrap_err(), "disallowed WTFPL");
-    }
-
-    #[test]
-    fn verdict_rejects_gpl_spdx_even_if_text_clean() {
-        let text = "Clean text with no forbidden keywords.";
-        assert_eq!(verdict(text, "GPL-3.0").unwrap_err(), "disallowed GPL-3.0");
-    }
-
-    #[test]
-    fn verdict_rejects_mismatched_spdx_header() {
-        // "GPL-3.0" contains the needle "gpl", so the needle check fires
-        // before the SPDX-header-mismatch check.
-        let text = "SPDX-License-Identifier: GPL-3.0\nSome clean text.";
-        assert_eq!(verdict(text, "MIT").unwrap_err(), "GPL");
-    }
-
-    #[test]
-    fn verdict_rejects_spdx_header_not_in_allow() {
-        // Header mismatch without a forbidden needle in the text.
-        let text = "SPDX-License-Identifier: WTFPL\nPermission is hereby granted.";
-        assert_eq!(verdict(text, "MIT").unwrap_err(), "disallowed MIT");
-    }
-
-    #[test]
-    fn verdict_accepts_matching_spdx_header() {
-        let text = "SPDX-License-Identifier: MIT\nPermission is hereby granted.";
-        assert!(verdict(text, "MIT").is_ok());
-    }
-
-    #[test]
-    fn verdict_accepts_no_spdx_header() {
-        let text = "Permission is hereby granted, free of charge.";
-        assert!(verdict(text, "MIT").is_ok());
-    }
-
-    #[test]
-    fn verdict_needles_are_case_insensitive() {
-        assert_eq!(
-            verdict("RESEARCH USE ONLY", "MIT").unwrap_err(),
-            "research-only"
-        );
-        assert_eq!(verdict("Non-Commercial", "MIT").unwrap_err(), "NC");
-        assert_eq!(verdict("ShareAlike", "MIT").unwrap_err(), "SA");
-        assert_eq!(verdict("AFFERO", "MIT").unwrap_err(), "AGPL");
-    }
-
-    #[test]
-    fn gate_rejects_pylint_dev_repo() {
-        let s = json!({"spdx": "MIT", "licence": "LICENSE", "bundled": false});
-        let row = json!({"repo": "pylint-dev/pylint", "base_commit": "abc"});
-        let files = BTreeMap::new();
-        assert_eq!(gate(&s, &row, &files).unwrap_err(), "pylint-dev");
-    }
-
-    #[test]
-    fn gate_rejects_pylint_dev_case_insensitive() {
-        let s = json!({"spdx": "MIT", "licence": "LICENSE", "bundled": false});
-        let row = json!({"repo": "Pylint-Dev/PyLint", "base_commit": "abc"});
-        let files = BTreeMap::new();
-        assert_eq!(gate(&s, &row, &files).unwrap_err(), "pylint-dev");
-    }
-
-    #[test]
-    fn gate_rejects_defects4j_chart_project() {
-        let s = json!({"id": "defects4j", "spdx": "MIT", "licence": "LICENSE", "bundled": false});
-        let row = json!({"repo": "some/repo", "project": "Chart", "base_commit": "abc"});
-        let files = BTreeMap::new();
-        assert_eq!(gate(&s, &row, &files).unwrap_err(), "Chart");
-    }
-
-    #[test]
-    fn gate_rejects_defects4j_chart_repo_field() {
-        let s = json!({"id": "defects4j", "spdx": "MIT", "licence": "LICENSE", "bundled": false});
-        let row = json!({"repo": "chart", "base_commit": "abc"});
-        let files = BTreeMap::new();
-        assert_eq!(gate(&s, &row, &files).unwrap_err(), "Chart");
-    }
-
-    #[test]
-    fn gate_allows_defects4j_non_chart() {
-        let s =
-            json!({"id": "defects4j", "spdx": "MIT", "licence": "LICENSE.txt", "bundled": false});
-        let row = json!({"repo": "other/repo", "project": "Lang", "base_commit": "abc"});
-        let files = BTreeMap::new();
-        let (spdx, name) = gate(&s, &row, &files).unwrap();
-        assert_eq!(spdx, "MIT");
-        assert_eq!(name, "LICENSE.txt");
-    }
-
-    #[test]
-    fn gate_non_bundled_returns_spdx_and_licence() {
-        let s = json!({"spdx": "Apache-2.0", "licence": "NOTICE", "bundled": false});
-        let row = json!({"repo": "foo/bar", "base_commit": "def"});
-        let files = BTreeMap::new();
-        let (spdx, name) = gate(&s, &row, &files).unwrap();
-        assert_eq!(spdx, "Apache-2.0");
-        assert_eq!(name, "NOTICE");
-    }
-
-    #[test]
-    fn gate_missing_bundled_field_treated_as_non_bundled() {
-        let s = json!({"spdx": "ISC", "licence": "COPYING"});
-        let row = json!({"repo": "foo/bar", "base_commit": "def"});
-        let files = BTreeMap::new();
-        let (spdx, name) = gate(&s, &row, &files).unwrap();
-        assert_eq!(spdx, "ISC");
-        assert_eq!(name, "COPYING");
-    }
-
-    #[test]
-    fn gate_bundled_missing_repo_errors() {
-        let s = json!({"spdx": "MIT", "licence": "LICENSE", "bundled": true, "upstream": {}});
-        let row = json!({"repo": "", "base_commit": "abc123"});
-        let files = BTreeMap::new();
-        assert_eq!(
-            gate(&s, &row, &files).unwrap_err(),
-            "missing repository pin"
-        );
-    }
-
-    #[test]
-    fn gate_bundled_missing_commit_errors() {
-        let s = json!({"spdx": "MIT", "licence": "LICENSE", "bundled": true, "upstream": {}});
-        let row = json!({"repo": "foo/bar", "base_commit": ""});
-        let files = BTreeMap::new();
-        assert_eq!(
-            gate(&s, &row, &files).unwrap_err(),
-            "missing repository pin"
-        );
-    }
-
-    #[test]
-    fn gate_bundled_valid_returns_pin_licence() {
-        let mit_text = "Permission is hereby granted, free of charge, to any person \
-                        obtaining a copy of this software.";
-        let files: BTreeMap<String, Vec<u8>> =
-            [("LICENSE".to_string(), mit_text.as_bytes().to_vec())]
-                .into_iter()
-                .collect();
-        let s = json!({
-            "spdx": "MIT",
-            "licence": "LICENSE",
-            "bundled": true,
-            "upstream": {
-                "foo/bar": {
-                    "abc123": {
-                        "licence": "LICENSE",
-                        "spdx": "MIT"
-                    }
-                }
-            }
-        });
-        let row = json!({"repo": "foo/bar", "base_commit": "abc123"});
-        let (spdx, name) = gate(&s, &row, &files).unwrap();
-        assert_eq!(spdx, "MIT");
-        assert_eq!(name, "LICENSE");
-    }
-
-    #[test]
-    fn gate_bundled_missing_file_in_map() {
-        let files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-        let s = json!({
-            "spdx": "MIT",
-            "licence": "LICENSE",
-            "bundled": true,
-            "upstream": {
-                "foo/bar": {
-                    "abc123": {
-                        "licence": "LICENSE",
-                        "spdx": "MIT"
-                    }
-                }
-            }
-        });
-        let row = json!({"repo": "foo/bar", "base_commit": "abc123"});
-        assert_eq!(gate(&s, &row, &files).unwrap_err(), "missing");
-    }
-
-    #[test]
-    fn gate_bundled_file_with_forbidden_text() {
-        let gpl_text = "GNU General Public License version 3.";
-        let files: BTreeMap<String, Vec<u8>> =
-            [("LICENSE".to_string(), gpl_text.as_bytes().to_vec())]
-                .into_iter()
-                .collect();
-        let s = json!({
-            "spdx": "MIT",
-            "licence": "LICENSE",
-            "bundled": true,
-            "upstream": {
-                "foo/bar": {
-                    "abc123": {
-                        "licence": "LICENSE",
-                        "spdx": "MIT"
-                    }
-                }
-            }
-        });
-        let row = json!({"repo": "foo/bar", "base_commit": "abc123"});
-        assert_eq!(gate(&s, &row, &files).unwrap_err(), "GPL");
     }
 }

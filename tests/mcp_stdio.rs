@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! T1310: the MCP stdio loop survives oversize, non-UTF-8 and CRLF lines.
+//! The MCP stdio loop survives oversize, non-UTF-8 and CRLF lines.
 use aeon::mcp::{MAX_LINE, PARSE_ERROR, serve};
 use serde_json::Value;
 use std::io::BufReader;

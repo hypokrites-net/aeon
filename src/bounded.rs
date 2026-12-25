@@ -1,4 +1,4 @@
-//! Bounded reads of state files (T1320).
+//! Bounded reads of state files.
 //!
 //! The state dir's JSON, Markdown and JSONL state is read through
 //! [`read_text`]: the path must name a regular file (a directory, FIFO or
@@ -46,11 +46,8 @@ pub fn read_text(path: &Path, max: u64) -> io::Result<String> {
 
 /// A fresh, empty scratch directory for a test (removed first if left over).
 #[cfg(test)]
-pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("aeon-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+pub(crate) fn scratch(name: &str) -> crate::scratch::Scratch {
+    crate::scratch::test_dir(name)
 }
 
 #[cfg(test)]

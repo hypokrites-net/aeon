@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-MCP (D92): `aeon mcp [--root DIR]`, a Model Context Protocol server
+//! `aeon mcp [--root DIR]`, a Model Context Protocol server
 //! over stdio only. Newline-delimited JSON-RPC 2.0, hand-written on
 //! serde_json. stop_run, the agents_ writers, dispatch and event write:
 //! stop_run requests a stop through the same wrapper protocol as the CLI,
 //! dispatch starts `aeon run --a2a` and event publishes a CDEvents stage.
 use crate::ledger::{cost, report, survival};
 use crate::run::supervise;
+use crate::wrong_line;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::ffi::OsString;
@@ -28,13 +29,14 @@ pub fn execute(args: Vec<OsString>) -> io::Result<()> {
 }
 
 fn parse_args(args: Vec<OsString>) -> io::Result<PathBuf> {
-    let bad = || io::Error::new(io::ErrorKind::InvalidInput, "expected mcp [--root DIR]");
     let mut args = args.into_iter();
     let mut root = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
-            Some("--root") if root.is_none() => root = Some(args.next().ok_or_else(bad)?.into()),
-            _ => return Err(bad()),
+            Some("--root") if root.is_none() => {
+                root = Some(args.next().ok_or_else(wrong_line)?.into())
+            }
+            _ => return Err(wrong_line()),
         }
     }
     match root {
@@ -167,11 +169,33 @@ fn call(root: &Path, method: &str, params: &Value) -> Reply {
             "protocolVersion": PROTOCOL_VERSION,
             "capabilities": {"tools": {"listChanged": false}, "resources": {"listChanged": false}},
             "serverInfo": {"name": "aeon", "version": env!("AEON_VERSION")},
-            "instructions": instructions()
+            "instructions": match crate::run::pause::notice(root) {
+                Ok(Some(why)) => format!("Aeon {why}. Do not dispatch work. {}",instructions()),
+                _=>instructions()
+            }
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tools()})),
-        "tools/call" => tool_call(root, params),
+        "tools/call" => {
+            let pause =
+                crate::run::pause::notice(root).map_err(|e| (INTERNAL_ERROR, e.to_string()))?;
+            if let Some(why) = &pause
+                && params["name"] == "dispatch"
+            {
+                return Ok(
+                    json!({"content":[{"type":"text","text":format!("dispatch refused: {why}")}],"isError":true}),
+                );
+            }
+            let mut reply = tool_call(root, params)?;
+            if let Some(why) = pause
+                && let Some(content) = reply["content"].as_array_mut()
+            {
+                content.push(
+                    json!({"type":"text","text":format!("Aeon {why}. Do not dispatch work.")}),
+                );
+            }
+            Ok(reply)
+        }
         "resources/list" => Ok(json!({"resources": reports::resources(root)})),
         "resources/read" => match params.get("uri").and_then(Value::as_str) {
             Some(uri) => reports::read(root, uri),
@@ -194,38 +218,26 @@ fn instructions() -> String {
     )
 }
 
-/// The registry tools, on Aeon's own home (never planning's files).
+/// The registry tools, on Aeon's own home.
 pub fn agents_tool(
     home: &Path,
     name: &str,
     args: &serde_json::Map<String, Value>,
 ) -> io::Result<Value> {
     use crate::agents::registry::{Book, Patch};
-    let mut book = Book::open(home)?;
+    let invalid = |why: String| io::Error::new(io::ErrorKind::InvalidInput, why);
     if name == "agents_list" {
-        return Ok(book.to_json());
+        return Ok(Book::open(home)?.to_json());
     }
-    let agent = args.get("name").and_then(Value::as_str).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{name}: name is required"),
-        )
-    })?;
+    let agent = args.get("name").and_then(Value::as_str);
+    let agent = agent.ok_or_else(|| invalid(format!("{name}: name is required")))?;
     let patch = Patch::from_json(args)?;
-    match name {
-        "agents_add" => book.add(agent, patch.entry())?,
-        "agents_set" => book.set(agent, &patch)?,
-        "agents_remove" => {
-            book.remove(agent)?;
-        }
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "unknown agents tool",
-            ));
-        }
-    }
-    book.save()?;
+    Book::change(home, |book| match name {
+        "agents_add" => book.add(agent, patch.entry()),
+        "agents_set" => book.set(agent, &patch),
+        "agents_remove" => book.remove(agent).map(drop),
+        _ => Err(invalid("unknown agents tool".into())),
+    })?;
     Ok(json!({"agent": agent, "done": name.trim_start_matches("agents_")}))
 }
 
@@ -243,8 +255,57 @@ const AGENT_ARGS: &[(&str, &str)] = &[
     ("pairs", "object"),
     ("default", "string"),
     ("default_effort", "string"),
+    ("retired", "boolean"),
+];
+const FEEDBACK: &[(&str, &str)] = &[
+    ("run_ids", "array"),
+    ("run_id", "string"),
+    ("by", "string"),
+    ("reason", "string"),
+    ("fault", "string"),
+    ("evidence", "string"),
+    ("fix", "string"),
+    ("dry_run", "boolean"),
+    ("include_landed", "boolean"),
+    ("agent", "string"),
+    ("model", "string"),
+    ("effort", "string"),
+    ("task", "string"),
+    ("cause", "string"),
+    ("since", "string"),
+    ("until", "string"),
+    ("match", "string"),
+];
+const RESTORE: &[(&str, &str)] = &[
+    ("run_ids", "array"),
+    ("run_id", "string"),
+    ("by", "string"),
+    ("dry_run", "boolean"),
+    ("agent", "string"),
+    ("model", "string"),
+    ("effort", "string"),
+    ("task", "string"),
+    ("cause", "string"),
+    ("since", "string"),
+    ("until", "string"),
+    ("match", "string"),
 ];
 const TOOLS: &[ToolSpec] = &[
+    (
+        "flag_runs",
+        "Propose excluding run_ids or runs matching all filters. Supply by (your model), reason and optionally evidence and fix. Unsupported or self reports wait for the owner. Preview unless dry_run is false.",
+        FEEDBACK,
+    ),
+    (
+        "strike_runs",
+        "Exclude run_ids or runs matching all filters. Supply by (your model) and reason. Self reports wait for the owner. Preview unless dry_run is false.",
+        FEEDBACK,
+    ),
+    (
+        "unstrike_runs",
+        "Restore program strikes by run_ids or filters. Supply by (your model). Owner decisions stand. Preview unless dry_run is false.",
+        RESTORE,
+    ),
     (
         "ledger_report",
         "Lines per 10 cents and value against the market per task, agent and model at 0/7/30/90 days; the document of `aeon ledger report --json`, read from ROOT/records.db as stored.",
@@ -282,7 +343,7 @@ const TOOLS: &[ToolSpec] = &[
     ),
     (
         "market",
-        "The A1-MARKET basket (members, weights, P_std, as-of dates) and each source's fetched date, from the state dir's market/prices.json as `aeon market show --json` reads it. Never fetches.",
+        "The market basket (members, weights, P_std, as-of dates) and each source's fetched date, from the state dir's market/prices.json as `aeon market show --json` reads it. Never fetches.",
         &[],
     ),
     (
@@ -297,7 +358,7 @@ const TOOLS: &[ToolSpec] = &[
     ),
     (
         "runs",
-        "Run snapshots from ROOT/logs as in aeon runs --json, without recording flags.",
+        "Run snapshots from ROOT/logs as in aeon runs --json, without recording flags. A run that is lost, orphan, leftover or stalled has `zombie`: condition, why, age_ms, resident_bytes and processes; runs in such a condition that ROOT/events.jsonl knows elsewhere are added.",
         &[],
     ),
     (
@@ -322,7 +383,7 @@ const TOOLS: &[ToolSpec] = &[
     ),
     (
         "agents_add",
-        "Enrol an agent in Aeon's registry, as aeon agents add. Required `name` and `host` (subscription, openrouter, local); optional `cli`, `models` (array), `pairs` (object: model -> array of efforts), `default`, `default_effort`.",
+        "Enrol an agent in Aeon's registry, as aeon agents add. Required `name` and `host` (subscription, openrouter, local); optional `cli`, `models` (array), `pairs` (object: model -> array of efforts), `default`, `default_effort`, `retired` (boolean: pace, quota and profile leave the agent out).",
         AGENT_ARGS,
     ),
     (
@@ -337,17 +398,17 @@ const TOOLS: &[ToolSpec] = &[
     ),
     (
         "stop_run",
-        "Request a stop for the required run_id under ROOT/logs and wait for acknowledgement, as in aeon stop RUN-ID. Never starts a run.",
+        "Request a stop for the required run_id, under ROOT/logs or where ROOT/events.jsonl says it logs, and wait for acknowledgement, as in aeon stop RUN-ID. Of a run whose aeon run is gone it ends the processes the run's log names and their children, no others. Never starts a run.",
         &[("run_id", "string")],
     ),
     (
         "dispatch",
-        "Dispatch an A2A 1.0 task, as aeon run --a2a: `task` (required, an A2A Task: id, contextId, metadata liminal.role, effort, repo, files, needs, brief, agent, model, run, command; a task without liminal.agent is refused, Aeon never chooses one) and optional `command` (array, the worker's command line, as liminal.command). Starts the worker under ROOT and returns taskId, runId and pid; its A2A and CDEvents events go to Aeon's event log and liminal-net.",
+        "Dispatch an A2A 1.0 task, as aeon run --a2a: `task` (required, an A2A Task: id, contextId, metadata liminal.role, effort, repo, files, needs, brief, agent, model, run, command, title; a task without liminal.agent is refused, Aeon never chooses one) and optional `command` (array, the worker's command line, as liminal.command). Starts the worker under ROOT and returns taskId, runId and pid; its A2A and CDEvents events go to Aeon's event log and liminal-net.",
         &[("task", "object"), ("command", "array")],
     ),
     (
         "event",
-        "Publish a CDEvents stage for a task, as aeon event: required `type` (change.created, change.updated, change.reviewed, change.merged, change.abandoned, testcaserun.started, testcaserun.finished) and `task`; optional `subject`, `repo`, `outcome` (testcaserun.finished: success, failure, cancel, error), `reason` (change.abandoned: rejected, superseded), `agent`, `model`, `effort`, `run_id`, `commit`, the line counts `added`, `removed`, `test_lines`, `code_lines`, and the exact `cost_usd`. A landing (change.merged) or a rejection with its `run_id` becomes a row of records.db. Returns the CloudEvent.",
+        "Publish a CDEvents stage for a task, as aeon event: required `type` (change.created, change.updated, change.reviewed, change.merged, change.abandoned, testcaserun.started, testcaserun.finished) and `task`; optional `subject`, `repo`, `outcome` (testcaserun.finished: success, failure, cancel, error), `reason` (change.abandoned: rejected, superseded), `agent`, `model`, `effort`, `run_id`, `commit`, the line counts `added`, `removed`, `test_lines`, `code_lines`, the exact `cost_usd`, `title` (what the run is called), `reviewer` (who reviewed it: a name that gives nobody a right) and `at` (change.merged: when it landed, RFC 3339, not later than now and not before the run ended). A landing (change.merged) or a rejection with its `run_id` becomes a row of records.db. Returns the CloudEvent.",
         &[
             ("type", "string"),
             ("task", "string"),
@@ -365,6 +426,9 @@ const TOOLS: &[ToolSpec] = &[
             ("test_lines", "integer"),
             ("code_lines", "integer"),
             ("cost_usd", "number"),
+            ("title", "string"),
+            ("reviewer", "string"),
+            ("at", "string"),
         ],
     ),
     (
@@ -381,8 +445,10 @@ const TOOLS: &[ToolSpec] = &[
 
 /// Tools that change something (readOnlyHint false).
 fn writes(name: &str) -> bool {
-    matches!(name, "stop_run" | "dispatch" | "event")
-        || (name.starts_with("agents_") && name != "agents_list")
+    matches!(
+        name,
+        "flag_runs" | "strike_runs" | "unstrike_runs" | "stop_run" | "dispatch" | "event"
+    ) || (name.starts_with("agents_") && name != "agents_list")
 }
 
 fn tools() -> Vec<Value> {
@@ -395,6 +461,15 @@ fn tools() -> Vec<Value> {
                 .collect();
             let mut schema =
                 json!({"type": "object", "properties": properties, "additionalProperties": false});
+            if matches!(*name, "flag_runs" | "strike_runs" | "unstrike_runs") {
+                schema["required"] = if *name == "unstrike_runs" {
+                    json!(["by"])
+                } else {
+                    json!(["by", "reason"])
+                };
+                schema["properties"]["dry_run"]["default"] = true.into();
+                schema["properties"]["run_ids"]["items"] = json!({"type":"string"});
+            }
             if *name == "stop_run" {
                 schema["required"] = json!(["run_id"]);
             }
@@ -437,6 +512,7 @@ fn tool_call(root: &Path, params: &Value) -> Reply {
             return Err(bad(format!("{name}: unknown argument {key}")));
         };
         if *ty == "string" && !value.is_string()
+            || *ty == "boolean" && !value.is_boolean()
             || *ty == "array" && !value.is_array()
             || *ty == "object" && !value.is_object()
             || *ty == "integer" && !value.is_u64()
@@ -482,10 +558,15 @@ fn tool_call(root: &Path, params: &Value) -> Reply {
         };
     }
     let data = match name {
+        "flag_runs" | "strike_runs" | "unstrike_runs" => tools::feedback(root, name, args),
         "report_list" => Ok(reports::list(root)),
-        "ledger_report" => {
-            snapshot(root).and_then(|conn| report::compute(&conn, cost::market(root).as_ref()))
-        }
+        "ledger_report" => snapshot(root).and_then(|conn| {
+            report::compute(
+                &conn,
+                cost::market(root).as_ref(),
+                &*crate::strike::Strikes::load(root)?,
+            )
+        }),
         "ledger_cost" => {
             snapshot(root).and_then(|mut conn| cost::apply(&mut conn, root).map(|c| c.to_json()))
         }
@@ -494,8 +575,9 @@ fn tool_call(root: &Path, params: &Value) -> Reply {
         "dispatch" => protocol::dispatch(root, &args),
         "event" => protocol::event(
             &args,
-            crate::protocol::dispatch::sinks().0,
-            Box::new(crate::protocol::emit::now),
+            &crate::store::default_root(),
+            crate::protocol::dispatch::sinks(),
+            Box::new(crate::clock::stamp),
         )
         .inspect(|_| crate::protocol::dispatch::record(crate::store::root().ok().as_deref())),
         "agent_status" => tools::agent_status(root, &args),
@@ -515,7 +597,7 @@ fn tool_call(root: &Path, params: &Value) -> Reply {
                 .filter(|id| supervise::valid_stop_id(id))
                 .ok_or_else(|| bad("stop_run: expected a valid run_id".into()))?;
             supervise::Command::Stop(id.into())
-                .execute(&root.join("logs"), None)
+                .execute(&supervise::stop_root(root, id, root.join("logs")), None)
                 .map(|()| json!({"run_id":id,"stopped":true}))
                 .map_err(|e| e.to_string())
         }
@@ -527,7 +609,16 @@ fn tool_call(root: &Path, params: &Value) -> Reply {
         }),
     };
     Ok(match data {
-        Ok(v) => json!({"content": [{"type": "text", "text": v.to_string()}], "isError": false}),
+        Ok(mut v) => {
+            // Figures say so when the records they rest on are not whole.
+            if matches!(name, "ledger_report" | "ledger_cost" | "profile") {
+                crate::chain::note(root, &mut v);
+            }
+            if matches!(name, "ledger_report" | "profile") {
+                crate::host::note(root, &mut v);
+            }
+            json!({"content": [{"type": "text", "text": v.to_string()}], "isError": false})
+        }
         Err(e) => json!({
             "content": [{"type": "text", "text": json!({"error": e}).to_string()}],
             "isError": true
@@ -537,7 +628,7 @@ fn tool_call(root: &Path, params: &Value) -> Reply {
 
 /// Copy ROOT/records.db into an in-memory database, so computing never
 /// writes the file (report and cost both add schema and rows as they go).
-fn snapshot(root: &Path) -> Result<Connection, String> {
+pub(crate) fn snapshot(root: &Path) -> Result<Connection, String> {
     let db = crate::store::ledger_db(root);
     if !db.is_file() {
         return Err(format!(
@@ -607,7 +698,7 @@ fn survival_json(conn: &Connection, prefix: &str) -> Result<Value, String> {
 
 pub mod protocol;
 mod reports;
-mod tools;
+pub(crate) mod tools;
 
 #[cfg(test)]
 mod tests;

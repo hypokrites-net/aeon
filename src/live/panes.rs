@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
-use super::Snapshot;
 use super::keys::Sort;
+use super::{Snapshot, accounts};
 use crate::{Lifetime, Metric, Tree};
-use std::collections::BTreeMap;
 
 fn metric<T>(m: &Metric<T>, total: usize, show: impl FnOnce(&T) -> String) -> String {
     match &m.value {
@@ -32,71 +31,6 @@ fn connections(frame: &crate::Frame, tree: &crate::Tree) -> String {
     count(peers, tree.sockets.known == tree.members.len())
 }
 
-// Never attribute the newest session on disk to every process of the same agent:
-// only a session id the run's events name, for a live Codex tree, is read.
-pub(super) type SessionContext = BTreeMap<u32, Option<(u64, u64)>>;
-
-pub(super) fn session_context(
-    live: &[crate::instances::LiveRow],
-    reported: &BTreeMap<String, super::feed::Reported>,
-    frame: Option<&crate::Frame>,
-    home: &std::path::Path,
-) -> SessionContext {
-    let Some(frame) = frame else {
-        return BTreeMap::new();
-    };
-    let links: Vec<_> = live
-        .iter()
-        .filter_map(|row| {
-            let session = reported.get(row.task.as_deref()?)?.session_id.as_deref()?;
-            frame
-                .trees
-                .iter()
-                .any(|(&root, (agent, _))| root.pid == row.pid && *agent == crate::Agent::Codex)
-                .then_some((row.pid, session))
-        })
-        .collect();
-    if links.is_empty() {
-        return BTreeMap::new();
-    }
-    let ids: Vec<_> = links.iter().map(|&(_, session)| session).collect();
-    let readings = crate::sessions::Codex::contexts(home, &ids);
-    links
-        .into_iter()
-        .filter_map(|(pid, session)| Some((pid, *readings.get(session)?)))
-        .collect()
-}
-
-fn contexts(s: &Snapshot) -> BTreeMap<u32, (u64, u64)> {
-    s.live
-        .iter()
-        .filter_map(|row| {
-            let reported = row.task.as_deref().and_then(|t| s.reported.get(t));
-            let (used, window) = match s.session_context.get(&row.pid) {
-                Some(reading) => (*reading)?,
-                None => reported?.context?,
-            };
-            (window > 0 && used <= window).then_some((row.pid, (used, window)))
-        })
-        .collect()
-}
-
-fn gauge(reading: Option<(u64, u64)>) -> String {
-    reading.map_or_else(
-        || "n/a".into(),
-        |(used, window)| {
-            format!(
-                "{used}/{window} {}%",
-                u128::from(used) * 100 / u128::from(window)
-            )
-        },
-    )
-}
-
-pub(super) fn detail_context(s: &Snapshot, id: Lifetime) -> String {
-    gauge(contexts(s).get(&id.pid).copied())
-}
-
 /// The one line for every process of a provider's desktop app: count, CPU
 /// and RSS summed. The processes themselves are in the detail.
 pub(super) fn app_line(s: &Snapshot, provider: &str) -> Option<String> {
@@ -123,25 +57,21 @@ pub(super) fn sorted(s: &Snapshot, mut ids: Vec<Lifetime>) -> Vec<Lifetime> {
     if s.size.0 == 0 || s.size.1 == 0 {
         return ids;
     }
-    let ctx = contexts(s);
-    let occupancy = |id: Lifetime| ctx.get(&id.pid).copied();
     ids.sort_by(|&a, &b| {
         let x = &frame.trees[&a].1;
         let y = &frame.trees[&b].1;
         match view.sort {
+            Sort::Usual | Sort::Time => (a.start, a.pid).cmp(&(b.start, b.pid)),
             Sort::Cpu => y
                 .host_share
                 .partial_cmp(&x.host_share)
                 .unwrap_or(std::cmp::Ordering::Equal),
             Sort::Memory => y.resident_bytes.value.cmp(&x.resident_bytes.value),
-            Sort::Context => match (occupancy(a), occupancy(b)) {
-                (Some((u, w)), Some((v, z))) => {
-                    (v as u128 * w as u128).cmp(&(u as u128 * z as u128))
-                }
-                (a, b) => b.cmp(&a),
-            },
         }
     });
+    if s.board().is_some_and(super::board::Board::reversed) {
+        ids.reverse();
+    }
     ids
 }
 
@@ -151,6 +81,29 @@ pub(super) fn width((w, h): (u16, u16)) -> usize {
     } else {
         usize::from(w.saturating_sub(1)).max(1)
     }
+}
+
+/// `text` in at most `width` characters, with a sign where more was.
+pub(super) fn cut(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
+    format!("{}…", kept.trim_end())
+}
+
+/// Where `signed by` begins behind records of these widths, text and signer:
+/// one column, so that the names stand under each other, and the one that has
+/// room for the most. The others go on a line of their own.
+pub(super) fn signed_column(rows: &[(usize, usize)], room: usize) -> usize {
+    let fits = |at: usize| {
+        let row = |(text, signed): &&(usize, usize)| text + 2 <= at && at + signed <= room;
+        rows.iter().filter(row).count()
+    };
+    let columns = rows.iter().map(|(text, _)| text + 2);
+    columns
+        .max_by_key(|at| (fits(*at), std::cmp::Reverse(*at)))
+        .unwrap_or(0)
 }
 
 pub(super) fn wrap(lines: &mut Vec<String>, mut rest: &str, width: usize) {
@@ -193,14 +146,9 @@ pub(super) fn detail(s: &Snapshot, detail: &[String]) -> Vec<String> {
         return s.render_detail(detail);
     };
     let width = width(s.size);
-    // Keep the three readings accessible even when the normal detail
-    // header and per-window reset times would fill the entire screen.
+    // The normal header would fill a very short screen.
     let mut rows = if (1..6).contains(&s.rows()) && s.size.0 != 0 {
-        vec![
-            format!("{agent:?} #{}", id.pid),
-            format!("Context {}", detail_context(s, id)),
-            s.quota(*agent).summary(width),
-        ]
+        vec![format!("{agent:?} #{}", id.pid), s.account()]
     } else {
         s.render_detail(&detail[..detail.len().min(1)])
     };
@@ -218,11 +166,7 @@ pub(super) fn detail(s: &Snapshot, detail: &[String]) -> Vec<String> {
     wrap(&mut rows, &format!("Net {net} sockets"), width);
     if !frame.sockets.is_empty() {
         let conn = connections(frame, tree);
-        wrap(
-            &mut rows,
-            &format!("Conn {conn}  In - B/s  Out - B/s"),
-            width,
-        );
+        wrap(&mut rows, &format!("Conn {conn}"), width);
     }
     rows.extend(history);
     rows
@@ -288,12 +232,19 @@ pub(super) struct Columns {
     width: usize,
     name: usize,
     balance: usize,
+    /// Whether the REFRESH column has room.
+    refresh: bool,
     metrics: Vec<usize>,
     gap: &'static str,
 }
 
 impl Columns {
-    pub fn new<'a>(width: usize, balances: impl Iterator<Item = &'a str>, cells: &[Cells]) -> Self {
+    pub fn new<'a>(
+        width: usize,
+        balances: impl Iterator<Item = &'a str>,
+        cells: &[Cells],
+        refresh: bool,
+    ) -> Self {
         let shown = if width >= 79 { 5 } else { 3 };
         let mut metrics = [6, 8, 5, 5, 5][..shown].to_vec();
         for values in cells {
@@ -303,14 +254,46 @@ impl Columns {
         }
         let balance = balances.map(str::len).max().unwrap_or(0).max(7);
         let gap = if width >= 70 { "  " } else { " " };
-        let fixed = balance + 7 + metrics.iter().sum::<usize>() + (2 + shown - 1) * gap.len();
+        let fixed = |metrics: &[usize]| {
+            balance + 7 + metrics.iter().sum::<usize>() + (1 + metrics.len()) * gap.len()
+        };
+        // A longer name than this breaks the line.
+        const NAME: usize = 22;
+        let room = |metrics: &[usize]| {
+            let taken = NAME + gap.len() + fixed(metrics) + gap.len() + accounts::WIDTH;
+            taken <= width
+        };
+        // Load and process count give way to it: the details have them.
+        let least = metrics.len().min(3);
+        let refresh = refresh && room(&metrics[..least]);
+        while refresh && !room(&metrics) {
+            metrics.pop();
+        }
+        let mut fixed = fixed(&metrics);
+        if refresh {
+            fixed += gap.len() + accounts::WIDTH;
+        }
         Self {
             width,
             name: width.saturating_sub(fixed + gap.len()).clamp(20, 26),
             balance,
+            refresh,
             metrics,
             gap,
         }
+    }
+
+    pub fn refresh(&self) -> bool {
+        self.refresh
+    }
+
+    /// The cells of a row before its figures.
+    fn left(&self) -> usize {
+        let refresh = match self.refresh {
+            true => self.gap.len() + accounts::WIDTH,
+            false => 0,
+        };
+        self.name + self.balance + 7 + 2 * self.gap.len() + refresh
     }
 
     pub fn head(&self) -> Vec<String> {
@@ -319,8 +302,7 @@ impl Columns {
         self.provider(
             &mut lines,
             "AGENT PROVIDER",
-            "BALANCE",
-            "PACE",
+            ["BALANCE", "PACE", "REFRESH"],
             Some(&names),
         );
         lines
@@ -330,12 +312,14 @@ impl Columns {
         &self,
         lines: &mut Vec<String>,
         name: &str,
-        balance: &str,
-        pace: &str,
+        [balance, pace, refresh]: [&str; 3],
         cells: Option<&Cells>,
     ) {
         let (width, n, b, gap) = (self.width, self.name, self.balance, self.gap);
-        let figures = format!("{balance:>b$}{gap}{pace:>7}");
+        let mut figures = format!("{balance:>b$}{gap}{pace:>7}");
+        if self.refresh {
+            figures.push_str(&format!("{gap}{refresh:>w$}", w = accounts::WIDTH));
+        }
         // A name may use up the gap but for one cell.
         let pad = (n + gap.len()).max(name.chars().count() + 1);
         let left = if pad + figures.len() <= width {
@@ -361,7 +345,7 @@ impl Columns {
             .map(|(value, &size)| format!("{value:>size$}"))
             .collect::<Vec<_>>()
             .join(gap);
-        let left = self.name + self.balance + 7 + 2 * gap.len();
+        let left = self.left();
         let fits = left + gap.len() + figures.len() <= width;
         if name.chars().count() <= left && fits {
             lines.push(format!("{name:<left$}{gap}{figures}"));
@@ -430,7 +414,7 @@ mod tests {
             s.view.detail = Some(vec![]);
             let detail = render(&s).0;
             assert!(
-                detail.contains("Net 2 sockets") && detail.contains("Conn 1  In - B/s  Out - B/s"),
+                detail.contains("Net 2 sockets") && detail.contains("Conn 1"),
                 "{detail}"
             );
             s.view.detail = None;
@@ -470,57 +454,5 @@ mod tests {
         );
         s.view.detail = Some(vec![]);
         assert!(render(&s).0.contains("Net - sockets"));
-    }
-
-    #[test]
-    fn latest_session_gauge_ignores_totals_and_stale_windows() {
-        let mut s = process_fixture();
-        s.reconcile();
-        s.view.selected = Some(job("Codex (OpenAI)", "7"));
-        s.view.detail = Some(vec![]);
-        let home = Path::new("tests/fixtures/live-context");
-        for (session, expected) in [
-            ("compact", "Context 45/200 22%"),
-            ("unknown", "Context n/a"),
-        ] {
-            s.reported.get_mut("Ta").unwrap().session_id = Some(session.into());
-            s.session_context =
-                super::session_context(&s.live, &s.reported, s.agents.as_ref(), home);
-            s.load_detail(home);
-            for size in [(80, 24), (120, 40)] {
-                s.size = size;
-                assert!(render(&s).0.contains(expected));
-            }
-        }
-    }
-
-    #[test]
-    fn context_gauge_tracks_lifetime_and_fits_short_rows() {
-        let mut s = process_fixture();
-        s.reconcile();
-        s.view.selected = Some(job("Codex (OpenAI)", "7"));
-        s.size = (32, 12);
-        s.view.detail = Some(vec![]);
-        s.reported.get_mut("Ta").unwrap().context = Some((100000, 200000));
-        let frame = render(&s).0;
-        assert!(frame.contains("100000/200000 50%"), "{frame}");
-        s.view.selected = Some(job("Grok (xAI)", "8"));
-        assert!(render(&s).0.contains("Context n/a"));
-    }
-
-    #[test]
-    fn context_detail_reloads_without_guessing_window() {
-        let mut s = process_fixture();
-        s.reconcile();
-        s.view.selected = Some(job("Codex (OpenAI)", "7"));
-        s.size = (80, 24);
-        s.view.detail = Some(vec![]);
-        let logs = Path::new("tests/fixtures/top");
-        s.load_detail(logs);
-        s.resize((16, 12));
-        assert!(render(&s).0.contains("23/100 23%"));
-        s.reported.get_mut("Ta").unwrap().context = Some((23, 0));
-        s.load_detail(logs);
-        assert!(render(&s).0.contains("Context n/a"));
     }
 }

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Agent identities for the live monitor, session readers and quota ledger.
-//! The roster is Aeon's own registry (registry.rs); nothing is read from planning.
+//! The roster is Aeon's own registry (registry.rs).
+use crate::names::agent_name;
 use crate::{
-    Agent as Process,
+    Agent as Process, quiet,
     sessions::{self, Quota, SessionAdapter},
 };
-use chrono::{DateTime, SecondsFormat, Utc};
-use serde::Deserialize;
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -14,15 +14,11 @@ use std::{
     fs::File,
     io::{self, Read},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::{Arc, LazyLock},
-    time::{Duration, Instant, SystemTime},
+    sync::LazyLock,
 };
 
 pub mod registry;
-mod report;
 pub(crate) mod usage;
-pub use report::RunReport;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Billing {
@@ -30,67 +26,7 @@ pub enum Billing {
     Metered,
 }
 
-pub trait Platform: Sync {
-    fn name(&self) -> &str;
-    fn billing(&self) -> Billing;
-    fn price_source(&self) -> &str;
-    fn icon(&self) -> &str;
-}
-
-struct Provider(&'static str, Billing, &'static str, &'static str);
-
-impl Platform for Provider {
-    fn name(&self) -> &str {
-        self.0
-    }
-    fn billing(&self) -> Billing {
-        self.1
-    }
-    fn price_source(&self) -> &str {
-        self.2
-    }
-    fn icon(&self) -> &str {
-        self.3
-    }
-}
-
-const OPENAI: Provider = Provider(
-    "OpenAI",
-    Billing::Quota,
-    "Codex session rate_limits",
-    "openai",
-);
-const ANTHROPIC: Provider = Provider("Anthropic", Billing::Quota, "Claude get_usage", "anthropic");
-const XAI: Provider = Provider("xAI", Billing::Quota, "Grok CLI billing", "xai");
-const GOOGLE: Provider = Provider(
-    "Google",
-    Billing::Quota,
-    "Antigravity quota probes",
-    "google",
-);
-const ROUTER: Provider = Provider(
-    "OpenRouter",
-    Billing::Metered,
-    "OpenRouter generation cost",
-    "openrouter",
-);
-
-pub trait Agent: Sync + std::fmt::Debug {
-    fn name(&self) -> &str;
-    fn platform(&self) -> &dyn Platform;
-    fn models(&self) -> &[String];
-    fn default_model(&self) -> Option<&str>;
-    fn default_effort(&self) -> Option<&str>;
-    fn home(&self) -> io::Result<PathBuf>;
-    fn session_adapter(&self) -> &dyn SessionAdapter;
-    fn quota(&self, home: &Path) -> io::Result<Vec<Quota>>;
-    fn quota_error(&self, text: &str, exit: i32, run_id: &str) -> Option<QuotaError>;
-    fn capabilities(&self) -> &[String];
-    fn requires_ok(&self, need: &str) -> bool;
-    fn parse_report(&self, text: &str) -> Option<RunReport>;
-}
-
-// Only client bindings live here. The roster supplies the model and capability data.
+// Only client bindings live here. The registry supplies the models.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Client {
     Codex,
@@ -127,54 +63,34 @@ const CLIENTS: &[(&str, Client, Option<&str>, Option<Process>)] = &[
     ("OpenRouter", Aider, None, None),
 ];
 
-#[derive(Default, Debug, Deserialize)]
-#[serde(default)]
-struct ModelEntry {
-    host: String,
-    models: Vec<String>,
-    default: Option<String>,
-    default_effort: Option<String>,
-}
-
-#[derive(Default, Debug, Clone, Deserialize)]
-#[serde(default)]
-struct Capabilities {
-    capabilities: Vec<String>,
-    limits: Value,
-}
-
+/// A client Aeon can start, watch or read, as the registry knows it.
 #[derive(Debug)]
-struct Entity {
+pub struct Agent {
     name: String,
     cli: Option<&'static str>,
     process: Option<Process>,
     client: Client,
-    roster: ModelEntry,
-    caps: Arc<Capabilities>,
+    host: String,
+    default_model: Option<String>,
+    /// Its owner uses it no more: reports leave it out.
+    retired: bool,
 }
 
-impl Entity {
-    fn usage_probe(&self) -> Option<UsageProbe> {
+impl Agent {
+    fn routed(&self) -> bool {
+        self.name == "OpenRouter" || self.name.ends_with("-OR") || self.host == "openrouter"
+    }
+
+    fn usage_probe(&self) -> Option<Probe> {
         match self.client {
-            // /usage opens the interactive TUI. Its headless plan query takes
-            // no session ID (supplying one would request token totals).
-            Grok => Some(UsageProbe {
-                command: &["grok", "usage", "--json"],
-                windows: &["weekly"],
-                parse: grok_usage,
-            }),
-            // The headless equivalent of the interactive /stats model table.
-            GeminiAg => Some(UsageProbe {
-                command: &["agy", "usage"],
-                windows: &["weekly", "5h"],
-                parse: agy_usage,
-            }),
+            Grok => Some(GROK_USAGE),
+            GeminiAg => Some(AGY_USAGE),
             _ => None,
         }
     }
 
     fn matches(&self, name: &str) -> bool {
-        self.name.eq_ignore_ascii_case(crate::agent_name(name))
+        self.name.eq_ignore_ascii_case(&agent_name(name))
             || self
                 .cli
                 .is_some_and(|alias| alias.eq_ignore_ascii_case(name))
@@ -184,14 +100,34 @@ impl Entity {
 
 pub(crate) type Reading = Result<(f64, String), &'static str>;
 
-struct UsageProbe {
-    command: &'static [&'static str],
-    windows: &'static [&'static str],
-    parse: fn(&str, &str) -> Reading,
+/// A CLI's own command that tells its usage: it sends no prompt and spends no
+/// tokens.
+#[derive(Clone, Copy, Debug)]
+pub struct Probe {
+    /// The name of the CLI and its arguments.
+    pub command: &'static [&'static str],
+    /// The windows `parse` is asked for.
+    pub windows: &'static [&'static str],
+    /// Reads the CLI's own format: the share used and the reset (RFC 3339).
+    pub parse: fn(&str, &str) -> Reading,
 }
 
+/// `/usage` opens the interactive TUI. Its headless plan query takes no
+/// session ID (supplying one would request token totals).
+pub(crate) const GROK_USAGE: Probe = Probe {
+    command: &["grok", "usage", "--json"],
+    windows: &["weekly"],
+    parse: grok_usage,
+};
+/// The headless equivalent of the interactive /stats model table.
+pub(crate) const AGY_USAGE: Probe = Probe {
+    command: &["agy", "usage"],
+    windows: &["weekly", "5h"],
+    parse: agy_usage,
+};
+
 // Match Codex's used percentage and fixed-precision UTC timestamps. Use
-// the provider's actual reset instant, including changes in Pacific offset.
+// the provider's actual reset instant, whatever its zone.
 fn reading(used: f64, reset: &str) -> Reading {
     if !(0.0..=100.0).contains(&used) {
         return Err("invalid percentage");
@@ -199,7 +135,7 @@ fn reading(used: f64, reset: &str) -> Reading {
     let reset = reset
         .parse::<DateTime<Utc>>()
         .map_err(|_| "invalid reset")?;
-    Ok((used, reset.to_rfc3339_opts(SecondsFormat::Nanos, true)))
+    Ok((used, crate::clock::nanos(reset)))
 }
 
 pub(crate) fn grok_usage(text: &str, window: &str) -> Reading {
@@ -268,7 +204,7 @@ fn observation(
     })
 }
 
-impl UsageProbe {
+impl Probe {
     fn parse_windows(
         &self,
         agent: &str,
@@ -296,6 +232,8 @@ impl UsageProbe {
 
 // Readings recorded with `aeon record probe` in the state dir's records.
 // Preserve the source timestamp, never the time a saved file was re-read.
+// Packed files hold none that is missed: a file is packed once records.db has
+// its readings, and only what is new is looked for here.
 pub(crate) fn recorded_probes(state: &Path, agent: &str) -> io::Result<Vec<Quota>> {
     let mut rows = Vec::new();
     let dir = crate::store::ledger_dir(state);
@@ -311,45 +249,43 @@ pub(crate) fn recorded_probes(state: &Path, agent: &str) -> io::Result<Vec<Quota
     for path in files {
         recorded_tail(File::open(path)?, agent, &mut rows)?;
     }
+    // One that says the same again is no record.
+    let again = crate::store::readings::again(state);
+    rows.extend(again.iter().filter_map(|v| recorded(v, agent)));
     Ok(rows)
 }
 
 fn recorded_tail(file: File, agent: &str, rows: &mut Vec<Quota>) -> io::Result<()> {
     sessions::quota_tail(file, |line| {
-        let Ok(v) = serde_json::from_slice::<Value>(line) else {
-            return;
-        };
-        if v["event"] != "probe" || v["agent"] != agent {
-            return;
-        }
-        let Some(source) = v["source"].as_str() else {
-            return;
-        };
-        if !matches!(
-            (agent, source),
-            (
-                "Claude",
-                "record" | "harness" | "get_usage" | "claude-stream"
-            ) | (
-                "Gemini-AG",
-                "record" | "agy" | "agy usage" | "/stats model" | "cli"
-            )
-        ) {
-            return;
-        }
-        let Some(window @ ("weekly" | "5h" | "monthly")) = v["window"].as_str() else {
-            return;
-        };
-        let Some(at) = sessions::quota_time(v.get("observed_at").unwrap_or(&v["ts"])) else {
-            return;
-        };
-        let (Some(used), Some(reset)) = (v["used_pct"].as_f64(), v["resets_at"].as_str()) else {
-            return;
-        };
-        if let Ok(q) = observation(agent, window, &at, source, reading(used, reset)) {
-            rows.push(q);
-        }
+        let v = serde_json::from_slice::<Value>(line);
+        rows.extend(v.ok().and_then(|v| recorded(&v, agent)));
     })
+}
+
+/// The reading in a record, when it is one of `agent` from a known source.
+fn recorded(v: &Value, agent: &str) -> Option<Quota> {
+    if v["event"] != "probe" || v["agent"] != agent {
+        return None;
+    }
+    let source = v["source"].as_str()?;
+    if !matches!(
+        (agent, source),
+        (
+            "Claude",
+            "record" | "harness" | "get_usage" | "claude-stream" | crate::store::statusline::SOURCE
+        ) | (
+            "Gemini-AG",
+            "record" | "agy" | "agy usage" | "/stats model" | "cli"
+        )
+    ) {
+        return None;
+    }
+    let window @ ("weekly" | "5h" | "monthly") = v["window"].as_str()? else {
+        return None;
+    };
+    let at = sessions::quota_time(v.get("observed_at").unwrap_or(&v["ts"]))?;
+    let (used, reset) = (v["used_pct"].as_f64()?, v["resets_at"].as_str()?);
+    observation(agent, window, &at, source, reading(used, reset)).ok()
 }
 
 #[derive(Debug, PartialEq)]
@@ -454,7 +390,7 @@ fn refusal_reset(line: &str) -> Option<String> {
     sessions::quota_time(&Value::String(value.to_ascii_uppercase()))
 }
 
-fn classify(agent: &Entity, text: &str, exit: i32, run_id: &str) -> Option<QuotaError> {
+fn classify(agent: &Agent, text: &str, exit: i32, run_id: &str) -> Option<QuotaError> {
     if exit == 0 || text.len() > 8 * 1024 * 1024 {
         return None;
     }
@@ -492,19 +428,6 @@ fn classify(agent: &Entity, text: &str, exit: i32, run_id: &str) -> Option<Quota
     None
 }
 
-fn read_usage(stdout: impl Read) -> Result<String, &'static str> {
-    const MAX: u64 = 64 * 1024;
-    let mut text = String::new();
-    stdout
-        .take(MAX + 1)
-        .read_to_string(&mut text)
-        .map_err(|_| "cannot read usage output")?;
-    if text.len() as u64 > MAX {
-        return Err("oversized usage output");
-    }
-    Ok(text)
-}
-
 /// Run only the dispatch's own CLI with fixed read-only arguments. Never
 /// forward its stderr or raw output into the ledger.
 pub(crate) fn capture_usage(
@@ -521,35 +444,18 @@ pub(crate) fn capture_usage(
     {
         return Err("dispatch program is not the usage CLI");
     }
-    let mut child = Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "cannot start usage command")?;
-    let deadline = Instant::now() + crate::discover::PROBE_LIMIT;
-    let stdout = child.stdout.take().unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(read_usage(stdout));
-    });
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => {
-                return rx
-                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                    .map_err(|_| "usage output timed out")?;
-            }
-            Ok(Some(_)) => return Err("usage command failed"),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("usage command timed out");
-            }
-        }
+    let mut command = quiet::command(program);
+    let (limit, most) = (crate::discover::PROBE_LIMIT, crate::discover::PRINTS);
+    let out =
+        quiet::output(command.args(args), vec![], limit, most).map_err(|e| match e.kind() {
+            io::ErrorKind::TimedOut => "usage command timed out",
+            io::ErrorKind::FileTooLarge => "oversized usage output",
+            _ => "cannot start usage command",
+        })?;
+    if !out.status.success() {
+        return Err("usage command failed");
     }
+    String::from_utf8(out.stdout).map_err(|_| "cannot read usage output")
 }
 
 fn third_party(model: &str) -> bool {
@@ -615,7 +521,7 @@ fn claude_stream(text: &str, at: &str) -> Windows {
     rows
 }
 
-fn latest_windows(agent: &Entity, root: &Path, expected: &[&'static str]) -> Windows {
+fn latest_windows(agent: &Agent, root: &Path, expected: &[&'static str]) -> Windows {
     let mut rows = Windows::new();
     let home = if agent.client == Codex {
         agent.home()
@@ -669,8 +575,7 @@ pub(crate) fn with_usage<T>(
     };
     let mut sample = |phase: &str, stdout: &str| {
         let output = probe.as_ref().map(|p| (p, capture(p.command)));
-        let at =
-            DateTime::<Utc>::from(SystemTime::now()).to_rfc3339_opts(SecondsFormat::Nanos, true);
+        let at = crate::clock::nanos(crate::clock::now());
         let stream = agent.client == Claude && phase == "end";
         let mut rows = match output {
             Some((p, out)) => {
@@ -726,29 +631,28 @@ pub(crate) fn with_usage<T>(
     outcome
 }
 
-impl Agent for Entity {
-    fn name(&self) -> &str {
+impl Agent {
+    pub fn name(&self) -> &str {
         &self.name
     }
-    fn platform(&self) -> &dyn Platform {
+    pub fn billing(&self) -> Billing {
         match self.client {
-            Codex => &OPENAI,
-            Claude => &ANTHROPIC,
-            Grok => &XAI,
-            GeminiAg | GeminiGpt | GeminiCli => &GOOGLE,
-            DeepSeek | Aider => &ROUTER,
+            // An agent that was only seen has the generic client, wherever it
+            // runs: the recorded host tells.
+            DeepSeek | Aider if self.routed() => Billing::Metered,
+            _ => Billing::Quota,
         }
     }
-    fn models(&self) -> &[String] {
-        &self.roster.models
+    pub fn default_model(&self) -> Option<&str> {
+        self.default_model.as_deref()
     }
-    fn default_model(&self) -> Option<&str> {
-        self.roster.default.as_deref()
-    }
-    fn default_effort(&self) -> Option<&str> {
-        self.roster.default_effort.as_deref()
-    }
-    fn home(&self) -> io::Result<PathBuf> {
+    /// Where its own logs are. Only the program `aeon` looks there for its
+    /// user: a test finds a folder that is not there, whoever runs it, and so
+    /// does another program with this library.
+    pub fn home(&self) -> io::Result<PathBuf> {
+        if matches!(self.client, Codex | Claude | Grok | GeminiCli) && !crate::host::watched() {
+            return Ok(crate::scratch::nowhere());
+        }
         match self.client {
             Codex => sessions::Codex::home(),
             Claude => sessions::Claude::home(),
@@ -759,18 +663,17 @@ impl Agent for Entity {
             DeepSeek | Aider => env::current_dir(),
         }
     }
-    fn session_adapter(&self) -> &dyn SessionAdapter {
+    pub fn session_adapter(&self) -> &dyn SessionAdapter {
         match self.client {
             Codex => &sessions::Codex,
             Claude => &sessions::Claude,
             Grok => &sessions::Grok,
             GeminiAg | GeminiGpt => &sessions::GeminiAg,
             GeminiCli => &sessions::GeminiCli,
-            DeepSeek => &sessions::DeepSeek,
-            Aider => &sessions::Aider,
+            DeepSeek | Aider => &sessions::DeepSeek,
         }
     }
-    fn quota(&self, home: &Path) -> io::Result<Vec<Quota>> {
+    pub fn quota(&self, home: &Path) -> io::Result<Vec<Quota>> {
         // Claude and Gemini-AG show their plan usage only interactively; the
         // readings arrive by `aeon record probe` into the state dir, which
         // is `home` here. No usage file is read from any other tree.
@@ -788,37 +691,12 @@ impl Agent for Entity {
         }
         Ok(rows)
     }
-    fn quota_error(&self, text: &str, exit: i32, run_id: &str) -> Option<QuotaError> {
+    pub fn quota_error(&self, text: &str, exit: i32, run_id: &str) -> Option<QuotaError> {
         classify(self, text, exit, run_id)
-    }
-    fn capabilities(&self) -> &[String] {
-        &self.caps.capabilities
-    }
-    fn requires_ok(&self, need: &str) -> bool {
-        let Some((key, amount)) = need.split_once(':') else {
-            return self.capabilities().iter().any(|cap| cap == need);
-        };
-        let limit = match key {
-            "context" => "context_window",
-            "output" => "max_output_tokens",
-            "wall" => "wall_time_cap",
-            "parallel" => "concurrent_runs",
-            other => other,
-        };
-        self.caps.limits[limit]["value"]
-            .as_f64()
-            .is_some_and(|max| amount.parse::<f64>().is_ok_and(|n| n >= 0. && n <= max))
-    }
-    fn parse_report(&self, text: &str) -> Option<RunReport> {
-        let report = report::parse(self, text)?;
-        if self.client == GeminiAg && report.model.as_deref().is_some_and(third_party) {
-            return None;
-        }
-        Some(report)
     }
 }
 
-pub struct Registry(Vec<Entity>);
+pub struct Registry(Vec<Agent>);
 
 fn snapshot<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<BTreeMap<String, T>> {
     const MAX: u64 = 2 * 1024 * 1024;
@@ -891,131 +769,83 @@ pub(crate) fn context_window(root: &Path, agent: &str, model: &str) -> io::Resul
 }
 
 impl Registry {
-    /// Load Aeon's registry in `home` (agents.json, and capabilities.json
-    /// when present).
+    /// Load Aeon's registry, `agents.json` in `home`.
     pub fn load(home: &Path) -> io::Result<Self> {
-        let book = registry::Book::open(home)?;
-        let models = book
-            .agents
-            .into_iter()
-            .map(|(name, e)| {
-                let mut models = e.models;
-                for m in e.pairs.keys() {
-                    if !models.contains(m) {
-                        models.push(m.clone());
-                    }
-                }
-                let entry = ModelEntry {
-                    host: e.host,
-                    models,
-                    default: e.default,
-                    default_effort: e.default_effort,
-                };
-                (name, entry)
-            })
-            .collect();
-        let caps = home.join("capabilities.json");
-        let caps = if caps.try_exists()? {
-            snapshot(&caps)?
-        } else {
-            BTreeMap::new()
-        };
-        Ok(Self::build(models, caps))
+        Ok(Self::build(registry::Book::open(home)?.agents))
     }
 
-    fn build(
-        mut models: BTreeMap<String, ModelEntry>,
-        caps: BTreeMap<String, Capabilities>,
-    ) -> Self {
-        let shared = Arc::new(caps.get("OpenRouter").cloned().unwrap_or_default());
-        let router_effort = models
-            .get("OpenRouter")
-            .and_then(|r| r.default_effort.clone())
-            .filter(|effort| effort.len() <= 256);
+    fn build(mut entries: BTreeMap<String, registry::Entry>) -> Self {
         let mut agents = Vec::new();
-        let mut add = |name: String, client, cli, process, mut roster: ModelEntry| {
+        let mut add = |name: String, client, cli, process, entry: registry::Entry| {
+            let first = || entry.models.first().or(entry.pairs.keys().next()).cloned();
             let router = matches!(client, Aider | DeepSeek);
-            if roster.models.is_empty() {
-                roster.models.extend(roster.default.clone());
-            }
-            if router {
-                if roster.default_effort.is_none() {
-                    roster.default_effort = router_effort.clone();
-                }
-                if roster.default.is_none() {
-                    roster.default = roster.models.first().cloned();
-                }
-            }
-            let caps = match caps.get(&name) {
-                Some(entry) => Arc::new(entry.clone()),
-                None if router => Arc::clone(&shared),
-                None => Arc::default(),
-            };
-            agents.push(Entity {
+            agents.push(Agent {
+                name,
                 cli,
                 process,
-                name,
                 client,
-                roster,
-                caps,
+                default_model: entry.default.clone().or_else(|| first().filter(|_| router)),
+                host: entry.host,
+                retired: entry.retired,
             });
         };
         for &(name, client, cli, process) in CLIENTS {
-            add(
-                name.to_owned(),
-                client,
-                cli,
-                process,
-                models.remove(name).unwrap_or_default(),
-            );
+            let entry = entries.remove(name).unwrap_or_default();
+            add(name.to_owned(), client, cli, process, entry);
         }
         // Every other enrolled or discovered agent runs through a generic client.
-        for (name, roster) in models {
-            add(name, Aider, None, None, roster);
+        for (name, entry) in entries {
+            add(name, Aider, None, None, entry);
         }
         Self(agents)
     }
 
-    pub fn all(&self) -> impl Iterator<Item = &dyn Agent> {
-        self.0.iter().map(|e| e as &dyn Agent)
+    fn lookup(&self, name: &str) -> Option<&Agent> {
+        let exact = self.0.iter().find(|e| e.name.eq_ignore_ascii_case(name));
+        exact.or_else(|| self.0.iter().find(|e| e.matches(name)))
     }
 
-    fn lookup(&self, name: &str) -> Option<&Entity> {
-        self.0.iter().find(|e| e.matches(name))
+    /// Historical ledgers also contain clients absent from the local roster.
+    fn metered(&self, name: &str) -> bool {
+        let name = agent_name(name);
+        self.lookup(&name).map_or_else(
+            || name.ends_with("-OR"),
+            |agent| agent.billing() == Billing::Metered,
+        )
     }
 
-    pub fn get(&self, name: &str) -> Option<&dyn Agent> {
-        self.lookup(name).map(|e| e as &dyn Agent)
+    fn retired(&self) -> Vec<&str> {
+        let gone = self.0.iter().filter(|a| a.retired);
+        gone.map(Agent::name).collect()
     }
 }
 
-// Aeon's own registry; a damaged file leaves the built-in clients.
+// Aeon's own registry; a damaged file leaves the built-in clients, and so do
+// unit tests, which never read the user's.
 static REGISTRY: LazyLock<Registry> = LazyLock::new(|| {
-    Registry::load(&registry::home())
-        .unwrap_or_else(|_| Registry::build(BTreeMap::new(), BTreeMap::new()))
+    if cfg!(test) {
+        return Registry::build(BTreeMap::new());
+    }
+    Registry::load(&registry::home()).unwrap_or_else(|_| Registry::build(BTreeMap::new()))
 });
 
-pub fn all() -> impl Iterator<Item = &'static dyn Agent> {
-    REGISTRY.all()
-}
-pub fn get(name: &str) -> Option<&'static dyn Agent> {
-    REGISTRY.get(name)
+pub fn get(name: &str) -> Option<&'static Agent> {
+    REGISTRY.lookup(name)
 }
 
-// Historical ledgers also contain clients absent from the local roster.
+/// The agents marked as no longer used (`aeon agents set NAME --retired yes`).
+pub(crate) fn retired() -> Vec<&'static str> {
+    REGISTRY.retired()
+}
+
+/// Whether OpenRouter serves this agent, by any name it carried, and bills
+/// each use to the one account all of them share.
 pub(crate) fn metered(name: &str) -> bool {
-    get(name).map_or_else(
-        || name.ends_with("-OR"),
-        |agent| agent.platform().billing() == Billing::Metered,
-    )
+    REGISTRY.metered(name)
 }
 
-pub fn session_client(arg: &str) -> Option<&'static dyn Agent> {
-    REGISTRY
-        .0
-        .iter()
-        .find(|e| e.cli == Some(arg))
-        .map(|e| e as &dyn Agent)
+pub fn session_client(arg: &str) -> Option<&'static Agent> {
+    REGISTRY.0.iter().find(|e| e.cli == Some(arg))
 }
 
 pub(crate) fn matches_process(process: Process, name: &str) -> bool {
@@ -1026,9 +856,9 @@ pub(crate) fn matches_process(process: Process, name: &str) -> bool {
 }
 
 pub(crate) fn is_antigravity(name: &str) -> bool {
-    REGISTRY.lookup(name).is_some_and(|a| {
-        matches!(a.client, GeminiAg | GeminiGpt) && a.name == crate::agent_name(name)
-    })
+    REGISTRY
+        .lookup(name)
+        .is_some_and(|a| matches!(a.client, GeminiAg | GeminiGpt) && a.name == agent_name(name))
 }
 
 #[cfg(test)]

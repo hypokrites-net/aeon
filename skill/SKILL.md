@@ -13,8 +13,10 @@ Install this directory as `~/.claude/skills/aeon` with its references intact.
    their brief and hand scheduling decisions back to the orchestrator.
 2. Pick a [command](references/commands.md). Launch once from the assigned
    worktree. Keep the unique run ID and private log directory together.
-3. Read [JSON](references/json.md) from `runs` for a heartbeat or `watch`
+3. Read [JSON](references/json.md) from `runs` for one look or `watch`
    for state changes. Check progress and flags before intervening.
+   Report bad setups with `aeon flag RID --by MODEL --reason TEXT --evidence LINE --fix TEXT`.
+   Leave review of pending flags to the owner.
 4. Use the [recipes](references/recipes.md) to dispatch, refill a queue,
    review a run and read pace and value. A zero exit never authorizes landing by itself.
 5. After recording, rebuild the transaction database with
@@ -27,7 +29,7 @@ Install this directory as `~/.claude/skills/aeon` with its references intact.
    `aeon ledger report --json --root ROOT`. A row whose `usd` is null has a
    failed run of unknown cost (`cost_unknown`): say the cost is unknown, never $0.
    Run rows carry `finish_reason`, `request_id`, `prompt_class`, `tier` and
-   `template_version` (T619).
+   `template_version`.
    Each night `aeon ledger nightly --root ROOT --repos-under DIR [--budget SECS]`
    does build, survival, `aeon ledger audit` and archive in one go and ends with
    `RESULT: OK|FLAGS n`; read the flags (rise, drop over 50%, unresolved = tried and not found) in
@@ -39,6 +41,13 @@ Install this directory as `~/.claude/skills/aeon` with its references intact.
    older than 14 days to logs/archive/<day>.tar.gz with an index; nothing is
    removed before its archive is re-read and matches. Restore a log file with
    `aeon ledger archive --extract logs/<day>/PATH --root ROOT`.
+   Records are a chain of hashes: write them only with Aeon's own commands,
+   never into the files.
+   `aeon ledger verify --root ROOT` says whether it is whole (exit 3 = broken).
+   A worker never judges its own run: it reports, and may use
+   `aeon flag` or `aeon dispute`. Only the person a task is for, or the
+   orchestrator that created it, decides. Never ask for a person's key.
+   When a report carries `chain`, tell the user what it says.
 6. To give any MCP client (Claude Code, Codex, Gemini CLI, a local model
    through an Ollama or llama.cpp MCP client) access to ledger, run, quota, queue,
    profile and market data and the `stop_run` control,

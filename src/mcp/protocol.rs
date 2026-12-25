@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! MCP `dispatch` and `event` (T1464): the same A2A task and CDEvents stage
+//! MCP `dispatch` and `event`: the same A2A task and CDEvents stage
 //! as `aeon run --a2a` and `aeon event`.
 use crate::protocol::a2a::Task;
 use crate::protocol::bus::Sink;
 use crate::protocol::dispatch::{self, EventRequest, Flags};
 use crate::protocol::emit::Clock;
+use crate::protocol::project;
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
@@ -52,7 +53,16 @@ pub fn check_dispatch(args: &Args) -> Result<(Task, String, std::path::PathBuf),
 
 /// Start `aeon run --a2a` for the task under ROOT; it runs on its own.
 pub fn dispatch(root: &Path, args: &Args) -> Result<Value, String> {
-    let (task, run_id, log_dir) = check_dispatch(args)?;
+    dispatch_known(root, &crate::store::default_root(), args)
+}
+
+/// [`dispatch`], with the list of projects in `state`.
+pub fn dispatch_known(root: &Path, state: &Path, args: &Args) -> Result<Value, String> {
+    if let Some(why) = crate::run::pause::notice(state).map_err(|e| e.to_string())? {
+        return Err(format!("dispatch refused: {why}"));
+    }
+    let (mut task, run_id, log_dir) = check_dispatch(args)?;
+    project::check(&mut task, state).map_err(|e| format!("dispatch: {e}"))?;
     let dir = root.join(&log_dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let file = dir.join("a2a-task.json");
@@ -61,24 +71,20 @@ pub fn dispatch(root: &Path, args: &Args) -> Result<Value, String> {
     )
     .map_err(|e| e.to_string())?;
     std::fs::write(&file, body).map_err(|e| e.to_string())?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut command = std::process::Command::new(exe);
-    command
-        .arg("run")
-        .arg("--a2a")
-        .arg(&file)
-        .current_dir(root)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    let child = command.spawn().map_err(|e| e.to_string())?;
-    Ok(json!({"taskId": task.id, "runId": run_id, "pid": child.id(), "log": log_dir}))
+    let command = run_command(&file, root).and_then(|mut command| command.spawn());
+    let mut child = command.map_err(|e| e.to_string())?;
+    let pid = child.id();
+    // Without somebody who waits, the ended run stays as a zombie under Linux.
+    std::thread::spawn(move || child.wait());
+    Ok(json!({"taskId": task.id, "runId": run_id, "pid": pid, "log": log_dir}))
+}
+
+/// The `aeon run` of a task file, in the folder `root`.
+pub(super) fn run_command(file: &Path, root: &Path) -> std::io::Result<std::process::Command> {
+    let mut command = crate::quiet::command(std::env::current_exe()?);
+    crate::settings::hand(&mut command);
+    command.arg("run").arg("--a2a").arg(file).current_dir(root);
+    Ok(command)
 }
 
 /// The `event` tool's request.
@@ -107,9 +113,28 @@ pub fn event_request(args: &Args) -> Result<EventRequest, String> {
     if let Some(usd) = args.get("cost_usd").and_then(Value::as_f64) {
         req.cost(usd).map_err(|e| format!("event: {e}"))?;
     }
+    type Say = fn(&mut EventRequest, &str) -> Result<(), String>;
+    for (key, say) in [
+        ("title", EventRequest::title as Say),
+        ("reviewer", EventRequest::reviewer),
+        ("at", EventRequest::at),
+    ] {
+        if let Some(said) = text(args, key) {
+            say(&mut req, &said).map_err(|e| format!("event: {e}"))?;
+        }
+    }
     Ok(req)
 }
 
-pub fn event(args: &Args, sinks: Vec<Box<dyn Sink>>, clock: Clock) -> Result<Value, String> {
-    dispatch::event(&event_request(args)?, sinks, clock).map_err(|e| format!("event: {e}"))
+pub fn event(
+    args: &Args,
+    state: &Path,
+    sinks: Vec<Box<dyn Sink>>,
+    clock: Clock,
+) -> Result<Value, String> {
+    let mut req = event_request(args)?;
+    req.task = project::check_id(&req.task, state).map_err(|e| format!("event: {e}"))?;
+    req.timely(state, crate::clock::now())
+        .map_err(|e| format!("event: {e}"))?;
+    dispatch::event(&req, sinks, clock).map_err(|e| format!("event: {e}"))
 }

@@ -5,7 +5,7 @@
 `aeon mcp --root ROOT` speaks MCP over stdio (newline-delimited JSON-RPC
 2.0). It opens no port; each client starts its own copy. ROOT is Aeon's state
 dir holding `records/` (with its SQLite build), `logs/`, `tasks/`, `config/` and `market/` (default: the state dir, never the current directory).
-Every tool returns one text item containing JSON. Only `stop_run`, `dispatch`, `event` and the `agents_add`, `agents_set`, `agents_remove` tools can write; the agents tools use Aeon's own home, not ROOT.
+Every tool returns one text item containing JSON. Only `flag_runs`, `strike_runs`, `unstrike_runs`, `stop_run`, `dispatch`, `event` and the `agents_add`, `agents_set`, `agents_remove` tools can write; the agents tools use Aeon's own home, not ROOT.
 
 | Tool | Arguments | Same data as |
 | --- | --- | --- |
@@ -13,18 +13,21 @@ Every tool returns one text item containing JSON. Only `stop_run`, `dispatch`, `
 | `ledger_cost` | none | `aeon ledger cost --json --root ROOT`, priced from the stored ROOT/records.db (no rebuild) |
 | `ledger_survival` | `commit` (optional prefix) | the survival rows `aeon ledger survival` stored; never runs git |
 | `agent_status` | `agent` | `aeon runs --json --root ROOT/logs`, grouped by agent: `{"agents": {NAME: {"states": {STATE: n}, "active": [run rows]}}}`; active = running, quiet or stalled |
-| `agent_runs` | `agent`, `task`, `since` (RFC 3339) | ledger runs from ROOT/records/*.jsonl: `{"runs": [{"run_id", "agent", "task", "ts", "stages"}]}`; `ts` is the run's earliest timestamp |
+| `agent_runs` | `agent`, `task`, `since` (RFC 3339) | ledger runs from ROOT/records/*.jsonl: `{"runs": [{"run_id", "agent", "task", "ts", "stages"}]}`; `ts` is the run's earliest timestamp. A run that counts in no figure has `struck`: `{run_id, from, fault, reason, by, ts}` |
 | `queues` | `agent`, `state` (queued, started, running) | ROOT/tasks: `{"rows": [queue row + "queue", "state", "pid"], "skipped": [{"file", "row"} or {"file", "error"}]}`; `skipped` names rows that are not objects and files that are not a JSON list, and is absent when there are none |
 | `profile` | `agent` | `aeon profile --json --root ROOT` |
-| `runs` | none | `aeon runs --json --root ROOT/logs` without writing flag records |
+| `runs` | none | `aeon runs --json --root ROOT/logs` without writing flag records; a lost, orphan, leftover or stalled run has `zombie`, and those ROOT/events.jsonl knows elsewhere are added |
 | `quota` | `agent` (optional) | Latest stored readings from ROOT/records.db in `aeon quota --json` format, without refreshing local logs. `unavailable_since`: the window ended, unknown now; `probe_failed_at`: a later probe failed, the figure is old: do not dispatch on it as fresh |
 | `agents_list` | none | `aeon agents list --json` |
-| `agents_add` | `name` (required), `host`, `cli`, `models`, `pairs`, `default`, `default_effort` | `aeon agents add NAME --host H ...` |
-| `agents_set` | `name` (required), `host`, `cli`, `models`, `pairs`, `default`, `default_effort` | `aeon agents set NAME ...` |
+| `agents_add` | `name` (required), `host`, `cli`, `models`, `pairs`, `default`, `default_effort`, `retired` (true: no longer used) | `aeon agents add NAME --host H ...` |
+| `agents_set` | `name` (required), `host`, `cli`, `models`, `pairs`, `default`, `default_effort`, `retired` | `aeon agents set NAME ...` |
 | `agents_remove` | `name` (required) | `aeon agents remove NAME` |
-| `stop_run` | `run_id` (required) | `aeon stop RID --root ROOT/logs` waits for the wrapper to acknowledge the stop and never starts a run |
+| `flag_runs` | `run_ids`, `run_id`, `by`, `reason`, `fault`, `evidence`, `fix`, `dry_run`, `include_landed`, `agent`, `model`, `effort`, `task`, `cause`, `since`, `until`, `match` | Propose with evidence and a fix. Preview unless dry_run is false. |
+| `strike_runs` | `run_ids`, `run_id`, `by`, `reason`, `fault`, `evidence`, `fix`, `dry_run`, `include_landed`, `agent`, `model`, `effort`, `task`, `cause`, `since`, `until`, `match` | Propose to leave runs out: at once only when by names the orchestrator that created them and this account has its key, else a flag that waits. Preview unless dry_run is false. |
+| `unstrike_runs` | `run_ids`, `run_id`, `by`, `dry_run`, `agent`, `model`, `effort`, `task`, `cause`, `since`, `until`, `match` | The same, to count runs again. Preview unless dry_run is false. |
+| `stop_run` | `run_id` (required) | `aeon stop RID` for a run under ROOT/logs or where ROOT/events.jsonl says it logs; waits for the wrapper to acknowledge the stop, ends the rest of the run's own tree when the wrapper is gone, and never starts a run |
 | `dispatch` | `task` (required, an A2A Task whose id is TASK::PROJECT or whose metadata names the project), `command` (array) | `aeon run --a2a FILE` under ROOT; returns taskId, runId, pid. A task without `liminal.agent` is refused: Aeon never chooses one |
-| `event` | `type` (required), `task` (required), `subject`, `repo`, `outcome`, `reason`, `agent`, `model`, `effort`, `run_id`, `commit`, `added`, `removed`, `test_lines`, `code_lines` (integers), `cost_usd` (number) | `aeon event TYPE --task ID::PROJECT ...`; returns the CloudEvent |
+| `event` | `type` (required), `task` (required), `subject`, `repo`, `outcome`, `reason`, `agent`, `model`, `effort`, `run_id`, `title`, `reviewer`, `at`, `commit`, `added`, `removed`, `test_lines`, `code_lines` (integers), `cost_usd` (number) | `aeon event TYPE --task ID::PROJECT ...`; returns the CloudEvent |
 | `card` | none | `aeon card` |
 | `protocols` | none | `aeon protocols` |
 | `bench_results` | none | One row per agent from `aeon bench report --json --root ROOT/bench`, selected by greatest `last_run`. |
@@ -37,7 +40,7 @@ Agent names match without case; a filter that matches nothing returns an
 empty list, not an error. A bad `since` or `state` gives `isError: true`.
 
 Resources: `report://NAME/today/json` (computed on each read),
-`report://NAME/today/html` (the page built for today, Pacific; -32002 when
+`report://NAME/today/html` (the page built for today, in UTC; -32002 when
 none is built yet), `report://NAME/DATE/json` and `report://NAME/DATE/html` (mimeType
 `text/html`), the files `aeon report NAME build` wrote. `resources/list`
 names today/json for each report, today/html when today's page is built,

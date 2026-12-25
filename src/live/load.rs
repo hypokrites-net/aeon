@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Load index per process tree (T1479): every 5 s a sample of the tree's
+//! Load index per process tree: every 5 s a sample of the tree's
 //! running or runnable members plus its CPU-seconds per second, smoothed
 //! with Linux's 1, 5 and 15 minute decay.
 use super::Time;

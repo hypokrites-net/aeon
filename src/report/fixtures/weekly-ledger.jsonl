@@ -1,5 +1,5 @@
-{"ts":"2026-12-14T07:00:00Z","event":"start","run_id":"w0","agent":"Codex","task":"W0"}
-{"ts":"2026-12-14T07:30:00Z","event":"outcome","run_id":"w0","result":"landed","landed_added":999,"landed_removed":1,"cost_usd":50}
+{"ts":"2026-12-13T23:00:00Z","event":"start","run_id":"w0","agent":"Codex","task":"W0"}
+{"ts":"2026-12-13T23:30:00Z","event":"outcome","run_id":"w0","result":"landed","landed_added":999,"landed_removed":1,"cost_usd":50}
 {"ts":"2026-12-14T09:00:00Z","event":"start","run_id":"w1","agent":"codex","task":"W1"}
 {"ts":"2026-12-14T10:00:00Z","event":"end","run_id":"w1","exit":0,"wall_s":600,"cost_usd":2}
 {"ts":"2026-12-14T11:00:00Z","event":"outcome","run_id":"w1","result":"landed","landed_added":80,"landed_removed":20}
@@ -11,4 +11,4 @@
 {"ts":"2026-12-16T11:00:00Z","event":"outcome","run_id":"w3","result":"failed"}
 {"ts":"2026-12-17T06:00:00Z","event":"task-end","agent":"Claude","task":"W4","result":"done","role":"code","pacing":{"pct":30,"t":3.5}}
 {"ts":"2026-12-17T07:00:00Z","event":"task-end","agent":"Claude","task":"W5","result":"done","role":"code","pacing":{"pct":60,"t":3.5}}
-{"ts":"2026-12-18T09:00:00Z","event":"outcome","run_id":"w2","result":"landed","landed_added":7000,"landed_removed":0,"cost_usd":40}
+{"ts":"2026-12-18T00:00:00Z","event":"outcome","run_id":"w2","result":"landed","landed_added":7000,"landed_removed":0,"cost_usd":40}

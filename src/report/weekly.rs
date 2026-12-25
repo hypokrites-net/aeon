@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The `weekly` report (A1-REPORTS, T606, T814): the ISO week (Monday, Pacific)
+//! The `weekly` report: the ISO week (from Monday, UTC)
 //! ending on DAY, per agent: landed tasks, landed lines, value, cost, $ per landed
 //! task and line, and pace against the even line. Built on the hourly
 //! report's helpers ([`super::hourly::window`], [`super::pace::probes`]).
 
 use super::Report;
-use super::hourly::{agent_name, end_of_day, ledger_figures, read_records, when, window};
-use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
+use super::hourly::{ledger_figures, read_records, when, window};
+use super::page::{cell, esc, head, rows, table};
+use super::records::Time;
+use crate::clock::end_of_day;
+use crate::history::ratio;
+use crate::ledger::archive::Unread;
+use crate::names::agent_name;
+use crate::strike::{Left, Strikes};
+use chrono::{Datelike, Duration, NaiveDate};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-
-type Time = DateTime<Utc>;
 
 pub const SCHEMA_VERSION: u64 = 1;
 
@@ -25,8 +30,8 @@ impl Report for Weekly {
         "the ISO week to DAY: landed tasks, lines, value, cost, $ per task and line, pace per agent"
     }
     fn data(&self, root: &Path, day: Option<NaiveDate>) -> Result<Value, String> {
-        let day = day.unwrap_or_else(|| crate::brief::pacific(std::time::SystemTime::now().into()));
-        Ok(document(root, day))
+        let day = day.unwrap_or_else(crate::clock::today);
+        Ok(document(root, day)?)
     }
     fn html(&self, data: &Value) -> Option<String> {
         Some(html(data))
@@ -41,17 +46,6 @@ pub fn monday(day: NaiveDate) -> NaiveDate {
 /// The even line: the share of the week used by an even pace at t days.
 pub fn even(t: f64) -> f64 {
     100.0 * t.clamp(0.0, 7.0) / 7.0
-}
-
-fn iso(t: Time) -> String {
-    t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-}
-
-fn ratio(a: Option<f64>, b: Option<f64>) -> Option<f64> {
-    match (a, b) {
-        (Some(a), Some(b)) if b != 0.0 => Some(a / b),
-        _ => None,
-    }
 }
 
 /// Landed lines (landed_added + landed_removed of `outcome` landed records)
@@ -134,7 +128,7 @@ fn weekly_pacing(records: &[Value], since: Time, until: Time) -> Vec<Value> {
         }
         let line = even(t);
         rows.push(
-            json!({"agent": agent, "ts": iso(seen), "resets_at": end.map(iso),
+            json!({"agent": agent, "ts": crate::clock::seconds(seen), "resets_at": end.map(crate::clock::seconds),
                          "pct": pct, "t": t, "even": line, "gap": pct - line}),
         );
         previous = Some((agent, end, t));
@@ -143,15 +137,20 @@ fn weekly_pacing(records: &[Value], since: Time, until: Time) -> Vec<Value> {
 }
 
 /// The weekly document for the ISO week ending on DAY.
-pub fn document(root: &Path, day: NaiveDate) -> Value {
+pub fn document(root: &Path, day: NaiveDate) -> Result<Value, Unread> {
     let since = end_of_day(monday(day) - Duration::days(1));
     let until = end_of_day(day);
-    let records = read_records(root);
+    let records = read_records(root)?;
     let have = records.is_some();
-    let records = records.unwrap_or_default();
+    let all = records.unwrap_or_default();
+    let pace_rows = weekly_pacing(&all, since, until);
+    let records = Strikes::load(root)?.keep(all);
+    let left = Left::when(&records, |e| {
+        let at = e["at"].as_str().and_then(super::hourly::parse_time);
+        at.is_some_and(|t| since <= t && t < until)
+    });
     let w = window(&records, since, until);
     let lines = landed_lines(&records, since, until);
-    let pace_rows = weekly_pacing(&records, since, until);
     // Use the ledger's market benchmark, but only this week's lines and spend.
     let figures = crate::ledger::report::report(root)
         .ok()
@@ -159,11 +158,13 @@ pub fn document(root: &Path, day: NaiveDate) -> Value {
         .and_then(ledger_figures);
     let mpl = figures.as_ref().and_then(|f| f["market_per_line"].as_f64());
 
+    let excluded = Left::by_agent(&records, since, until);
     let names: BTreeSet<String> = w["agents"]
         .as_object()
         .into_iter()
         .flat_map(|m| m.keys().cloned())
         .chain(lines.keys().cloned())
+        .chain(excluded.keys().cloned())
         .chain(
             pace_rows
                 .iter()
@@ -181,15 +182,23 @@ pub fn document(root: &Path, day: NaiveDate) -> Value {
             if let Some(l) = l {
                 total_lines = Some(total_lines.unwrap_or(0.0) + l);
             }
-            json!({"agent": a, "landed": landed,
+            let mut row = json!({"agent": a, "landed": landed,
                    "failed": t["failed"].as_u64().unwrap_or(0),
                    "lines": l, "usd": usd,
-                   "usd_per_task": ratio(usd, Some(landed as f64)),
-                   "usd_per_line": ratio(usd, l)})
+                   "usd_per_task": ratio(usd, landed as f64),
+                   "usd_per_line": ratio(usd, l.unwrap_or(0.0))});
+            if let Some(left) = excluded.get(a) {
+                left.note(&mut row);
+            }
+            row
         })
         .collect();
     let stale = |mut v: Value| {
-        v["stale_since"] = if have { Value::Null } else { json!(iso(until)) };
+        v["stale_since"] = if have {
+            Value::Null
+        } else {
+            json!(crate::clock::seconds(until))
+        };
         if !have {
             v["missing"] = json!("records/*.jsonl");
         }
@@ -197,12 +206,13 @@ pub fn document(root: &Path, day: NaiveDate) -> Value {
     };
     let landed = w["landed"].as_u64().unwrap_or(0);
     let usd = w["usd"].as_f64();
-    let week = stale(json!({
+    let mut week = stale(json!({
         "iso_week": format!("{}-W{:02}", day.iso_week().year(), day.iso_week().week()),
-        "since": iso(since), "until": iso(until),
+        "since": crate::clock::seconds(since), "until": crate::clock::seconds(until),
         "landed": landed, "failed": w["failed"], "lines": total_lines, "usd": usd,
-        "usd_per_task": ratio(usd, Some(landed as f64)),
-        "usd_per_line": ratio(usd, total_lines)}));
+        "usd_per_task": ratio(usd, landed as f64),
+        "usd_per_line": ratio(usd, total_lines.unwrap_or(0.0))}));
+    left.note(&mut week);
     let mut value = json!({"market_per_line": mpl, "stale_since": null});
     if figures.is_none() {
         value["missing"] = json!("records.db");
@@ -210,7 +220,7 @@ pub fn document(root: &Path, day: NaiveDate) -> Value {
         value["missing"] = json!("market/prices.json");
     }
     if !value["missing"].is_null() {
-        value["stale_since"] = json!(iso(until));
+        value["stale_since"] = json!(crate::clock::seconds(until));
     }
     let mut doc = Map::new();
     doc.insert("schema_version".into(), json!(SCHEMA_VERSION));
@@ -220,52 +230,15 @@ pub fn document(root: &Path, day: NaiveDate) -> Value {
     doc.insert("value".into(), value);
     doc.insert("by_agent".into(), stale(json!({"rows": rows})));
     doc.insert("pacing".into(), stale(json!({"rows": pace_rows})));
-    Value::Object(doc)
-}
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-}
-
-fn cell(v: &Value) -> String {
-    match v {
-        Value::Null => "&ndash;".into(),
-        Value::Number(n) => match n.as_f64() {
-            Some(x) if x.fract() != 0.0 => format!("{x:.2}"),
-            _ => n.to_string(),
-        },
-        Value::String(s) => esc(s),
-        other => esc(&other.to_string()),
-    }
-}
-
-fn table(rows: &Value, cols: &[&str]) -> String {
-    let mut h = String::from("<table><tr>");
-    for c in cols {
-        h += &format!("<th>{c}</th>");
-    }
-    h += "</tr>";
-    for r in rows.as_array().into_iter().flatten() {
-        h += "<tr>";
-        for c in cols {
-            h += &format!("<td>{}</td>", cell(&r[*c]));
-        }
-        h += "</tr>";
-    }
-    h + "</table>"
+    Ok(Value::Object(doc))
 }
 
 /// A static page (no JavaScript) of a weekly data document.
 pub fn html(d: &Value) -> String {
     let w = &d["week"];
-    let mut h = format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Weekly {}</title></head><body><h1>Week {} (to {})</h1>",
-        cell(&w["iso_week"]),
-        cell(&w["iso_week"]),
-        cell(&d["date"])
-    );
+    let name = w["iso_week"].as_str().unwrap_or_default();
+    let mut h = head(&format!("Weekly {name}"));
+    h += &format!("<h1>Week {} (to {})</h1>", esc(name), cell(&d["date"]));
     for key in ["week", "by_agent", "value", "pacing"] {
         let section = &d[key];
         if !section["stale_since"].is_null() {
@@ -277,7 +250,7 @@ pub fn html(d: &Value) -> String {
         }
     }
     h += &table(
-        &json!([w]),
+        [w],
         &[
             "landed",
             "failed",
@@ -287,9 +260,12 @@ pub fn html(d: &Value) -> String {
             "usd_per_line",
         ],
     );
+    if let Some(line) = crate::strike::line(&w["left_out"]) {
+        h += &format!("<p>{}</p>", esc(&line));
+    }
     h += "<h2>By agent</h2>";
     h += &table(
-        &d["by_agent"]["rows"],
+        rows(&d["by_agent"]),
         &[
             "agent",
             "landed",
@@ -300,9 +276,14 @@ pub fn html(d: &Value) -> String {
             "usd_per_line",
         ],
     );
+    for row in rows(&d["by_agent"]) {
+        if let Some(line) = crate::strike::line(&row["left_out"]) {
+            h += &format!("<p>{} {}</p>", cell(&row["agent"]), esc(&line));
+        }
+    }
     h += "<h2>Pace against the even line</h2>";
     h += &table(
-        &d["pacing"]["rows"],
+        rows(&d["pacing"]),
         &["agent", "resets_at", "pct", "t", "even", "gap"],
     );
     h + "</body></html>\n"
@@ -311,14 +292,13 @@ pub fn html(d: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, path::PathBuf};
+    use std::fs;
 
-    struct Fixture(PathBuf);
+    struct Fixture(crate::scratch::Scratch);
 
     impl Fixture {
         fn new(tag: &str, log: &str) -> Self {
-            let root = std::env::temp_dir().join(format!("weekly-{tag}-{}", std::process::id()));
-            fs::create_dir(&root).unwrap();
+            let root = crate::scratch::test_dir(&format!("weekly-{tag}"));
             let fixture = Self(root);
             fs::create_dir(crate::store::ledger_dir(&fixture.0)).unwrap();
             fs::write(crate::store::ledger_dir(&fixture.0).join("week.jsonl"), log).unwrap();
@@ -329,12 +309,6 @@ mod tests {
             Weekly
                 .data(&self.0, Some("2026-12-17".parse().unwrap()))
                 .unwrap()
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).unwrap();
         }
     }
 
@@ -393,7 +367,7 @@ mod tests {
             r#"
 {"event":"end","ts":"2026-12-14T09:00:00Z","run_id":"a","agent":"Codex","cost_usd":2,"tokens":{"in":100,"out":50}}
 {"event":"outcome","ts":"2026-12-14T10:00:00Z","run_id":"a","result":"landed","landed_added":10}
-{"event":"end","ts":"2026-12-18T08:00:00Z","run_id":"b","agent":"Codex","cost_usd":10}
+{"event":"end","ts":"2026-12-18T00:00:00Z","run_id":"b","agent":"Codex","cost_usd":10}
 "#,
         );
         crate::ledger::db::build(&f.0).unwrap();
@@ -414,7 +388,7 @@ mod tests {
     fn missing_db_keeps_weekly_counts() {
         let f = Fixture::new("missing", include_str!("fixtures/weekly-ledger.jsonl"));
         let d = f.data();
-        assert_eq!(d["value"]["stale_since"], "2026-12-18T08:00:00Z");
+        assert_eq!(d["value"]["stale_since"], "2026-12-18T00:00:00Z");
         assert_eq!(d["value"]["missing"], "records.db");
         assert_eq!(d["by_agent"]["rows"][1]["usd_per_task"], 2.0);
         assert_eq!(d["week"]["lines"], 400.0);

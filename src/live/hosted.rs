@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! What the CLIs' own metadata adds to the OS's processes (T1604): true
+//! What the CLIs' own metadata adds to the OS's processes: true
 //! start times, the model a Claude session really uses, the subagents inside
 //! it, and the sessions a Codex app server hosts.
 use super::{
@@ -230,7 +230,7 @@ pub(super) fn clis(
 pub(super) fn enrich(rows: &mut [LiveRow], began: &BTreeMap<u32, Time>, sessions: &Sessions) {
     for row in rows {
         if let Some(t) = began.get(&row.pid) {
-            row.start = t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+            row.start = crate::clock::seconds(*t);
         }
         if let Some((_, h)) = sessions.cli.iter().find(|(pid, _)| *pid == row.pid)
             && h.model.is_some()
@@ -283,6 +283,13 @@ pub(super) fn nest(runs: Vec<Run>, sessions: &Sessions, now: Time) -> Vec<Run> {
         for a in &s.agents {
             let (model, effort) = (a.model.as_deref(), a.effort.as_deref());
             let own = super::feed::name(&agent, model, effort);
+            let first = a.description.as_deref().and_then(crate::task_id);
+            // Handed another one, or written to about others: its title is
+            // then of what it started with.
+            let started = match &a.task {
+                Some(now) => first.as_ref() != Some(now),
+                None => !a.others.is_empty() && !first.iter().any(|id| a.others.contains(id)),
+            };
             out.push(Run {
                 id: format!("{host}/{}", a.id),
                 depth: a.depth,
@@ -290,7 +297,9 @@ pub(super) fn nest(runs: Vec<Run>, sessions: &Sessions, now: Time) -> Vec<Run> {
                 other_model: super::feed::short(model, effort).filter(|_| own != who),
                 who: own,
                 provider: provider.clone(),
-                task: a.description.as_deref().and_then(crate::task_id),
+                handed: a.task.is_some(),
+                started,
+                task: a.task.clone().or(first),
                 title: a.description.clone(),
                 origin: Some(Origin::new(origin::AGENT, format!("inside session {pid}"))),
                 state: super::feed::watchdog((now - a.wrote).num_seconds().max(0)).into(),
@@ -360,10 +369,7 @@ fn grok(pid: u32, c: &Chat, now: Time) -> Run {
 /// A session the Codex app's server hosts.
 fn codex(pid: u32, h: &Hosted, now: Time) -> Run {
     let (model, effort) = (h.model.as_deref(), h.effort.as_deref());
-    let folder = h
-        .cwd
-        .as_deref()
-        .and_then(|c| c.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next());
+    let folder = h.cwd.as_deref().map(crate::words::folder_name);
     let provider = super::feed::process_title(crate::Agent::Codex);
     let evidence = format!("the Codex app's server, pid {pid}");
     Run {
@@ -405,6 +411,7 @@ mod tests {
 
     fn agent(id: &str, depth: usize, description: &str, model: &str) -> claude_live::Subagent {
         claude_live::Subagent {
+            log: None,
             id: id.into(),
             depth,
             description: Some(description.into()),
@@ -413,11 +420,14 @@ mod tests {
             began: Some(at("2026-12-17T11:30:00Z")),
             wrote: at("2026-12-17T11:59:58Z"),
             tokens: Some((120, 34)),
+            task: None,
+            others: Vec::new(),
         }
     }
 
     fn hosted(id: &str, cwd: &str, turn: Option<Turn>) -> Hosted {
         Hosted {
+            log: None,
             id: id.into(),
             model: Some("gpt-x".into()),
             effort: Some("low".into()),
@@ -433,7 +443,7 @@ mod tests {
 
     /// The table's rows, second lines included.
     fn shown(s: &super::super::Snapshot) -> Vec<String> {
-        let (_, rows) = super::super::jobs::table(s);
+        let rows = super::super::jobs::rows(s);
         rows.into_iter()
             .flat_map(|r| r.lines.into_iter().chain(r.more))
             .map(|l| super::super::tests::flat(&l, super::super::jobs::marks(s)))
@@ -446,15 +456,12 @@ mod tests {
         s.size = (120, 60);
         s.live = live;
         s.recorded = [("Claude", "claude"), ("Codex", "codex"), ("Grok", "grok")]
-            .map(|(name, client)| super::super::feed::Recorded {
-                row: crate::instances::AgentRow {
-                    name: name.into(),
-                    client: client.into(),
-                    host: "subscription".into(),
-                    first_seen: "2026-12-17T09:00:00Z".into(),
-                    last_seen: "2026-12-17T11:00:00Z".into(),
-                },
-                pairs: vec![("model-idle".into(), "high".into())],
+            .map(|(name, client)| crate::instances::AgentRow {
+                name: name.into(),
+                client: client.into(),
+                host: "subscription".into(),
+                first_seen: "2026-12-17T09:00:00Z".into(),
+                last_seen: "2026-12-17T11:00:00Z".into(),
             })
             .into();
         s.sessions = sessions;
@@ -513,6 +520,43 @@ mod tests {
                 "Claude (Anthropic)     unknown  unknown",
                 "  last seen 1h00m ago"
             ]
+        );
+    }
+
+    #[test]
+    fn an_agent_that_took_on_another_task_shows_that_one() {
+        let row_of = |task: Option<&str>, others: &[&str]| {
+            let mut a = agent("x1", 1, "Coder: T77001 parser", "claude-model-c");
+            a.task = task.map(Into::into);
+            a.others = others.iter().map(|s| s.to_string()).collect();
+            let sessions = Sessions {
+                claude: vec![Live {
+                    pid: 7,
+                    agents: vec![a],
+                    ..Live::default()
+                }],
+                ..Sessions::default()
+            };
+            let s = view(vec![row(7, "Claude", Some("model-a"))], sessions);
+            let mut rows = shown(&s).into_iter();
+            let line = rows.find(|l| l.contains("parser")).unwrap();
+            line.split("  model-c").next().unwrap().trim().to_owned()
+        };
+        assert_eq!(row_of(None, &[]), r#"T77001  "Coder: parser""#);
+        assert_eq!(row_of(None, &["T77001"]), r#"T77001  "Coder: parser""#);
+        assert_eq!(row_of(Some("T77001"), &[]), r#"T77001  "Coder: parser""#);
+        assert_eq!(
+            row_of(Some("T77002"), &["T77003"]),
+            r#"T77002  started as  "Coder: T77001 parser""#
+        );
+        // Its own task beside another one: still at that.
+        assert_eq!(
+            row_of(None, &["T77002", "T77001"]),
+            r#"T77001  "Coder: parser""#
+        );
+        assert_eq!(
+            row_of(None, &["T77002"]),
+            r#"started as  T77001  "Coder: parser""#
         );
     }
 

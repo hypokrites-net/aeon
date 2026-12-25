@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! One private datagram per event. Paths can contain tabs and newlines.
-use super::{Collector, Event, Loss, Observation, Record, Transfer, io};
+use super::{Collector, Event, Observation, io};
 const LIMIT: usize = 320;
 
 // Exit 1 covers both BPF setup failure and ring buffer loss. Only a
@@ -16,7 +16,7 @@ fn exited(code: Option<i32>, received: bool) -> io::Error {
     }
 }
 
-pub(super) fn decode(packet: &[u8]) -> io::Result<Record> {
+pub(super) fn decode(packet: &[u8]) -> io::Result<Event> {
     if packet == b"no-cap-bpf" {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -40,45 +40,12 @@ pub(super) fn decode(packet: &[u8]) -> io::Result<Record> {
             .and_then(|s| s.parse::<u64>().ok())
             .ok_or_else(bad)
     };
-    if first == b"loss" {
-        return Ok(Record::Loss(Loss {
-            dropped_events: number(kind)?,
-            lost_buffers: number(data)?,
-        }));
-    }
     let pid = u32::try_from(number(first)?)
         .ok()
         .filter(|p| !matches!(*p, 0 | u32::MAX))
         .ok_or_else(bad)?;
-    if kind == b"fork" {
-        let parent = u32::try_from(number(data)?).map_err(|_| bad())?;
-        return Ok(Record::Fork { pid, parent });
-    }
-    if matches!(kind, b"send" | b"receive") {
-        let mut fields = data.splitn(3, |b| *b == b'\t');
-        let proto = match fields.next() {
-            Some(b"tcp") => "tcp",
-            Some(b"udp") => "udp",
-            _ => return Err(bad()),
-        };
-        let remote = std::str::from_utf8(fields.next().ok_or_else(bad)?)
-            .ok()
-            .and_then(|s| s.parse::<std::net::SocketAddr>().ok())
-            .ok_or_else(bad)?;
-        let bytes = number(fields.next().ok_or_else(bad)?)?;
-        if bytes == 0 {
-            return Err(bad());
-        }
-        return Ok(Record::Transfer(Transfer {
-            pid,
-            proto,
-            remote: remote.to_string(),
-            sending: kind == b"send",
-            bytes,
-        }));
-    }
     let value = String::from_utf8_lossy(data).into_owned();
-    Ok(Record::Event(match kind {
+    Ok(match kind {
         b"exec" | b"exit" if data.len() <= 15 => Event::Process {
             pid,
             exiting: kind == b"exit",
@@ -98,7 +65,7 @@ pub(super) fn decode(packet: &[u8]) -> io::Result<Record> {
                 .to_string(),
         },
         _ => return Err(bad()),
-    }))
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -141,10 +108,7 @@ mod client {
             self.connection = Some((rx, child));
             Ok(())
         }
-        fn poll(&mut self, tree: &Observation) -> io::Result<Option<Event>> {
-            self.poll_record(tree)?.map(Record::into_event).transpose()
-        }
-        fn poll_record(&mut self, _: &Observation) -> io::Result<Option<Record>> {
+        fn poll(&mut self, _: &Observation) -> io::Result<Option<Event>> {
             let (rx, child) = self
                 .connection
                 .as_mut()
@@ -189,10 +153,7 @@ pub(super) mod tests {
         fn start(&mut self, _: &Observation) -> io::Result<()> {
             Ok(())
         }
-        fn poll(&mut self, tree: &Observation) -> io::Result<Option<Event>> {
-            self.poll_record(tree)?.map(Record::into_event).transpose()
-        }
-        fn poll_record(&mut self, _: &Observation) -> io::Result<Option<Record>> {
+        fn poll(&mut self, _: &Observation) -> io::Result<Option<Event>> {
             self.0
                 .next()
                 .filter(|s| !s.is_empty())
@@ -246,28 +207,6 @@ pub(super) mod tests {
             ["file", "kernel_exit"]
         );
         assert!(session.poll(&super::super::tests::tree()).is_empty());
-    }
-
-    #[test]
-    fn accepts_recorded_lifecycle_transfer_and_loss_packets() {
-        for packet in [
-            "43\tfork\t42",
-            "43\tsend\ttcp\t192.0.2.1:80\t128",
-            "loss\t5\t2",
-        ] {
-            assert!(decode(packet.as_bytes()).is_ok(), "{packet}");
-        }
-        for packet in [
-            "43\tsend\ttcp\t192.0.2.1:80\t0",
-            "43\tsend\ttcp\t192.0.2.1:80\t128\textra",
-            "loss\t5\t",
-        ] {
-            assert_eq!(
-                decode(packet.as_bytes()).unwrap_err().kind(),
-                io::ErrorKind::InvalidData,
-                "{packet}"
-            );
-        }
     }
 
     #[test]
@@ -338,11 +277,11 @@ pub(super) mod tests {
         let packet = format!("42\topen\t{path}");
         assert_eq!(
             decode(packet.as_bytes()).unwrap(),
-            Record::Event(Event::File {
+            Event::File {
                 pid: 42,
                 op: "open".into(),
                 path,
-            })
+            }
         );
     }
 }

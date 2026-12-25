@@ -1,56 +1,216 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The keys of the view: one table says what each does, and the key bar, the
 //! help and the view itself all read it.
+use super::errand::Errand;
 use super::{
     Snapshot,
     jobs::{self, Pick},
 };
+use crate::ledger::own::Outcome;
+use crate::run::acts::{Deed, Level, Target};
+use crate::run::pause::{self, Selector};
 use std::collections::BTreeSet;
 
-#[derive(Default, Debug)]
-pub(super) enum Sort {
-    #[default]
-    Cpu,
-    Memory,
-    Context,
+pub(super) enum Prompt {
+    All(bool),
+    Duration(Selector, String),
+    Build(Vec<pause::Offer>),
 }
 
-impl Sort {
-    fn name(&self) -> &'static str {
+impl Prompt {
+    pub fn text(&self) -> String {
         match self {
-            Sort::Cpu => "CPU",
-            Sort::Memory => "memory",
-            Sort::Context => "context",
+            Self::All(true) => "Resume all Aeon runs? [y/N]".into(),
+            Self::All(false) => "Pause all Aeon runs? [y/N]".into(),
+            Self::Duration(_, s) => {
+                format!("Pause for (50m, 2h, blank until resumed) {s}_  Enter / Esc")
+            }
+            Self::Build(offers) => {
+                let o = &offers[0];
+                format!("Pause build {} #{} separately? [y/N]", o.name, o.pid)
+            }
         }
     }
 }
 
+impl Snapshot {
+    fn pause_key(&mut self) {
+        match &self.view.selected {
+            None | Some(Pick::Provider(_)) => {
+                self.view.pause = Some(Prompt::All(self.pauses.all.is_some()))
+            }
+            Some(Pick::Job(_, id)) => {
+                let run = id.parse().ok().and_then(|pid| jobs::managed(self, pid));
+                if let Some(run) = run {
+                    let selector = Selector::Run(run.id.clone());
+                    if run.paused {
+                        self.submit_pause(selector, true, None);
+                    } else {
+                        self.view.pause = Some(Prompt::Duration(selector, String::new()));
+                    }
+                } else {
+                    self.view.said =
+                        Some("not paused, started elsewhere or no separate run".into());
+                }
+            }
+            Some(Pick::App(_)) => self.view.said = Some("not paused, started elsewhere".into()),
+            _ => self.view.said = Some("Select a running job or a provider".into()),
+        }
+    }
+
+    fn submit_pause(&mut self, selector: Selector, resume: bool, ms: Option<u64>) {
+        self.view.wants.push(Errand::Pause(pause::Command {
+            selector,
+            resume,
+            ms,
+        }));
+        self.view.said = Some(if resume { "Resuming..." } else { "Pausing..." }.into());
+    }
+
+    fn answer_pause(&mut self, prompt: Prompt, code: u8) {
+        let yes = matches!(code, b'y' | b'Y');
+        match prompt {
+            Prompt::All(true) if yes => self.submit_pause(Selector::All, true, None),
+            Prompt::All(false) if yes => {
+                self.view.pause = Some(Prompt::Duration(Selector::All, String::new()))
+            }
+            Prompt::All(_) => (),
+            Prompt::Duration(selector, mut s) => {
+                match code {
+                    ESC => return,
+                    ENTER | 10 => {
+                        let ms = pause::duration(&s);
+                        if s.is_empty() || ms.is_some() {
+                            return self.submit_pause(selector, false, ms);
+                        }
+                        self.view.said = Some("Use a positive time such as 50m or 2h".into());
+                    }
+                    8 | 127 => {
+                        s.pop();
+                    }
+                    b'0'..=b'9' | b'h' | b'm' | b's' if s.len() < 16 => s.push(char::from(code)),
+                    _ => (),
+                }
+                self.view.pause = Some(Prompt::Duration(selector, s));
+            }
+            Prompt::Build(mut offers) => {
+                if code == ESC {
+                    return;
+                }
+                let offer = offers.remove(0);
+                if yes {
+                    self.view.wants.push(Errand::Build(offer));
+                }
+                if !offers.is_empty() {
+                    self.view.pause = Some(Prompt::Build(offers));
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(super) enum Sort {
+    #[default]
+    Cpu,
+    Memory,
+    /// What started first on top.
+    Time,
+    /// By name and start: no row moves by itself.
+    Usual,
+}
+
 #[derive(Default)]
 pub(super) struct View {
+    /// The panels, on a terminal that can show them.
+    pub board: Option<super::board::Board>,
     pub selected: Option<Pick>,
+    pub pause: Option<Prompt>,
+    pub form: Option<super::feedback::Form>,
+    /// The windows of the settings, while they are open.
+    pub settings: Option<super::windows::Settings>,
     pub sort: Sort,
     pub filter: String,
     pub editing: bool,
     /// Providers whose rows are folded into their own.
     pub folded: BTreeSet<String>,
+    /// Providers whose lost, orphan, leftover and stalled runs show as rows.
+    pub unfolded: BTreeSet<String>,
+    /// What is done if the next key is `y`.
+    pub confirm: Option<(Deed, Target)>,
+    /// What the user asked to be done, and what the row is called.
+    pub deed: Option<(Deed, Target, String)>,
+    /// What came of the last one, until the next key.
+    pub said: Option<String>,
+    /// What is wrong with the settings of this account.
+    pub warning: Option<String>,
     pub follow: bool,
     pub detail: Option<Vec<String>>,
     pub detail_state: Option<String>,
     /// The first line of the help shown, while it is open.
     pub help: Option<usize>,
+    /// The first line of the ledger's page shown, while it is open.
+    pub page: Option<usize>,
+    /// The runs of a count of the first line, while they show.
+    pub window: Option<super::outcomes::Window>,
+    pub here: super::outcomes::Here,
+    /// The second line, while it is open.
+    pub menu: Option<super::actions::Menu>,
+    /// The Actions line can be opened (`run::acts::on`).
+    pub actions: bool,
+    pub shade: super::bar::Shade,
     /// The terminal shows characters beyond ASCII.
     pub unicode: bool,
+    /// When each provider's account figures are read again.
+    pub accounts: super::accounts::Accounts,
+    /// What such a reading found that no store holds, for the next look.
+    pub found: Vec<crate::sessions::Quota>,
+    /// How often the figures are read, and how long that takes when longer.
+    pub delay: super::delay::Delay,
+    pub late: Option<std::time::Duration>,
+    /// The newest figures that follow the delay.
+    pub beat: Option<super::pulse::Beat>,
+    /// Nothing was read yet.
+    pub waiting: bool,
+    /// What the keys asked for beside `deed`.
+    pub wants: Vec<super::errand::Errand>,
+    /// The acts under way, each with the line that says so.
+    pub doing: Vec<(Target, String)>,
+    /// What was halted since the last scan.
+    pub stopped: Vec<Target>,
+    /// The end of an agent's action logs, as last read.
+    pub tail: Option<(crate::Agent, Vec<String>)>,
+    /// The agents whose action logs are being read.
+    pub reading: Vec<crate::Agent>,
 }
 
 /// What a key does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Act {
     Help,
+    Actions,
+    Freeze,
+    Halt,
+    Strike,
+    Priority,
+    Slow,
+    View,
+    SortCpu,
+    Collapse,
+    Expand,
+    /// The settings as windows.
+    Settings,
+    /// One of the priorities to choose from.
+    Level(Level),
+    Feedback,
+    /// The window with the runs of a count.
+    Runs(Outcome),
     Search,
     FoldAll,
     Sort,
     Details,
     Fold,
+    Stop,
     Back,
     Quit,
     Up,
@@ -63,6 +223,13 @@ pub(super) enum Act {
     Right,
     LineDown,
     LineUp,
+    Longer,
+    Shorter,
+    Rarer,
+    Sooner,
+    Reload,
+    /// The ledger's page.
+    Ledger,
 }
 
 pub(super) struct Key {
@@ -91,21 +258,38 @@ const fn key(
     }
 }
 
-const ENTER: u8 = 13;
+pub(super) const ENTER: u8 = 13;
 pub(super) const ESC: u8 = 27;
-const CTRL_C: u8 = 3;
+pub(super) const CTRL_C: u8 = 3;
+pub(super) const F10: u8 = F0 + 10;
 
-/// In the order of the bar.
+/// In the order of the two bars.
 #[rustfmt::skip]
-pub(super) const KEYS: [Key; 18] = [
+pub(super) const KEYS: [Key; 37] = [
     key(Act::Help, &[F0 + 1, b'?', b'h'], "F1", "F1 ? h", "this list; again to close it"),
-    key(Act::Search, &[F0 + 3, b'/'], "F3", "F3 /", "only providers with the typed text; Enter keeps, Esc clears"),
-    key(Act::FoldAll, &[F0 + 5, b'p'], "F5", "F5 p", "collapse every provider, or expand all"),
-    key(Act::Sort, &[F0 + 6, b's'], "F6", "F6 s", "sort by CPU, memory, then context"),
+    key(Act::Search, &[F0 + 2, b'/'], "F2", "F2 /", "only providers with the typed text; Enter keeps, Esc clears"),
+    key(Act::Actions, &[F0 + 3], "F3", "F3", "Actions for the row: Left/Right, Enter; F3 or Esc closes"),
+    key(Act::View, &[F0 + 4], "F4", "F4", "View of the table: Left/Right, Enter; F4 or Esc closes"),
+    key(Act::Reload, &[F0 + 5], "F5", "F5", "Reload: read every provider's account figures now"),
     key(Act::Details, &[ENTER, 10], "Enter", "Enter", "details of the selected row; again to go back"),
-    key(Act::Fold, b" ", "Space", "Space", "collapse or expand the provider of the selected row"),
-    key(Act::Back, &[ESC], "Esc", "Esc", "back from the details or this list"),
-    key(Act::Quit, &[F0 + 10, b'q', b'Q', CTRL_C], "F10", "F10 q Ctrl-C", "quit"),
+    key(Act::Back, &[ESC], "Esc", "Esc", "back from a second line, the details or this list"),
+    key(Act::Priority, &[F0 + 9], "F9", "F9", "pause or resume a run, or all. Actions: priority. View: settings"),
+    key(Act::Quit, &[F10, b'q', b'Q', CTRL_C], "F10", "F10 q Ctrl-C", "quit; with Actions open F10 is Slow"),
+    key(Act::Freeze, &[F0 + 6], "F6", "F6", "Actions: freeze the run, or let it go on. View: sort by CPU"),
+    key(Act::Halt, &[F0 + 7], "F7", "F7", "Actions: halt the run; asks first. View: collapse"),
+    key(Act::Strike, &[F0 + 8], "F8", "F8", "Actions: strike, restore or review it. View: expand tree"),
+    // Its code is the one of Quit: the Actions line takes it first.
+    key(Act::Slow, &[], "F10", "F10", "Actions: 25% of the processor for the run, or full speed"),
+    key(Act::Sort, b"s", "s", "s", "sort by CPU, or by memory"),
+    key(Act::FoldAll, b"p", "p", "p", "collapse every provider, or expand all"),
+    key(Act::Feedback, b"f", "f", "f", "strike, restore or review a run; Up/Down choose a run"),
+    key(Act::Runs(Outcome::Landed), b"n", "n", "n", "the runs that landed today; there 1, 7 and 0 choose the days"),
+    key(Act::Runs(Outcome::Failed), b"i", "i", "i", "the runs that failed today: judged so, or ended by an error"),
+    key(Act::Runs(Outcome::Lost), b"t", "t", "t", "the runs that were lost today (a day begins at 00:00 UTC)"),
+    key(Act::Runs(Outcome::LeftOut), b"l", "l", "l", "the runs left out; there f restores, strikes or reviews one"),
+    key(Act::Ledger, b"d", "d", "d", "the ledger: who writes to it and who signed; again to go back"),
+    key(Act::Fold, b" ", "Space", "Space", "collapse or expand the provider, or the selected line's runs"),
+    key(Act::Stop, b"x", "x", "x", "stop the selected orphan, leftover or stalled run; asks first"),
     key(Act::Up, &[UP, b'k'], "Up", "Up k", "the row above"),
     key(Act::Down, &[DOWN, b'j'], "Down", "Down j", "the row below"),
     key(Act::Left, &[LEFT], "Left", "Left", "collapse the provider; elsewhere, go to the row it belongs to"),
@@ -116,55 +300,139 @@ pub(super) const KEYS: [Key; 18] = [
     key(Act::Last, &[END], "End", "End", "the last row"),
     key(Act::LineDown, b"J", "J", "J", "scroll one line down"),
     key(Act::LineUp, b"K", "K", "K", "scroll one line up"),
+    key(Act::Longer, b"+=", "+", "+ =", "the screen: figures 100 ms less often, up to 10000 ms"),
+    key(Act::Shorter, b"-", "-", "-", "the screen: figures 100 ms more often, down to 100 ms"),
+    key(Act::Rarer, b">.", ">", "> .", "the provider's account: a minute less often, up to 90"),
+    key(Act::Sooner, b"<,", "<", "< ,", "the provider's account: a minute more often, down to 1"),
 ];
 
-fn act(code: u8) -> Option<Act> {
+/// The first code of what does this.
+pub(super) fn code(act: Act) -> Option<u8> {
+    let key = KEYS.iter().find(|k| k.act == act)?;
+    key.codes.first().copied()
+}
+
+pub(super) fn act(code: u8) -> Option<Act> {
     let found = KEYS.iter().find(|k| k.codes.contains(&code));
     found.map(|k| k.act)
 }
 
 /// What the bar calls a key now; None where it would do nothing.
-pub(super) fn label(s: &Snapshot, act: Act, rows: &[jobs::Row]) -> Option<String> {
+pub(super) fn label(s: &Snapshot, act: Act) -> Option<String> {
     let v = &s.view;
-    let folds = |r: &&jobs::Row| r.level == 0 && r.children;
-    let picked = || rows.iter().find(|r| Some(&r.pick) == v.selected.as_ref());
     let label = match act {
         Act::Help => "Help".into(),
         Act::Quit => "Quit".into(),
-        Act::Back if v.help.is_some() || v.detail.is_some() => "Back".into(),
+        _ if v.confirm.is_some() => return None,
+        Act::Back if v.help.is_some() || v.detail.is_some() || v.page.is_some() => "Back".into(),
+        Act::Back if v.window.is_some() || v.settings.is_some() => "Back".into(),
+        _ if v.page.is_some() || v.window.is_some() || v.settings.is_some() => return None,
         Act::Back if v.editing => "Clear".into(),
         Act::Details if v.editing && v.help.is_none() => "Keep".into(),
+        Act::Actions if v.help.is_none() && !v.editing => {
+            v.selected.as_ref()?;
+            "Actions".into()
+        }
         _ if v.help.is_some() || v.detail.is_some() || v.editing => return None,
+        Act::Priority if v.pause.is_none() => "Pause".into(),
         Act::Search => "Search".into(),
-        Act::Sort => format!("Sort {}", v.sort.name()),
-        Act::Details => picked().map(|_| "Details".into())?,
-        Act::Fold => {
-            let provider = picked()?.pick.provider();
-            let row = rows.iter().filter(folds);
-            row.map(|r| r.pick.provider()).find(|p| *p == provider)?;
-            let folded = v.folded.contains(provider);
-            if folded { "Unfold" } else { "Fold" }.into()
-        }
-        Act::FoldAll => {
-            rows.iter().find(folds)?;
-            let all = all_folded(s, rows);
-            if all { "Expand all" } else { "Collapse all" }.into()
-        }
+        Act::View => "View".into(),
+        Act::Reload if v.accounts.on() => "Reload".into(),
         _ => return None,
     };
     Some(label)
 }
 
-fn all_folded(s: &Snapshot, rows: &[jobs::Row]) -> bool {
+pub(super) fn all_folded(s: &Snapshot, rows: &[jobs::Row]) -> bool {
     rows.iter()
         .filter(|r| r.level == 0 && r.children)
         .all(|r| s.view.folded.contains(r.pick.provider()))
+}
+
+/// Where a text of so many lines stands after this key, `height` of them in
+/// sight.
+pub(super) fn scrolled(act: Option<Act>, at: usize, lines: usize, height: usize) -> usize {
+    let last = lines.saturating_sub(height);
+    let to = match act {
+        Some(Act::Up | Act::LineUp) => at.saturating_sub(1),
+        Some(Act::Down | Act::LineDown) => at + 1,
+        Some(Act::PageUp) => at.saturating_sub(height),
+        Some(Act::PageDown) => at + height,
+        Some(Act::First) => 0,
+        Some(Act::Last) => last,
+        _ => at,
+    };
+    to.min(last)
 }
 
 /// The keys as the help shows them.
 pub(super) fn help() -> Vec<String> {
     let mut lines = vec!["Aeon keys".to_owned()];
     lines.extend(KEYS.iter().map(|k| format!("{:<13}{}", k.names, k.help)));
+    lines
+}
+
+pub(super) fn wrapped_help(size: (u16, u16)) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in help() {
+        super::panes::wrap(&mut lines, &line, super::panes::width(size));
+    }
+    lines
+}
+
+/// The keys the panels have, or that do something else there.
+#[rustfmt::skip]
+const BOARD: [(&str, &str); 17] = [
+    ("Tab", "from the agents to the events, the ledger, and back"),
+    ("c o a e d", "select a panel: computer, providers, agents, events, ledger"),
+    ("1 2 3 4 5", "show or hide a panel"),
+    ("Enter", "inspect the selected task, chat, event, provider or writer: opens over the providers"),
+    ("click", "a row, to inspect it"),
+    ("drag", "a border between two panels, to resize them; the sizes are remembered"),
+    ("0", "the panels back to their own sizes"),
+    ("wheel", "scroll what is under the mouse; the scroll bar can be dragged, too"),
+    ("click", "a panel's name to select it, < and > to sort it, the theme to change it"),
+    ("Esc", "close the inspector"),
+    ("J K", "scroll the inspector, also PgDn and PgUp"),
+    ("Up Down", "the row above or below; k and j do the same"),
+    ("Left Right", "sort the selected panel by something else; s goes on, too"),
+    ("r", "reverse the order"),
+    ("Space", "collapse or expand the provider, or the selected line's runs"),
+    ("m", "choose the colours: the arrows show each at once, Enter keeps it"),
+    ("+ = -", "read the figures 100 ms less or more often; the keypad's do, too"),
+];
+
+/// The help of the panels: their own keys, then the others.
+pub(super) fn board_help(size: (u16, u16)) -> Vec<String> {
+    let own = [
+        Act::Ledger,
+        Act::Details,
+        Act::Back,
+        Act::Up,
+        Act::Down,
+        Act::Left,
+        Act::Right,
+        Act::Sort,
+        Act::Fold,
+        Act::LineDown,
+        Act::LineUp,
+        Act::Longer,
+        Act::Shorter,
+        Act::PageUp,
+        Act::PageDown,
+    ];
+    let others = KEYS.iter().filter(|k| !own.contains(&k.act));
+    let others = others.map(|k| (k.names, k.help));
+    let room = usize::from(size.0).saturating_sub(4 + 14);
+    let mut lines = Vec::new();
+    for (names, help) in BOARD.into_iter().chain(others) {
+        let mut parts = Vec::new();
+        super::panes::wrap(&mut parts, help, room);
+        for (i, part) in parts.iter().enumerate() {
+            let names = if i == 0 { names } else { "" };
+            lines.push(format!("{names:<14}{part}"));
+        }
+    }
     lines
 }
 
@@ -182,18 +450,29 @@ pub(super) enum Decoder {
     /// `ESC [ [`: the Linux console's F1 to F5.
     Console,
     Parameters,
+    Mouse(String),
+    Click(u16, u16),
+    /// The mouse moved with its button down; it was let go; its wheel, which
+    /// is a key as well.
+    Drag(u16, u16),
+    Release,
+    Wheel(u16, u16),
+    /// A letter of several bytes: so far, and how many are still to come.
+    Several(u32, u8),
+    /// It is whole, and no key.
+    Letter(char),
 }
 
 // ASCII Ctrl-P and Ctrl-N also navigate without inserting letters in a filter.
-const UP: u8 = 16;
-const DOWN: u8 = 14;
+pub(super) const UP: u8 = 16;
+pub(super) const DOWN: u8 = 14;
 const HOME: u8 = 1;
 const END: u8 = 5;
 const PAGE_UP: u8 = 2;
 const PAGE_DOWN: u8 = 6;
 // Above ASCII, which the decoder lets nothing typed through.
-const LEFT: u8 = 0x80;
-const RIGHT: u8 = 0x81;
+pub(super) const LEFT: u8 = 0x80;
+pub(super) const RIGHT: u8 = 0x81;
 /// F1 is `F0 + 1`.
 const F0: u8 = 0x90;
 
@@ -224,10 +503,67 @@ impl Decoder {
                 return None;
             }
             (Ground | Late, 0..=0x7f) => byte,
+            (Ground | Late, 0xc2..=0xf4) => {
+                // The first byte says how many follow, in its leading bits.
+                let more = byte.leading_ones() as u8 - 1;
+                *self = Several(u32::from(byte & (0x3f >> more)), more);
+                return None;
+            }
+            (Several(bits, more), 0x80..=0xbf) => {
+                let bits = bits << 6 | u32::from(byte & 0x3f);
+                *self = match (more, char::from_u32(bits)) {
+                    (2.., _) => Several(bits, more - 1),
+                    (_, Some(c)) => Letter(c),
+                    _ => Ground,
+                };
+                return None;
+            }
+            (Start, b'<') => {
+                *self = Mouse(String::new());
+                return None;
+            }
+            (Mouse(mut m), b'0'..=b'9' | b';') => {
+                if m.len() < 24 {
+                    m.push(byte as char);
+                    *self = Mouse(m);
+                } else {
+                    *self = Parameters;
+                }
+                return None;
+            }
+            (Mouse(m), b'M') => {
+                let mut fields = m.split(';');
+                let button = fields.next()?;
+                let x = fields.next()?.parse().ok()?;
+                let y = fields.next()?.parse().ok()?;
+                match button {
+                    "0" => {
+                        *self = Click(x, y);
+                        0
+                    }
+                    "32" => {
+                        *self = Drag(x, y);
+                        return None;
+                    }
+                    // The terminal no longer turns the wheel into arrows.
+                    "64" | "65" => {
+                        *self = Wheel(x, y);
+                        if button == "64" { UP } else { DOWN }
+                    }
+                    _ => return None,
+                }
+            }
+            (Mouse(_), b'm') => {
+                *self = Release;
+                return None;
+            }
             (Start, b'A') => UP,
             (Start, b'B') => DOWN,
             (Start, b'C') => RIGHT,
             (Start, b'D') => LEFT,
+            // The keypad in application mode.
+            (Start, b'k') => b'+',
+            (Start, b'm') => b'-',
             (Start, b'H') => HOME,
             (Start, b'F') => END,
             // xterm, Windows, tmux and screen; the Linux console has `[[A`.
@@ -265,9 +601,33 @@ impl Decoder {
     }
 }
 
+impl View {
+    pub fn choices(&self) -> super::choices::Choices {
+        super::choices::Choices {
+            delay: Some(self.delay),
+            minutes: self.accounts.minutes.clone(),
+            theme: self.board.as_ref().map(|b| b.theme),
+            shown: self.board.as_ref().map(|b| b.shown),
+            sizes: self.board.as_ref().map(|b| b.settled().clone()),
+        }
+    }
+}
+
 impl Snapshot {
     pub(super) fn reconcile(&mut self) {
         let picks = self.picks();
+        self.keep_window();
+        // A row that left asks nothing: see below.
+        let left = |(_, target): &(Deed, Target)| match target {
+            Target::Run(run, _) => {
+                !self.zombies.iter().any(|z| z.run == *run)
+                    && !self.living.iter().any(|r| r.run == *run)
+            }
+            Target::Tree(..) => false,
+        };
+        if self.view.confirm.as_ref().is_some_and(left) {
+            self.view.confirm = None;
+        }
         let gone = match &self.view.selected {
             Some(pick) => !picks.contains(pick),
             None => !picks.is_empty(),
@@ -275,24 +635,81 @@ impl Snapshot {
         if gone {
             // What ended or was folded leaves the selection on its provider.
             let old = self.view.selected.take();
+            let line = old.as_ref().and_then(|pick| match pick {
+                Pick::Zombie(p, _) => Some(Pick::Zombies(p.clone())),
+                _ => None,
+            });
             let provider = old.map(|pick| Pick::Provider(pick.provider().to_owned()));
-            self.view.selected = provider
+            self.view.selected = line
+                .filter(|p| picks.contains(p))
+                .or(provider)
                 .filter(|p| picks.contains(p))
                 .or_else(|| picks.first().cloned());
             self.view.detail = None;
             self.view.follow = true;
             self.offset = 0;
+            // The next key must not act on a row nobody chose.
+            self.view.confirm = None;
+            if self.acting() {
+                self.view.menu = None;
+                self.view.said = Some("That row is gone".into());
+            }
         }
     }
 
     /// Whether the key ends the view.
     pub(super) fn handle(&mut self, code: u8, logs: &std::path::Path) -> bool {
+        self.view.said = None;
+        if let Some(prompt) = self.view.pause.take() {
+            if code == CTRL_C || code == F10 {
+                return true;
+            }
+            self.answer_pause(prompt, code);
+            return false;
+        }
+        if self.view.form.is_some() || self.view.settings.is_some() {
+            if code == CTRL_C || code == F10 {
+                return true;
+            }
+            if !self.form_key(code) {
+                self.over_key(code, logs);
+            }
+            return false;
+        }
+        if let Some((deed, target)) = self.view.confirm.take() {
+            if matches!(code, b'y' | b'Y') {
+                self.order(deed, target);
+            }
+            return code == CTRL_C;
+        }
         // While a filter is typed only keys that type nothing keep a meaning.
         let typed = self.view.editing && self.view.help.is_none() && code < LEFT && code != CTRL_C;
         let act = act(code).filter(|_| !typed);
+        if self.page_key(act) {
+            return false;
+        }
+        if self.view.help.is_none() && self.window_key(code, act) {
+            return false;
+        }
+        if act == Some(Act::Priority)
+            && self.view.menu.is_none()
+            && self.view.help.is_none()
+            && self.view.detail.is_none()
+            && !self.view.editing
+        {
+            self.pause_key();
+            return false;
+        }
+        if self.view.help.is_none() && !self.view.editing && self.menu_key(code, act) {
+            return false;
+        }
+        if self.view.help.is_none() && !self.view.editing && self.board_key(code, act, logs) {
+            return false;
+        }
         match act {
             Some(Act::Quit) => return true,
             Some(Act::Help) => {
+                self.close_menu();
                 self.view.help = match self.view.help {
                     Some(_) => None,
                     None => Some(0),
@@ -301,14 +718,8 @@ impl Snapshot {
             }
             _ => {}
         }
-        if let Some(at) = self.view.help {
-            let last = help().len() - 1;
-            self.view.help = match act {
-                Some(Act::Back | Act::Details) => None,
-                Some(Act::Up | Act::LineUp) => Some(at.saturating_sub(1)),
-                Some(Act::Down | Act::LineDown) => Some((at + 1).min(last)),
-                _ => Some(at),
-            };
+        if self.view.help.is_some() {
+            self.over_key(code, logs);
             return false;
         }
         if self.view.editing {
@@ -322,13 +733,21 @@ impl Snapshot {
         }
         if self.view.detail.is_some() && (!open || self.view.selected != previous) {
             self.load_detail(logs);
+        } else if open && self.view.detail.is_none() {
+            self.ask_words();
         }
         false
     }
 
     /// Every row that can be selected, in screen order.
     pub(super) fn picks(&self) -> Vec<Pick> {
-        jobs::table(self).1.into_iter().map(|r| r.pick).collect()
+        if self.view.waiting {
+            return Vec::new();
+        }
+        if let Some(picks) = self.board_picks() {
+            return picks;
+        }
+        jobs::rows(self).into_iter().map(|r| r.pick).collect()
     }
 
     fn edit(&mut self, code: u8) {
@@ -351,9 +770,11 @@ impl Snapshot {
     }
 
     fn act(&mut self, act: Act) {
+        let panels = self.board().is_some();
         let v = &mut self.view;
         match act {
             Act::Search => {
+                v.menu = None;
                 v.filter.clear();
                 self.offset = 0;
                 v.follow = true;
@@ -364,8 +785,7 @@ impl Snapshot {
             Act::Sort => {
                 v.sort = match v.sort {
                     Sort::Cpu => Sort::Memory,
-                    Sort::Memory => Sort::Context,
-                    Sort::Context => Sort::Cpu,
+                    Sort::Memory | Sort::Time | Sort::Usual => Sort::Cpu,
                 };
                 v.follow = true;
             }
@@ -378,11 +798,35 @@ impl Snapshot {
                 v.follow = true;
                 self.offset = 0;
             }
+            Act::Ledger if !panels => {
+                v.page = Some(0);
+                v.menu = None;
+                v.detail = None;
+            }
+            Act::Feedback => self.open_form(),
+
+            Act::Stop => {
+                let run = self.stoppable();
+                self.view.confirm = run.map(|(run, dir)| (Deed::Halt, Target::Run(run, dir)));
+            }
             Act::Fold | Act::FoldAll | Act::Left | Act::Right if v.detail.is_none() => {
                 self.fold(act)
             }
+            Act::Longer => v.delay = v.delay.longer(),
+            Act::Shorter => v.delay = v.delay.shorter(),
+            Act::Reload => v.said = v.accounts.reload(),
+            Act::Rarer | Act::Sooner => {
+                if let Some(pick) = v.selected.clone() {
+                    self.view.said =
+                        super::accounts::step(self, pick.provider(), act == Act::Rarer);
+                }
+            }
             Act::LineDown | Act::LineUp => {
-                v.follow = false;
+                // Keys before this one in the same moment moved the list.
+                if v.follow {
+                    self.settle();
+                }
+                self.view.follow = false;
                 self.offset = if act == Act::LineDown {
                     self.offset.saturating_add(1)
                 } else {
@@ -420,7 +864,7 @@ impl Snapshot {
     }
 
     fn fold(&mut self, act: Act) {
-        let rows = jobs::table(self).1;
+        let rows = jobs::rows(self);
         let at = |r: &jobs::Row| Some(&r.pick) == self.view.selected.as_ref();
         let Some(i) = rows.iter().position(at) else {
             return;
@@ -428,6 +872,26 @@ impl Snapshot {
         let name = rows[i].pick.provider().to_owned();
         let own = rows[..=i].iter().rposition(|r| r.level == 0).unwrap_or(i);
         let all = all_folded(self, &rows);
+        if matches!(rows[i].pick, Pick::Zombies(_)) {
+            let open = self.view.unfolded.contains(&name);
+            if match act {
+                Act::Fold => true,
+                Act::Right => !open,
+                Act::Left => open,
+                _ => false,
+            } {
+                match open {
+                    true => self.view.unfolded.remove(&name),
+                    false => self.view.unfolded.insert(name),
+                };
+                self.view.follow = true;
+                return self.reconcile();
+            }
+            // Nothing more to unfold.
+            if act == Act::Right {
+                return;
+            }
+        }
         let folded = &mut self.view.folded;
         match act {
             Act::FoldAll if all => folded.clear(),
@@ -478,6 +942,35 @@ mod tests {
     }
 
     #[test]
+    fn the_help_goes_by_screens_and_to_both_ends() {
+        let mut s = process_fixture();
+        s.reconcile();
+        for panels in [false, true] {
+            s.view.board =
+                panels.then(|| super::super::board::Board::new(super::super::panels::Depth::None));
+            s.resize((80, 24));
+            send(&mut s, b"?");
+            let first = render(&s).0;
+            send(&mut s, b"\x1b[6~");
+            let second = render(&s).0;
+            assert_ne!(first, second);
+            send(&mut s, b"\x1b[F");
+            let end = render(&s).0;
+            assert!(end.contains("a minute more often, down to 1"), "{end}");
+            // Nothing is behind the end: one key goes back one line.
+            send(&mut s, b"jjj");
+            assert_eq!(render(&s).0, end);
+            send(&mut s, b"k");
+            assert_ne!(render(&s).0, end);
+            send(&mut s, b"\x1b[H\x1b[6~");
+            assert_eq!(render(&s).0, second);
+            send(&mut s, b"\x1b[5~");
+            assert_eq!(render(&s).0, first);
+            send(&mut s, b"?");
+        }
+    }
+
+    #[test]
     fn a_page_is_a_screen_of_rows() {
         let mut s = process_fixture();
         let trees = &mut s.agents.as_mut().unwrap().trees;
@@ -514,7 +1007,7 @@ mod tests {
         s.resize((79, 24));
         let frame = render(&s).0;
         assert!(
-            frame.starts_with("Codex #7\r\nState active\r\nCPU 25.0%\r\nContext 23/100 23%"),
+            frame.starts_with("Codex #7\r\nState active\r\nCPU 25.0%\r\nBalance unknown  "),
             "{frame}"
         );
         assert!(!frame.contains("Page "));
@@ -581,9 +1074,7 @@ mod tests {
         // xterm and Windows, tmux and screen; then rxvt; then the Linux console.
         for (letter, sent) in [
             (b'?', [b"\x1bOP".as_slice(), b"\x1b[11~", b"\x1b[[A"]),
-            (b'/', [b"\x1bOR", b"\x1b[13~", b"\x1b[[C"]),
-            (b'p', [b"\x1b[15~", b"\x1b[15~", b"\x1b[[E"]),
-            (b's', [b"\x1b[17~", b"\x1b[17~", b"\x1b[17~"]),
+            (b'/', [b"\x1bOQ", b"\x1b[12~", b"\x1b[[B"]),
             (b'q', [b"\x1b[21~", b"\x1b[21~", b"\x1b[21~"]),
         ] {
             for bytes in sent {
@@ -593,16 +1084,23 @@ mod tests {
                 assert!(act(letter).is_some());
             }
         }
-        // F2, F4, F7 to F9, F11 and F12 are known and do nothing.
-        for bytes in [
-            b"\x1bOQ".as_slice(),
-            b"\x1bOS",
-            b"\x1b[18~",
-            b"\x1b[19~",
-            b"\x1b[20~",
-            b"\x1b[23~",
-            b"\x1b[24~",
+        for (bytes, does) in [
+            (b"\x1bOR".as_slice(), Act::Actions),
+            (b"\x1b[13~", Act::Actions),
+            (b"\x1b[[C", Act::Actions),
+            (b"\x1bOS", Act::View),
+            (b"\x1b[14~", Act::View),
+            (b"\x1b[15~", Act::Reload),
+            (b"\x1b[[E", Act::Reload),
+            (b"\x1b[17~", Act::Freeze),
+            (b"\x1b[18~", Act::Halt),
+            (b"\x1b[19~", Act::Strike),
+            (b"\x1b[20~", Act::Priority),
         ] {
+            assert_eq!(act(codes(bytes)[0]), Some(does), "{bytes:?}");
+        }
+        // F11 and F12 are known and do nothing.
+        for bytes in [b"\x1b[23~", b"\x1b[24~"] {
             assert_eq!(act(codes(bytes)[0]), None, "{bytes:?}");
         }
         // With Shift or Ctrl, and what no key sends: nothing, and no letters.
@@ -616,6 +1114,9 @@ mod tests {
             assert_eq!(codes(bytes), b"", "{bytes:?}");
         }
         assert_eq!(codes("\u{e9}\u{10d0}q".as_bytes()), *b"q");
+        // The wheel is the arrows; a release or another button is nothing.
+        assert_eq!(codes(b"\x1b[<64;5;6M\x1b[<65;5;6M"), [UP, DOWN]);
+        assert_eq!(codes(b"\x1b[<0;5;6m\x1b[<2;5;6M\x1b[<0;5M"), b"");
     }
 
     #[test]
@@ -710,7 +1211,7 @@ mod tests {
             // Left goes up one level at a time and folds nothing on the way.
             s.view.selected = Some(row.clone());
             let level = |s: &Snapshot| {
-                let rows = jobs::table(s).1;
+                let rows = jobs::rows(s);
                 rows.iter().find(|r| r.pick == pick(s)).unwrap().level
             };
             for up in (0..level(&s)).rev() {
@@ -731,7 +1232,7 @@ mod tests {
         assert!(matches!(pick(&s), Pick::Model(p, _) if p == claude));
         // In a detail they fold nothing.
         s.view.selected = Some(own);
-        send(&mut s, b"\r \x1b[D\x1b[15~");
+        send(&mut s, b"\r \x1b[Dp");
         assert!(s.view.detail.is_some() && s.view.folded.is_empty());
     }
 
@@ -746,15 +1247,12 @@ mod tests {
             rows.into_iter().find(|l| l.contains(idle)).unwrap()
         };
         assert!(line(&s).starts_with(">    Gemini-AG (Google) "));
-        send(&mut s, b" \x1b[D\x1b[15~");
+        send(&mut s, b" \x1b[Dp");
         assert!(!s.view.folded.contains(idle));
-        assert!(!shown(&s).last().unwrap().contains("Space"));
-        // F5 folded the others: all are, so it opens all.
+        // The letter folded the others: all are, so it opens all.
         assert_eq!(s.view.folded.len(), 4, "{:?}", s.view.folded);
-        assert!(shown(&s).last().unwrap().contains("F5[ Expand all ]"));
         send(&mut s, b"p");
         assert!(s.view.folded.is_empty());
-        assert!(shown(&s).last().unwrap().contains("F5[ Collapse all ]"));
     }
 
     #[test]
@@ -810,6 +1308,7 @@ mod tests {
     #[test]
     fn the_bar_fits_and_always_has_help_and_quit() {
         let mut s = agents_fixture();
+        s.view.actions = true;
         let bar = |s: &mut Snapshot, width| {
             s.size = (width, 24);
             s.reconcile();
@@ -819,34 +1318,26 @@ mod tests {
             assert!(bar.replace(['[', ']'], "").chars().count() < usize::from(width));
             bar
         };
+        let full = "F1[ Help ] F2[ Search ] F3[ Actions ] F4[ View ] F9[ Pause ] F10[ Quit ] ";
         for (width, expected) in [
+            (150, full),
+            (80, full),
             (
-                150,
-                "F1[ Help ] F3[ Search ] F5[ Collapse all ] F6[ Sort CPU ] \
-                 Enter[ Details ] Space[ Fold ] F10[ Quit ] ",
+                50,
+                "F1[Help ]F2[Search ]F3[Actions ]F4[View ]F9[Pause ]F10[Quit ]",
             ),
-            (
-                80,
-                "F1[Help ]F3[Search ]F5[Collapse all ]F6[Sort CPU ]\
-                 Enter[Details ]Space[Fold ]F10[Quit ]",
-            ),
-            (
-                60,
-                "F1[Help ]F3[Search ]F5[Collapse all ]Enter[Details ]F10[Quit ]",
-            ),
-            (30, "F1[Help ]Enter[Details ]F10[Quit ]"),
+            // Shorter words before a missing key.
+            (40, "F1[Help ]F2[Find ]F3[Act ]F9[Pause ]F10[Quit ]"),
+            (30, "F1[Help ]F3[Act ]F9[Pause ]F10[Quit ]"),
             (17, "F1[Help ]F10[Quit ]"),
         ] {
             assert_eq!(bar(&mut s, width), expected, "{width}");
         }
-        send(&mut s, b"ss");
-        assert!(bar(&mut s, 150).contains("F6[ Sort context ]"));
-        send(&mut s, b" ");
-        assert!(bar(&mut s, 150).contains("Space[ Unfold ]"));
         // What a key does depends on where the view is.
         send(&mut s, b"\r");
         let back = "F1[ Help ] Esc[ Back ] F10[ Quit ] ";
-        assert_eq!(bar(&mut s, 150), back);
+        let detail = "F1[ Help ] F3[ Actions ] Esc[ Back ] F10[ Quit ] ";
+        assert_eq!(bar(&mut s, 150), detail);
         send(&mut s, b"?");
         assert_eq!(bar(&mut s, 150), back);
         send(&mut s, b"??");
@@ -874,6 +1365,22 @@ mod tests {
         for size in [(80, 7), (0, 0)] {
             s.size = size;
             assert!(!render(&s).0.contains("F10"), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn a_click_closes_the_help() {
+        let mut s = agents_fixture();
+        s.size = (150, 40);
+        // On F1, on Esc behind it, and on a line of the help.
+        for (x, y) in [(2, 40), (15, 40), (30, 10)] {
+            assert!(!s.click(2, 40, Path::new("")));
+            assert!(s.view.help.is_some());
+            assert!(!s.click(x, y, Path::new("")));
+            assert!(
+                s.view.help.is_none() && s.view.selected.is_none(),
+                "{x} {y}"
+            );
         }
     }
 
@@ -924,7 +1431,7 @@ mod tests {
         for _ in 0..99 {
             send(&mut s, b"j");
         }
-        assert!(render(&s).0.contains("scroll one line up"));
+        assert!(render(&s).0.contains("a minute more often"));
         assert!(!s.handle(b' ', Path::new("")) && s.view.folded.is_empty());
     }
 }

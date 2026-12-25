@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
-use super::{Git, Query, parse::oid};
+use super::{Git, base_branch};
+use crate::quiet;
 use std::{
     collections::BTreeSet,
-    io::{self, ErrorKind::InvalidData, Read},
+    io::{self, ErrorKind::InvalidData},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
 
 /// The caller supplies a trusted absolute Git executable supporting
@@ -18,15 +18,6 @@ pub struct LocalGit {
 }
 
 const LIMIT: u64 = 16 * 1024 * 1024;
-const MAIN: &str = "--glob=refs/heads/mai[n]";
-const STAT: &[&str] = &[
-    "--numstat",
-    "-z",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--ignore-submodules=all",
-    "--find-renames",
-];
 
 fn safe(keys: &[u8]) -> bool {
     keys.split(|b| *b == 0).all(|key| {
@@ -53,18 +44,14 @@ fn safe(keys: &[u8]) -> bool {
 
 impl LocalGit {
     fn run(&self, tree: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
-        let mut cmd = Command::new(&self.executable);
+        let mut cmd = quiet::command(&self.executable);
         cmd.current_dir(tree).env_clear();
-        #[cfg(windows)]
+        if cfg!(windows)
+            && let Some(root) = std::env::var_os("SystemRoot")
         {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
-            if let Some(root) = std::env::var_os("SystemRoot") {
-                cmd.env("SystemRoot", root);
-            }
+            cmd.env("SystemRoot", root);
         }
-        let mut child = cmd
-            .env("GIT_CONFIG_NOSYSTEM", "1")
+        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
             .env(
                 "GIT_CONFIG_GLOBAL",
                 if cfg!(windows) { "NUL" } else { "/dev/null" },
@@ -87,24 +74,12 @@ impl LocalGit {
                 "-c",
                 "gc.auto=0",
             ])
-            .args(args)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let mut data = Vec::new();
-        let result = child
-            .stdout
-            .take()
-            .unwrap()
-            .take(LIMIT + 1)
-            .read_to_end(&mut data);
-        let status = child.wait()?;
-        result?;
-        if !status.success() || data.len() as u64 > LIMIT {
+            .args(args);
+        let out = quiet::output(&mut cmd, vec![], super::LONG, LIMIT)?;
+        if !out.status.success() {
             return Err(InvalidData.into());
         }
-        Ok(data)
+        Ok(out.stdout)
     }
 }
 
@@ -138,54 +113,33 @@ impl Git for LocalGit {
         Ok(common)
     }
 
-    fn read(&self, tree: &Path, query: Query) -> io::Result<Vec<u8>> {
+    fn landed(&self, tree: &Path, since: u64) -> io::Result<Vec<u8>> {
         self.common(tree)?;
-        let arg;
-        let mut args = match query {
-            Query::Status => {
-                return self.run(
-                    tree,
-                    &[
-                        "status",
-                        "--porcelain=v2",
-                        "--branch",
-                        "--no-ahead-behind",
-                        "-z",
-                        "--untracked-files=normal",
-                        "--ignore-submodules=all",
-                    ],
-                );
-            }
-            Query::Diff => vec!["diff", "HEAD"],
-            Query::EmptyTree => {
-                let raw = self.run(tree, &["hash-object", "-t", "tree", "--stdin"])?;
-                arg = String::from_utf8(raw).map_err(|_| InvalidData)?;
-                if !oid(arg.trim()) {
-                    return Err(InvalidData.into());
-                }
-                vec!["diff", arg.trim()]
-            }
-            Query::Branch | Query::Main(_) => {
-                let mut args = vec![
-                    "log",
-                    "--no-merges",
-                    "--format=@%H %ct%x00%B",
-                    "--no-notes",
-                    "--no-show-signature",
-                    "--no-color",
-                ];
-                if let Query::Main(start) = query {
-                    arg = format!("--since-as-filter=@{start}");
-                    args.extend([MAIN, &arg]);
-                } else {
-                    args.extend(["HEAD", "--not", MAIN]);
-                }
-                args
-            }
+        let git = |args: &[&str]| String::from_utf8(self.run(tree, args).ok()?).ok();
+        let Some(base) = base_branch(git) else {
+            // Nothing has landed anywhere yet.
+            return Ok(Vec::new());
         };
-        args.extend(STAT);
-        args.push("--");
-        self.run(tree, &args)
+        self.run(
+            tree,
+            &[
+                "log",
+                "--no-merges",
+                "--format=@%H %ct %ae%x00%B",
+                "--no-notes",
+                "--no-show-signature",
+                "--no-color",
+                &base,
+                &format!("--since-as-filter=@{since}"),
+                "--numstat",
+                "-z",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=all",
+                "--find-renames",
+                "--",
+            ],
+        )
     }
 }
 

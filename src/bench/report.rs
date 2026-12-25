@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use super::*;
+use crate::strike::{self, Strikes};
 
 pub(super) fn read(root: &Path, now: u64) -> io::Result<Value> {
     let dirs = match fs::read_dir(root) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(json!([])),
         other => other?,
     };
+    let strikes = Strikes::load(strike::state_of(root))?;
     let mut groups = BTreeMap::new();
     for entry in dirs {
         let entry = entry?;
@@ -18,13 +20,31 @@ pub(super) fn read(root: &Path, now: u64) -> io::Result<Value> {
         if !path.try_exists()? {
             continue;
         }
-        let data: Value = serde_json::from_str(&bounded(&path)?)?;
+        let mut data = stored(&path)?;
         // Batch rates require complete trial sets. Partial evidence is
         // available to tuning and profiling, even before a resume.
         if data["partial"] == true
             || data["error"].is_string()
             || (!data["void"].is_null() && data["void"] != false)
         {
+            continue;
+        }
+        let left = strikes.mark(&entry.path(), &mut data);
+        if left.n > 0
+            && let Some(rows) = data["attempts"].as_array_mut()
+        {
+            // A rate needs every trial of a task: without one, none counts.
+            let void: Vec<Value> = rows
+                .iter()
+                .filter(|r| r["void"] == true)
+                .map(|r| r["task"].clone())
+                .collect();
+            rows.retain(|r| !void.contains(&r["task"]));
+        }
+        let rows = data["attempts"].as_array();
+        let measured = left.n == 0 || rows.is_some_and(|rows| !rows.is_empty());
+        // Older completed passes only recorded the individual diffs.
+        if measured && role(&data)? == "coder" && rows.is_some_and(|rows| all_unchanged(rows)) {
             continue;
         }
         let label = |k: &str| data[k].as_str().map(String::from).ok_or_else(invalid);
@@ -42,17 +62,40 @@ pub(super) fn read(root: &Path, now: u64) -> io::Result<Value> {
             data["trials"].as_u64().ok_or_else(invalid)?,
             fingerprint_key(&data),
         );
-        let metrics = summarize(&data)?;
-        groups
-            .entry(key)
-            .or_insert_with(Vec::new)
-            .push((now - stamp, metrics));
+        let group = groups.entry(key).or_insert_with(|| {
+            let left = strike::Left::default();
+            (Vec::new(), left, now - stamp, BTreeMap::new())
+        });
+        if measured {
+            group.0.push((now - stamp, summarize(&data)?));
+            let host = crate::host::say(strikes.book.hosts.of(&data).as_ref());
+            *group.3.entry(host).or_default() += 1;
+        }
+        group.1.merge(&left);
+        group.2 = group.2.min(now - stamp);
     }
     let mut output = vec![];
-    for ((suite, role, version, agent, model, provider, trials, measurement), rows) in groups {
-        let mut row = json!({"suite":suite,"version":version,"agent":agent,"model":model,"provider":provider,"trials":trials,"last_run":now-rows.iter().map(|r|r.0).min().unwrap()});
+    for (
+        (suite, role, version, agent, model, provider, trials, measurement),
+        (rows, left, age, hosts),
+    ) in groups
+    {
+        let mut row = json!({"suite":suite,"version":version,"agent":agent,"model":model,"provider":provider,"trials":trials,"last_run":now-rows.iter().map(|r|r.0).min().unwrap_or(age)});
         row["measurement"] = serde_json::from_str(&measurement)?;
         row["role"] = json!(role);
+        left.note(&mut row);
+        if hosts.len() > 1 {
+            row["hosts"] = json!({"results": hosts, "text": crate::host::together(&hosts)});
+        }
+        if rows.is_empty() {
+            for window in ["week", "month", "all"] {
+                row[window] = json!({"n":0});
+            }
+            row["measured"] = json!(false);
+            row["note"] = json!("not measured");
+            output.push(row);
+            continue;
+        }
         for (window, limit) in [
             ("week", 7 * 86400),
             ("month", 30 * 86400),
@@ -62,7 +105,7 @@ pub(super) fn read(root: &Path, now: u64) -> io::Result<Value> {
             row[window] = json!({"n":batches.clone().count()});
             // Every group has a batch with the full metric schema, even for empty windows.
             for name in rows[0].1.as_object().unwrap().keys() {
-                if name != "solved" {
+                if name != "solved" && (trials >= 3 || name != "pass@3") {
                     let samples = batches.clone().filter_map(|(_, m)| m[name].as_f64());
                     row[window][name] = stats(samples.collect());
                 }
@@ -83,6 +126,7 @@ pub(super) fn read(root: &Path, now: u64) -> io::Result<Value> {
             }
         }
         if role == "coder"
+            && row["all"]["pass@1"]["median"].is_number()
             && let Some(mut reference) = schedule::reference(&model)?
             && !reference["pass@1"].is_null()
         {
@@ -96,7 +140,7 @@ pub(super) fn read(root: &Path, now: u64) -> io::Result<Value> {
                 .ok_or_else(invalid)?;
             // Recover the integer first-pass count from the rounded leaderboard fraction.
             let solved = (public * n as f64).round() as u64;
-            let [lo, hi] = wilson_bounds(solved, n);
+            let (lo, hi) = crate::profile::wilson(solved, n);
             reference["ci95"] = json!([lo, hi]);
             let local = row["all"]["pass@1"]["median"]
                 .as_f64()
@@ -125,25 +169,36 @@ fn summarize(data: &Value) -> io::Result<Value> {
     if rows.is_empty() || !rows.len().is_multiple_of(trials) {
         return Err(invalid());
     }
+    let first = data["first_trial"].as_u64().unwrap_or(1);
     let mut ids = std::collections::BTreeSet::new();
     for chunk in rows.chunks_exact(trials) {
         let task = chunk[0]["task"].as_str().ok_or_else(invalid)?;
         if !ids.insert(task)
-            || chunk
-                .iter()
-                .enumerate()
-                .any(|(i, r)| r["task"] != task || r["trial"] != i + 1 || !r["pass"].is_boolean())
+            || chunk.iter().enumerate().any(|(i, r)| {
+                r["task"] != task
+                    || r["trial"] != first.saturating_add(i as u64)
+                    || !r["pass"].is_boolean()
+            })
         {
             return Err(invalid());
         }
     }
+    // A lost trial cannot supply a failure or be replaced by a later try.
+    let refused = rows.iter().filter(|r| r["harness"] == "permission").count();
+    let judged: Vec<_> = rows
+        .chunks_exact(trials)
+        .filter(|chunk| chunk.iter().all(|r| r["harness"].is_null()))
+        .flatten()
+        .cloned()
+        .collect();
+    let rows = judged.as_slice();
     let tasks = rows.len() / trials;
     let solved = |k: usize| {
         rows.chunks_exact(trials)
             .filter(|chunk| chunk.iter().take(k).any(|r| r["pass"] == true))
             .count()
     };
-    let rate = |k| solved(k) as f64 / tasks as f64;
+    let rate = |k| (tasks > 0).then(|| solved(k) as f64 / tasks as f64);
     let count = |key: &str| rows.iter().filter(|r| r[key] == true).count();
     let per_solve = |key: &str| {
         rows.iter()
@@ -163,6 +218,7 @@ fn summarize(data: &Value) -> io::Result<Value> {
     });
     let mut metrics = json!({
         "solved":{"tasks":tasks,"pass@1":solved(1),"pass@3":(trials>=3).then(||solved(3))},
+        "refused_commands":refused,
         "pass@1": rate(1),
         "pass@3": (trials>=3).then(||rate(3)),
         "usd_per_solved": per_solve("usd"),
@@ -196,20 +252,7 @@ fn wilson(solved: u64, n: u64) -> Value {
         return Value::Null;
     }
     let rate = solved as f64 / n as f64;
-    json!({"n":n,"solved":solved,"rate":rate,"ci95":wilson_bounds(solved, n)})
-}
-
-pub(super) fn wilson_bounds(solved: u64, n: u64) -> [f64; 2] {
-    let total = n as f64;
-    let p = solved as f64 / total;
-    let z = 1.959963984540054;
-    let d = 1. + z * z / total;
-    let center = (p + z * z / (2. * total)) / d;
-    let radius = z * ((p * (1. - p) + z * z / (4. * total)) / total).sqrt() / d;
-    // Rounding can push a bound just past p at the extremes; keep lo <= p <= hi.
-    let lo = (center - radius).clamp(0., p);
-    let hi = (center + radius).clamp(p, 1.);
-    [lo, hi]
+    json!({"n":n,"solved":solved,"rate":rate,"ci95":crate::profile::wilson(solved, n)})
 }
 
 // Distribution-free median interval from the binomial sign test.
@@ -237,13 +280,7 @@ mod tests {
     use super::*;
 
     fn fixture() -> Value {
-        let id = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("bench-report-{id}"));
-        fs::create_dir(&root).unwrap();
-        let _cleanup = Scratch(&root);
+        let root = crate::scratch::test_dir("bench-report");
         let now = 50 * 86400;
         for (i, days) in [7, 30, 31, 32, 33, 34, 8].into_iter().enumerate() {
             let version = if days == 8 { 2 } else { 1 };
@@ -314,6 +351,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_refusal_is_missing_evidence_even_for_a_single_trial() {
+        let doc = json!({"trials":1,"attempts":[
+            {"trial":1,"task":"one","pass":true},
+            {"trial":1,"task":"two","pass":false,"harness":"permission"}
+        ]});
+        let metrics = summarize(&doc).unwrap();
+        assert_eq!(metrics["solved"]["tasks"], 1);
+        assert_eq!(metrics["pass@1"], 1.);
+        assert_eq!(metrics["refused_commands"], 1);
     }
 
     #[test]

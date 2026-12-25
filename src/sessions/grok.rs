@@ -225,14 +225,6 @@ fn timestamp(v: &Value) -> Option<DateTime<Utc>> {
     v.as_str()?.parse().ok()
 }
 
-pub(crate) fn log_usage(text: &str) -> Option<Usage> {
-    let root: Value = serde_json::from_str(text).ok()?;
-    let id = root["sessionId"].as_str()?;
-    let mut log = Log::default();
-    log.read_turns(&root, &mut Report::default())?;
-    Some(log.finish(id, None)?.totals())
-}
-
 impl Log {
     fn event(&mut self, id: &str, row: &Value, report: &mut Report) -> Option<()> {
         match row["type"].as_str()? {
@@ -335,24 +327,15 @@ impl Log {
 mod tests {
     use super::*;
 
-    struct TempDir(PathBuf);
+    struct TempDir(crate::scratch::Scratch);
 
     impl TempDir {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("aeon-T326-{}-{name}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).unwrap();
-            Self(dir)
+            Self(crate::scratch::test_dir(&format!("grok-{name}")))
         }
 
         fn path(&self) -> &Path {
             &self.0
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 

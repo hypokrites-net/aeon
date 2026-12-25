@@ -4,21 +4,30 @@
 //! running process of an agent belongs to one. A model shows only while it
 //! runs; the providers Aeon knows always show.
 use super::{
-    Snapshot, feed, hosted, label,
+    Snapshot, accounts, feed, hosted, keys, label,
     origin::{self, Origin},
     panes::{self, Columns, Resources},
     procs,
     runs::{self, Run},
+    zombies,
 };
-use crate::{Agent, Lifetime, agents::usage::Usage};
+use crate::{
+    Agent, Lifetime,
+    agents::usage::Usage,
+    run::acts::{Level, Target},
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) const ROUTER: &str = "OpenRouter";
 /// Running, but of no provider Aeon knows; shown only when needed.
-const OTHER: &str = "Other";
+pub(super) const OTHER: &str = "Other";
+
+/// The state of a job whose process may not run.
+pub(super) const FROZEN: &str = "frozen";
+const STALLED: &str = "stalled";
 
 /// The agents with a client of their own that Aeon recognises.
-const NATIVE: [Agent; 4] = [
+pub(super) const NATIVE: [Agent; 4] = [
     Agent::ClaudeCode,
     Agent::Codex,
     Agent::Grok,
@@ -34,12 +43,22 @@ pub(super) enum Pick {
     App(String),
     /// Provider and job id.
     Job(String, String),
+    Record(String, String),
+    /// A provider's line of runs that are lost, orphan, leftover or stalled.
+    Zombies(String),
+    /// Provider and run id of one of them.
+    Zombie(String, String),
+    /// A host that writes to the ledger, and an agent on it.
+    Host(String),
+    Writer(String, String),
 }
 
 impl Pick {
     pub fn provider(&self) -> &str {
         match self {
             Pick::Provider(p) | Pick::Model(p, _) | Pick::App(p) | Pick::Job(p, _) => p,
+            Pick::Record(p, _) | Pick::Zombies(p) | Pick::Zombie(p, _) => p,
+            Pick::Host(_) | Pick::Writer(..) => "",
         }
     }
 }
@@ -53,6 +72,42 @@ pub(super) struct Row {
     pub children: bool,
     pub lines: Vec<String>,
     pub more: Vec<String>,
+    pub dim: bool,
+}
+
+/// The jobs of this moment, and the row each process tree belongs to. A frame
+/// makes it once.
+pub(super) struct Now {
+    pub jobs: Vec<Run>,
+    groups: BTreeMap<Lifetime, Group>,
+}
+
+impl Now {
+    pub fn of(s: &Snapshot) -> Self {
+        let jobs = all(s);
+        let groups = groups(s, &jobs);
+        Self { jobs, groups }
+    }
+
+    pub fn job(&self, provider: &str, id: &str) -> Option<&Run> {
+        let mut jobs = self.jobs.iter();
+        jobs.find(|j| j.id == id && j.provider == provider)
+    }
+
+    /// The process trees of a row.
+    pub fn trees(&self, s: &Snapshot, pick: &Pick) -> Vec<Lifetime> {
+        let wanted = |g: &Group| match pick {
+            Pick::Provider(p) => g.provider == *p,
+            Pick::Model(p, m) => g.provider == *p && g.model.as_ref() == Some(m),
+            Pick::App(p) => g.provider == *p && g.app,
+            _ => false,
+        };
+        if let Pick::Job(_, id) = pick {
+            return job_tree(s, id).into_iter().collect();
+        }
+        let ids = self.groups.iter().filter(|(_, g)| wanted(g));
+        ids.map(|(id, _)| *id).collect()
+    }
 }
 
 /// The row a process tree belongs to.
@@ -66,10 +121,25 @@ fn titles(s: &Snapshot) -> BTreeMap<&str, String> {
     s.recorded
         .iter()
         .map(|a| {
-            let title = feed::title(&a.row.client, &a.row.host, &a.row.name);
-            (a.row.name.as_str(), title)
+            let title = feed::title(&a.client, &a.host, &a.name);
+            (a.name.as_str(), title)
         })
         .collect()
+}
+
+/// The provider a run in a condition stands under.
+pub(super) fn zombie_provider(s: &Snapshot, z: &crate::run::condition::Zombie) -> String {
+    zombies::provider(z, &titles(s))
+}
+
+pub(super) fn managed(s: &Snapshot, pid: u32) -> Option<&crate::run::pause::Run> {
+    s.pauses.runs.iter().find(|r| {
+        r.wrapper.0 == pid
+            || r.root.is_some_and(|id| id.0 == pid)
+            || s.living.iter().any(|l| {
+                l.wrapper == r.wrapper.0 && l.run == r.id && l.members.iter().any(|p| p.pid == pid)
+            })
+    })
 }
 
 /// Every job running now, each session's agents right behind it.
@@ -93,7 +163,11 @@ pub(super) fn all(s: &Snapshot) -> Vec<Run> {
         let reported = row.task.as_deref().and_then(|t| s.reported.get(t));
         job.reported = reported.map(|r| {
             let (idle, load) = (s.idle.get(&row.pid), s.load.get(&row.pid));
-            let line = feed::task_line(row, Some(r), idle.copied(), load.copied(), s.now);
+            let mut line = feed::task_line(row, Some(r), idle.copied(), load.copied(), s.now);
+            if s.frozen(row.pid) {
+                let word = feed::state_word(Some(r), idle.copied());
+                line = line.replacen(&format!("  {word}  "), &format!("  {FROZEN}  "), 1);
+            }
             line.trim_start().to_owned()
         });
     }
@@ -126,6 +200,15 @@ pub(super) fn all(s: &Snapshot) -> Vec<Run> {
     }
     for job in &mut jobs {
         job.origin = job.pid().and_then(|pid| s.origins.get(&pid)).cloned();
+        let of =
+            |r: &&crate::run::condition::Living| r.members.iter().any(|p| Some(p.pid) == job.pid());
+        let run = s.living.iter().find(of);
+        if s.view.stopped.iter().any(|target| match target {
+            Target::Run(id, _) => run.is_some_and(|r| r.run == *id),
+            Target::Tree(pid, _) => job.pid() == Some(*pid),
+        }) {
+            job.state = zombies::STOPPED.into();
+        }
     }
     runs::sort(&mut jobs);
     let mut jobs = hosted::nest(jobs, &s.sessions, s.now);
@@ -159,6 +242,55 @@ pub(super) fn all(s: &Snapshot) -> Vec<Run> {
                 ..Run::default()
             };
             jobs.insert(end, agent);
+        }
+    }
+    // Before spawn, or for a command without a recognised agent image.
+    for r in s.pauses.runs.iter().filter(|r| r.paused) {
+        if !jobs
+            .iter()
+            .filter_map(Run::pid)
+            .any(|p| managed(s, p) == Some(r))
+        {
+            jobs.push(Run {
+                id: r.wrapper.0.to_string(),
+                task: Some(r.task.clone()),
+                who: r.agent.clone(),
+                provider: titles
+                    .get(r.agent.as_str())
+                    .cloned()
+                    .unwrap_or_else(|| label(&r.agent, 48)),
+                ..Default::default()
+            });
+        }
+    }
+    // Nothing else is true of what is frozen: it is not stalled.
+    for job in &mut jobs {
+        if let Some(h) = job
+            .pid()
+            .and_then(|pid| managed(s, pid))
+            .filter(|r| r.paused)
+            .and_then(|r| r.hold)
+        {
+            job.state = h.label(s.now.timestamp_millis().max(0) as u64);
+            job.reported = None;
+            continue;
+        }
+        let Some(is) = job.pid().and_then(|pid| s.standing.get(&pid)) else {
+            continue;
+        };
+        if is.frozen {
+            job.state = FROZEN.into();
+        }
+        // Slowed on purpose: no output for a while means less.
+        if is.slow && job.state == STALLED {
+            job.state = feed::state_word(None, Some(0)).into();
+        }
+        if !job.inside() {
+            job.pace = match (is.slow, is.level) {
+                (true, _) => Some("slow".into()),
+                (_, Level::Normal) => None,
+                (_, level) => Some(format!("priority {}", level.name())),
+            };
         }
     }
     jobs
@@ -205,28 +337,17 @@ fn tree_of(s: &Snapshot, pid: u32) -> Option<Lifetime> {
     root.or_else(inside).copied()
 }
 
-/// The process trees of a row.
-pub(super) fn trees(s: &Snapshot, pick: &Pick) -> Vec<Lifetime> {
-    let wanted = |g: &Group| match pick {
-        Pick::Provider(p) => g.provider == *p,
-        Pick::Model(p, m) => g.provider == *p && g.model.as_ref() == Some(m),
-        Pick::App(p) => g.provider == *p && g.app,
-        Pick::Job(..) => false,
-    };
-    if let Pick::Job(_, id) = pick {
-        // A job inside another process has no tree of its own.
-        let pid = id.parse().ok();
-        return pid.and_then(|pid| tree_of(s, pid)).into_iter().collect();
-    }
-    let groups = groups(s, &all(s));
-    let ids = groups.into_iter().filter(|(_, g)| wanted(g));
-    ids.map(|(id, _)| id).collect()
+/// A job inside another process has no tree of its own.
+fn job_tree(s: &Snapshot, id: &str) -> Option<Lifetime> {
+    tree_of(s, id.parse().ok()?)
 }
 
 /// The process tree of the selected job; None for any other row.
 pub(super) fn picked_tree(s: &Snapshot) -> Option<Lifetime> {
-    let pick = s.view.selected.as_ref()?;
-    matches!(pick, Pick::Job(..)).then(|| trees(s, pick).first().copied())?
+    match s.view.selected.as_ref()? {
+        Pick::Job(_, id) => job_tree(s, id),
+        _ => None,
+    }
 }
 
 /// The figures of these process trees together; None for no tree.
@@ -246,11 +367,11 @@ pub(super) fn last_seen(s: &Snapshot, provider: &str) -> Option<String> {
     let mine = s
         .recorded
         .iter()
-        .filter(|a| titles[a.row.name.as_str()] == provider);
-    let last = mine.map(|a| a.row.last_seen.as_str()).max()?;
+        .filter(|a| titles[a.name.as_str()] == provider);
+    let last = mine.map(|a| a.last_seen.as_str()).max()?;
     Some(match last.parse::<super::Time>() {
         Ok(t) => {
-            let ago = super::age(Some((s.now - t).num_seconds()));
+            let ago = crate::words::age(Some((s.now - t).num_seconds()));
             format!("last seen {ago} ago")
         }
         Err(_) => format!("last seen {}", label(last, 32)),
@@ -283,14 +404,14 @@ pub(super) fn reading(s: &Snapshot, provider: &str) -> (String, String) {
     (balance, pace.to_owned())
 }
 
-fn usage<'a>(s: &'a Snapshot, provider: &str) -> Option<&'a Usage> {
+pub(super) fn usage<'a>(s: &'a Snapshot, provider: &str) -> Option<&'a Usage> {
     s.readings.iter().find_map(|(agent, r)| {
         (provider == agent || provider.starts_with(&format!("{agent} ("))).then_some(r)
     })
 }
 
-/// How old a provider's reading is once that is over an hour or its newest
-/// probe failed, or the last good one when its window ended.
+/// How old a provider's reading is once that is over 20 minutes or its
+/// newest probe failed, or the last good one when its window ended.
 pub(super) fn reading_note(s: &Snapshot, provider: &str) -> Option<String> {
     let row = usage(s, provider)?;
     if row.unavailable_since.is_none() {
@@ -310,10 +431,106 @@ pub(super) fn marks(s: &Snapshot) -> usize {
     }
 }
 
+/// The table's rows alone.
+pub(super) fn rows(s: &Snapshot) -> Vec<Row> {
+    table(s, &Now::of(s)).1
+}
+
+/// The providers the table shows, in its order.
+fn providers(s: &Snapshot, now: &Now, order: &[Lifetime]) -> Vec<String> {
+    let Now { jobs, groups } = now;
+    let native = NATIVE.iter().filter_map(|a| feed::process_title(*a));
+    let records = s.past();
+    let names: BTreeSet<String> = native
+        .chain([ROUTER])
+        .map(str::to_owned)
+        .chain(records.each().filter_map(|(name, past)| {
+            // An old run alone brings no provider back.
+            let kept = s.of_today(&past.ids) || usage(s, name).is_some();
+            kept.then(|| name.clone())
+        }))
+        .chain(titles(s).into_values())
+        .chain(jobs.iter().map(|j| j.provider.clone()))
+        .chain(groups.values().map(|g| g.provider.clone()))
+        .chain(s.zombies.iter().map(|z| zombie_provider(s, z)))
+        .filter(|n| n.to_ascii_lowercase().contains(&s.view.filter))
+        .collect();
+    // One that the settings leave out shows only while something of it is
+    // there: nothing that runs is hidden.
+    let wanted = crate::settings::here().values("providers.show");
+    let there = |n: &str| {
+        jobs.iter().any(|j| j.provider == n)
+            || groups.values().any(|g| g.provider == n)
+            || s.zombies.iter().any(|z| zombie_provider(s, z) == n)
+    };
+    let names = names.into_iter().filter(|n| {
+        wanted.is_none_or(|all| all.iter().any(|w| w == feed::provider(n))) || there(n)
+    });
+    // Running first, in the chosen order; then the idle ones by name.
+    let mut names: Vec<_> = names.collect();
+    names.sort_by_cached_key(|n| {
+        let first = order.iter().position(|id| groups[id].provider == *n);
+        // The usual order is by name, the running ones first all the same.
+        let first = match s.view.sort {
+            keys::Sort::Usual => first.map(|_| 0),
+            _ => first,
+        };
+        (first.unwrap_or(usize::MAX), n == OTHER)
+    });
+    names
+}
+
+/// A provider's name after its marks: `foldable` tells whether something is
+/// under it and whether that is folded away; None in a print, which has
+/// no marks to fold with.
+fn title(s: &Snapshot, name: &str, selected: bool, foldable: Option<(bool, bool)>) -> String {
+    let Some((children, folded)) = foldable else {
+        return format!("{}{name}", if selected { "> " } else { "" });
+    };
+    let sign = match (children, folded, s.view.unicode) {
+        (false, ..) => " ",
+        (_, true, true) => "\u{25b8}",
+        (_, false, true) => "\u{25be}",
+        (_, true, false) => "+",
+        (_, false, false) => "-",
+    };
+    let sign = match marks(s) {
+        5 if children => format!("[{sign}]"),
+        5 => "   ".into(),
+        _ => sign.into(),
+    };
+    format!("{}{sign} {name}", if selected { ">" } else { " " })
+}
+
+/// The jobs of a provider by model, each with those under it.
+type Families<'a> = BTreeMap<Option<&'a String>, Vec<Vec<&'a Run>>>;
+
+/// What stands under a provider that is folded: a pause, and how many of what.
+fn folded_lines(own: &Families, app: bool, ill: &[&crate::run::condition::Zombie]) -> Vec<String> {
+    let many = |n: usize, what: &str| match n {
+        0 => None,
+        1 => Some(format!("1 {what}")),
+        _ => Some(format!("{n} {what}s")),
+    };
+    let jobs: Vec<_> = own.values().flatten().flatten().collect();
+    let paused = jobs.iter().find(|j| j.state.starts_with("PAUSED"));
+    let cold = jobs.iter().filter(|j| j.state == FROZEN && !j.inside());
+    let cold = cold.count();
+    let counts = [
+        many(usize::from(app), "app"),
+        many(own.keys().flatten().count(), "model"),
+        many(jobs.len(), "job"),
+        (cold > 0).then(|| format!("{cold} {FROZEN}")),
+    ];
+    let counts: Vec<_> = counts.into_iter().flatten().collect();
+    let counts = [counts, zombies::counts(ill)].concat().join(", ");
+    let paused = paused.map(|j| j.state.clone());
+    paused.into_iter().chain([counts]).collect()
+}
+
 /// The table's head and its rows in screen order.
-pub(super) fn table(s: &Snapshot) -> (Vec<String>, Vec<Row>) {
-    let jobs = all(s);
-    let groups = groups(s, &jobs);
+pub(super) fn table(s: &Snapshot, now: &Now) -> (Vec<String>, Vec<Row>) {
+    let Now { jobs, groups } = now;
     let order = panes::sorted(s, groups.keys().copied().collect());
     let place = |job: &Run| {
         let pid = job.pid().filter(|_| !job.inside());
@@ -321,22 +538,8 @@ pub(super) fn table(s: &Snapshot) -> (Vec<String>, Vec<Row>) {
         let at = order.iter().position(|o| Some(*o) == id);
         at.unwrap_or(usize::MAX)
     };
-    let native = NATIVE.iter().filter_map(|a| feed::process_title(*a));
-    let names: BTreeSet<String> = native
-        .chain([ROUTER])
-        .map(str::to_owned)
-        .chain(titles(s).into_values())
-        .chain(jobs.iter().map(|j| j.provider.clone()))
-        .chain(groups.values().map(|g| g.provider.clone()))
-        .filter(|n| n.to_ascii_lowercase().contains(&s.view.filter))
-        .collect();
-    // Running first, in the chosen order; then the idle ones by name.
-    let mut names: Vec<_> = names.into_iter().collect();
-    names.sort_by_cached_key(|n| {
-        let first = order.iter().position(|id| groups[id].provider == *n);
-        (first.unwrap_or(usize::MAX), n == OTHER)
-    });
-
+    let records = s.past();
+    let names = providers(s, now, &order);
     let sum = |keep: &dyn Fn(&Group) -> bool| {
         let ids = groups.iter().filter(|(_, g)| keep(g)).map(|(id, _)| *id);
         total(s, ids).map(|r| r.cells())
@@ -348,7 +551,8 @@ pub(super) fn table(s: &Snapshot) -> (Vec<String>, Vec<Row>) {
         .iter()
         .filter_map(|n| sum(&|g| g.provider == *n))
         .collect();
-    let cols = Columns::new(width, readings.values().map(|r| r.0.as_str()), &widest);
+    let balances = readings.values().map(|r| r.0.as_str());
+    let cols = Columns::new(width, balances, &widest, s.view.accounts.on());
     let mark = |pick: &Pick| s.view.selected.as_ref() == Some(pick);
     let mut rows = Vec::new();
     // A plain print has no keys to unfold with: it shows everything.
@@ -356,7 +560,7 @@ pub(super) fn table(s: &Snapshot) -> (Vec<String>, Vec<Row>) {
     let base = marks(s);
     for name in &names {
         let pick = Pick::Provider(name.clone());
-        let mut own = BTreeMap::<Option<&String>, Vec<Vec<&Run>>>::new();
+        let mut own = Families::new();
         for family in jobs.chunk_by(|_, next| next.depth > 0) {
             if family[0].provider == *name {
                 let model = own.entry(family[0].model.as_ref()).or_default();
@@ -364,51 +568,48 @@ pub(super) fn table(s: &Snapshot) -> (Vec<String>, Vec<Row>) {
             }
         }
         let app = panes::app_line(s, name);
-        let children = app.is_some() || !own.is_empty();
+        let mine = |z: &&crate::run::condition::Zombie| zombie_provider(s, z) == *name;
+        let ill: Vec<_> = s.zombies.iter().filter(mine).collect();
+        let ended = s.ended_rows(records.of(name));
+        let children = app.is_some() || !own.is_empty() || !ill.is_empty() || !ended.is_empty();
         let folded = screen && children && s.view.folded.contains(name);
         let mut lines = Vec::new();
-        let selected = mark(&pick);
-        let title = if screen {
-            let sign = match (children, folded, s.view.unicode) {
-                (false, ..) => " ",
-                (_, true, true) => "\u{25b8}",
-                (_, false, true) => "\u{25be}",
-                (_, true, false) => "+",
-                (_, false, false) => "-",
-            };
-            let sign = match base {
-                5 if children => format!("[{sign}]"),
-                5 => "   ".into(),
-                _ => sign.into(),
-            };
-            format!("{}{sign} {name}", if selected { ">" } else { " " })
-        } else {
-            format!("{}{name}", if selected { "> " } else { "" })
-        };
+        let sign = screen.then_some((children, folded));
+        let title = title(s, name, mark(&pick), sign);
         let (balance, pace) = &readings[name];
         let totals = sum(&|g| g.provider == *name);
-        cols.provider(&mut lines, &title, balance, pace, totals.as_ref());
+        let refresh = accounts::cell(s, name);
+        cols.provider(
+            &mut lines,
+            &title,
+            [balance, pace, &refresh],
+            totals.as_ref(),
+        );
+        let excluded = records.left_out(name);
+        if excluded > 0 {
+            panes::indented(&mut lines, &format!("left out {excluded}"), base + 2, width);
+        }
         if folded {
-            let many = |n: usize, what: &str| match n {
-                0 => None,
-                1 => Some(format!("1 {what}")),
-                _ => Some(format!("{n} {what}s")),
-            };
-            let models = own.keys().flatten().count();
-            let jobs = own.values().flatten().map(Vec::len).sum();
-            let app = usize::from(app.is_some());
-            let counts = [many(app, "app"), many(models, "model"), many(jobs, "job")];
-            let counts: Vec<_> = counts.into_iter().flatten().collect();
-            panes::indented(&mut lines, &counts.join(", "), base + 2, width);
+            for line in folded_lines(&own, app.is_some(), &ill) {
+                panes::indented(&mut lines, &line, base + 2, width);
+            }
         }
         let mut more = Vec::new();
         let idle = totals.is_none() && own.is_empty();
         let seen = idle.then(|| last_seen(s, name)).flatten();
-        let notes: Vec<_> = reading_note(s, name).into_iter().chain(seen).collect();
+        // Where the table has no room for that column.
+        let next = (s.view.accounts.on() && !cols.refresh() && name != OTHER)
+            .then(|| format!("refresh {refresh}"));
+        let note = reading_note(s, name).filter(|note| {
+            // The cell says it already.
+            !(s.view.accounts.on() && accounts::aged(&refresh) && !note.contains(", "))
+        });
+        let notes: Vec<_> = note.into_iter().chain(next).chain(seen).collect();
         if !notes.is_empty() {
             panes::indented(&mut more, &notes.join("  "), base + 2, width);
         }
         rows.push(Row {
+            dim: false,
             pick,
             level: 0,
             children,
@@ -419,12 +620,44 @@ pub(super) fn table(s: &Snapshot) -> (Vec<String>, Vec<Row>) {
             continue;
         }
         let row = |pick, level, lines, more| Row {
+            dim: matches!(&pick,Pick::Record(_,id)|Pick::Zombie(_,id) if s.strikes.has(id)),
             pick,
             level,
             children: false,
             lines,
             more,
         };
+        for id in &ended {
+            let pick = Pick::Record(name.clone(), id.to_string());
+            let mut lines = s.record_lines(id, &ended, base + 2, width);
+            if mark(&pick) {
+                select(&mut lines, base + 2);
+            }
+            rows.push(row(pick, 1, lines, Vec::new()));
+        }
+        if !ill.is_empty() {
+            let pick = Pick::Zombies(name.clone());
+            let open = !screen || s.view.unfolded.contains(name);
+            let mut lines = Vec::new();
+            let line = zombies::counts(&ill).join("  ");
+            panes::indented(&mut lines, &line, base + 2, width);
+            if mark(&pick) {
+                select(&mut lines, base + 2);
+            }
+            rows.push(row(pick, 1, lines, Vec::new()));
+            for z in ill.iter().filter(|_| open) {
+                let pick = Pick::Zombie(name.clone(), z.run.clone());
+                let indent = base + 4;
+                let mut lines = zombies::row(z, s, indent, width);
+                if let Some(why) = s.strikes.why(&z.run) {
+                    panes::indented(&mut lines, &label(&why, 520), indent + 2, width);
+                }
+                if mark(&pick) {
+                    select(&mut lines, indent);
+                }
+                rows.push(row(pick, 2, lines, Vec::new()));
+            }
+        }
         if let Some(line) = app {
             let pick = Pick::App(name.clone());
             let mut lines = Vec::new();
@@ -455,7 +688,14 @@ pub(super) fn table(s: &Snapshot) -> (Vec<String>, Vec<Row>) {
                 if mark(&pick) {
                     select(&mut lines, indent);
                 }
-                rows.push(row(pick, level, lines, more));
+                let mut line = row(pick, level, lines, more);
+                if let Some(id) = s.job_record(job)
+                    && let Some(why) = s.strikes.why(id)
+                {
+                    line.dim = true;
+                    panes::indented(&mut line.lines, &label(&why, 520), indent + 2, width);
+                }
+                rows.push(line);
             }
         }
     }

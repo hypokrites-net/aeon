@@ -30,7 +30,6 @@ pub mod node;
 pub mod signals;
 pub mod synapse;
 pub mod transport;
-pub mod wrap;
 
 pub use axon::{CommandLauncher, Launcher, START_FLAGS};
 pub use errors::{NetError, NodeError};

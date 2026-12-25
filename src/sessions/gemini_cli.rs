@@ -307,9 +307,7 @@ mod tests {
 
     #[test]
     fn scan_filters_groups_and_deduplicates_records() -> io::Result<()> {
-        let home = std::env::temp_dir().join(format!("aeon-gemini-cli-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&home);
-        fs::create_dir(&home)?;
+        let home = crate::scratch::test_dir("gemini-cli");
         let result = (|| {
             let empty = GeminiCli.scan(&home, None)?;
             assert!(empty.sessions.is_empty());

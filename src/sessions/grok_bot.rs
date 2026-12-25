@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The conversations the Grok Bot desktop app has open (T1747). The app
+//! The conversations the Grok Bot desktop app has open. The app
 //! keeps its state in `sand-client-persistence`, one JSON file per key; the
 //! file name is the key in lower-case base32. Three keys of an account are
 //! read: the selected conversation, the list of conversations and a

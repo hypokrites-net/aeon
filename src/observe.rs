@@ -58,7 +58,8 @@ pub fn open() -> io::Result<Feed> {
 /// Observations kept from events and sweeps, and what they recognised.
 pub struct Collector {
     feed: Option<Feed>,
-    needs: &'static str,
+    /// Why there is none.
+    off: String,
     observations: Observations,
     sweep: bool,
     dropped: bool,
@@ -72,7 +73,7 @@ impl Collector {
     pub fn new(feed: io::Result<Feed>, needs: &'static str) -> Self {
         Self {
             feed: feed.ok(),
-            needs,
+            off: format!("needs {needs}"),
             observations: Observations::default(),
             sweep: true,
             dropped: false,
@@ -86,20 +87,12 @@ impl Collector {
         Self::new(open(), NEEDS)
     }
 
-    /// True while events are the source.
-    pub fn events_on(&self) -> bool {
-        self.feed.is_some()
-    }
-
     /// The line shown where "Process sample unavailable" goes.
     pub fn status(&self) -> String {
         match &self.feed {
             _ if self.dropped => "Events dropped: rescanning".into(),
             Some(feed) => format!("Events on ({})", feed.name),
-            None => format!(
-                "Events off (needs {}): scanning every {SCAN_SECS}s",
-                self.needs
-            ),
+            None => format!("Events off ({}): scanning every {SCAN_SECS}s", self.off),
         }
     }
 
@@ -157,6 +150,7 @@ impl Collector {
                 self.sweep = true;
             }
             if closed {
+                self.off = format!("{} ended", feed.name);
                 self.feed = None;
             }
         }

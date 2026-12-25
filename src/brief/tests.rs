@@ -57,11 +57,12 @@ fn golden_windows_and_stable_publication() {
         market: &json!({"schema":1,"source":"aeon","date":"2026-03-09","tier":"coding-standard","standard_price_per_task":8,"standard":2000000,"in":1,"out":1}),
     };
     let bytes = data.snapshot(date, now).unwrap();
-    let path = std::env::temp_dir().join(format!("aeon-brief-{}.json", std::process::id()));
-    publish::write(&path, &bytes).unwrap();
-    publish::write(&path, &data.snapshot(date, now).unwrap()).unwrap();
+    let dir = crate::scratch::test_dir("brief");
+    let path = dir.join("brief.json");
+    publish(&path, &bytes).unwrap();
+    publish(&path, &data.snapshot(date, now).unwrap()).unwrap();
     assert_eq!(fs::read(&path).unwrap(), bytes);
-    assert!(publish::write(&path, &vec![0; 1024 * 1024 + 1]).is_err());
+    assert!(publish(&path, &vec![0; 1024 * 1024 + 1]).is_err());
     assert_eq!(fs::read(&path).unwrap(), bytes);
     fs::remove_file(path).unwrap();
     let doc: Value = serde_json::from_slice(&bytes).unwrap();
@@ -131,8 +132,7 @@ fn missing_rates_are_explained() {
 
 #[test]
 fn offline_sources_and_incomplete_fields() {
-    let root = std::env::temp_dir().join(format!("aeon-export-{}", std::process::id()));
-    fs::create_dir(&root).unwrap();
+    let root = crate::scratch::test_dir("export");
     let path = root.join("out.json");
     let now = "2026-03-09T07:00:00Z".parse().unwrap();
     let read = || {
@@ -178,13 +178,13 @@ fn the_day_of_the_autumn_change_has_25_hours() {
 
 #[test]
 fn git_uses_pacific_commit_date() {
-    use crate::git::{Git, Query};
+    use crate::git::Git;
     struct Fixture;
     impl Git for Fixture {
         fn common(&self, _: &Path) -> io::Result<std::path::PathBuf> {
             Ok("common".into())
         }
-        fn read(&self, _: &Path, _: Query) -> io::Result<Vec<u8>> {
+        fn landed(&self, _: &Path, _: u64) -> io::Result<Vec<u8>> {
             let t = "2026-03-09T06:59:59Z".parse::<Time>().unwrap().timestamp();
             Ok(format!(
                 "@{} {t}\0fix\n\nCoded-By: Codex\n\0\n8\t2\tsrc/x.rs\0",
@@ -196,8 +196,8 @@ fn git_uses_pacific_commit_date() {
     let d = "2026-03-08".parse().unwrap();
     let days = Counts::daily_by(
         &Fixture,
-        &BTreeSet::from(["tree".into()]),
-        None,
+        &["tree".into()].into(),
+        &Default::default(),
         d,
         d,
         pacific,
@@ -237,8 +237,7 @@ fn gemini_gpt_in_brief() {
 
 #[test]
 fn export_reads_the_state_dir_it_is_given() {
-    let state = std::env::temp_dir().join(format!("aeon-export-state-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&state);
+    let state = crate::scratch::test_dir("export-state");
     fs::create_dir_all(crate::store::ledger_dir(&state)).unwrap();
     fs::write(crate::store::ledger_dir(&state).join("a.jsonl"), INPUT).unwrap();
     let path = state.join("out.json");

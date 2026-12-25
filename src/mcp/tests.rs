@@ -4,30 +4,14 @@ use super::*;
 use chrono::NaiveDate;
 use std::fs;
 
-fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("aeon-mcp-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-fn copy(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), target).unwrap();
-        }
-    }
+fn temp(name: &str) -> crate::scratch::Scratch {
+    crate::scratch::test_dir(&format!("mcp-{name}"))
 }
 
 /// A built records.db from the ledger-cost fixture, plus two survival checks.
-fn built(name: &str) -> PathBuf {
+fn built(name: &str) -> crate::scratch::Scratch {
     let root = temp(name);
-    copy(
+    crate::scratch::copy_tree(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ledger-cost"),
         &root,
     );
@@ -119,6 +103,9 @@ fn lists_tools_with_schemas_and_write_hint_for_stop() {
     assert_eq!(
         names,
         [
+            "flag_runs",
+            "strike_runs",
+            "unstrike_runs",
             "ledger_report",
             "ledger_cost",
             "ledger_survival",
@@ -147,19 +134,31 @@ fn lists_tools_with_schemas_and_write_hint_for_stop() {
     for t in tools {
         assert_eq!(t["inputSchema"]["type"], "object");
         let name = t["name"].as_str().unwrap();
-        let writes = matches!(name, "stop_run" | "dispatch" | "event")
-            || (name.starts_with("agents_") && name != "agents_list");
+        let writes = matches!(
+            name,
+            "flag_runs" | "strike_runs" | "unstrike_runs" | "stop_run" | "dispatch" | "event"
+        ) || (name.starts_with("agents_") && name != "agents_list");
         assert_eq!(t["annotations"]["readOnlyHint"], !writes);
         assert_eq!(t["inputSchema"]["additionalProperties"], false);
         assert!(!t["description"].as_str().unwrap().is_empty());
     }
     let schema = |name: &str| &tools.iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
+    for name in ["flag_runs", "strike_runs", "unstrike_runs"] {
+        assert_eq!(schema(name)["properties"]["dry_run"]["default"], true);
+        assert_eq!(
+            schema(name)["properties"]["run_ids"]["items"]["type"],
+            "string"
+        );
+    }
+    // Restoring takes no reason, so it does not offer one.
+    assert!(schema("strike_runs")["properties"]["reason"].is_object());
+    assert!(schema("unstrike_runs")["properties"]["reason"].is_null());
     assert_eq!(schema("quota")["properties"]["agent"]["type"], "string");
     assert!(schema("quota").get("required").is_none());
     assert_eq!(schema("stop_run")["properties"]["run_id"]["type"], "string");
     assert_eq!(schema("stop_run")["required"], json!(["run_id"]));
     assert_eq!(
-        tools[2]["inputSchema"]["properties"]["commit"]["type"],
+        schema("ledger_survival")["properties"]["commit"]["type"],
         "string"
     );
     let r = transcript(&root, &[req(8, "resources/list", json!({}))]);
@@ -174,17 +173,17 @@ fn lists_tools_with_schemas_and_write_hint_for_stop() {
         [
             "report://hourly/today/json",
             "report://ledger/today/json",
-            "report://weekly/today/json"
+            "report://weekly/today/json",
+            "report://usage/today/json"
         ]
     );
 }
 
-/// T607: a report that needs arguments (`agent`) has no resources but stays in
+/// A report that needs arguments (`agent`) has no resources but stays in
 /// report_list.
 #[test]
 fn reports_needing_args_are_not_resources() {
-    let root = std::env::temp_dir().join(format!("aeon-mcp-t607-{}", std::process::id()));
-    fs::create_dir_all(&root).unwrap();
+    let root = crate::scratch::test_dir("mcp-t607");
     let uris: Vec<String> = super::reports::resources(&root)
         .iter()
         .map(|v| v["uri"].as_str().unwrap().to_string())
@@ -202,7 +201,6 @@ fn reports_needing_args_are_not_resources() {
             .iter()
             .any(|r| r["name"] == "agent")
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -331,7 +329,7 @@ fn assert_refused(reply: &Value, id: &Value, code: i64, message: &str) {
     assert!(reply.get("result").is_none(), "{reply}");
 }
 
-/// T1277: only `"jsonrpc": "2.0"` is served. Each refused request is served
+/// Only `"jsonrpc": "2.0"` is served. Each refused request is served
 /// once its version alone is put right, so nothing else caused the refusal.
 #[test]
 fn a_wrong_jsonrpc_version_is_an_invalid_request() {
@@ -640,9 +638,25 @@ fn runs_matches_cli_without_recording_flags() {
     assert!(!dir.join("flags.jsonl").exists());
     assert_eq!(rows[0]["flags"], json!(["timed_out"]), "{rows}");
     let mut cli = Vec::new();
-    crate::run::policy::runs(&logs, None, &mut cli).unwrap();
+    let machine = crate::run::condition::machine().unwrap();
+    crate::run::supervise::runs_on(&logs, &root, None, Some(&machine), &mut cli).unwrap();
     assert_eq!(rows, serde_json::from_slice::<Value>(&cli).unwrap());
     assert!(dir.join("flags.jsonl").exists());
+}
+
+#[test]
+fn runs_says_which_run_no_process_carries() {
+    let root = temp("runs-lost");
+    let dir = root.join("logs/open");
+    fs::create_dir_all(&dir).unwrap();
+    // This process's number with another start: whoever had it is gone.
+    let start = json!({"schema": 1, "run_id": "r", "type": "start",
+        "ts": "2026-01-01T00:00:00Z", "agent": "Codex",
+        "wrapper": {"pid": std::process::id(), "started": 1}});
+    fs::write(dir.join("actions.jsonl"), format!("{start}\n")).unwrap();
+    let rows = body(&tool(&root, "runs", json!({})));
+    assert_eq!(rows[0]["state"], "lost", "{rows}");
+    assert_eq!(rows[0]["zombie"]["condition"], "lost");
 }
 
 #[test]
@@ -673,11 +687,11 @@ fn bench_results_selects_latest_report_row_per_agent() {
     assert_eq!(rows[1]["last_run"], 20);
 }
 
-/// T595 fixture root: run logs, ledger jsonl, planning queues, a market file.
-fn agents_root(name: &str) -> PathBuf {
+/// Fixture root: run logs, ledger jsonl, planning queues, a market file.
+fn agents_root(name: &str) -> crate::scratch::Scratch {
     use std::io::Write as _;
     let root = temp(name);
-    let now = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339();
+    let now = crate::clock::now().to_rfc3339();
     for (id, agent, end) in [
         ("live", "Codex", false),
         ("done", "Grok", true),
@@ -833,7 +847,6 @@ fn profile_is_the_cli_document() {
     let inp = crate::profile::Inputs {
         ledger: crate::store::ledger_dir(&root),
         benchmarks: crate::store::benchmarks(&root),
-        bench: crate::store::bench(&root),
     };
     assert_eq!(
         body(&tool(&root, "profile", json!({}))),
@@ -970,6 +983,26 @@ fn dispatch_refuses_a_task_without_an_agent_before_making_a_log_dir() {
     }
 }
 
+/// The user's list of projects holds here too.
+#[test]
+fn dispatch_and_event_refuse_a_project_that_is_not_listed() {
+    let state = temp("listed");
+    let root = temp("listed-root");
+    fs::create_dir_all(crate::store::config_dir(&state)).unwrap();
+    fs::write(crate::store::config(&state, "projects"), "Website\n").unwrap();
+    let args = json!({"task": {"id": "T1::Shop", "metadata": {"liminal.agent": "Codex"}}, "command": ["x"]});
+    let err = protocol::dispatch_known(&root, &state, args.as_object().unwrap()).unwrap_err();
+    assert!(err.contains("unknown project") && err.contains("Website"));
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    let event = |task: &str| {
+        let args = json!({"type": "change.merged", "task": task});
+        let clock = Box::new(|| "2026-12-22T00:00:00.000Z".to_owned());
+        protocol::event(args.as_object().unwrap(), &state, Vec::new(), clock)
+    };
+    assert!(event("T1::Shop").unwrap_err().contains("unknown project"));
+    assert_eq!(event("T1::website").unwrap()["lmproject"], "Website");
+}
+
 /// `command` reaches the task in each form the task may take.
 #[test]
 fn dispatch_command_becomes_the_tasks_metadata() {
@@ -984,10 +1017,10 @@ fn dispatch_command_becomes_the_tasks_metadata() {
     }
 }
 
-/// The hourly fixture root of the report tests, with a brief.py page for 2026-12-17.
-fn report_root(name: &str) -> PathBuf {
+/// The hourly fixture root of the report tests, with an older page for 2026-12-17.
+fn report_root(name: &str) -> crate::scratch::Scratch {
     let root = temp(name);
-    copy(
+    crate::scratch::copy_tree(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("src/report/fixtures/hourly"),
         &root,
     );
@@ -1125,7 +1158,7 @@ fn report_tools() {
         json!({"name": "hourly", "day": "2026-12-17", "format": "html"}),
     );
     let page = fs::read_to_string(path.with_extension("html")).unwrap();
-    assert!(page.contains("2026-12-18T08:00:00Z"));
+    assert!(page.contains("2026-12-18T00:00:00Z"));
     assert_eq!(h["content"][0]["text"], page);
     // The built page too is served as written.
     fs::write(path.with_extension("html"), "<p>as built</p>").unwrap();
@@ -1204,7 +1237,7 @@ fn report_today_is_the_default_day_and_a_report_without_a_page_says_so() {
     }
 }
 
-/// T1315: a built report that exists but cannot be served is its own error,
+/// A built report that exists but cannot be served is its own error,
 /// for the resource and for the tool, never not-found or a recompute.
 #[test]
 fn unservable_built_reports_are_errors_not_missing() {
@@ -1318,7 +1351,7 @@ fn pointers(v: &Value, at: String, out: &mut Vec<String>) {
 #[test]
 fn a_wrong_value_in_a_state_file_never_ends_the_server() {
     let root = agents_root("wrong-values");
-    copy(
+    crate::scratch::copy_tree(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/market/benchmarks"),
         &crate::store::benchmarks(&root),
     );
@@ -1350,7 +1383,7 @@ fn a_wrong_value_in_a_state_file_never_ends_the_server() {
                 "pid": {"z": {"level": 1}}, "tune": {"status": "stuck"}, "winners": {}}}}),
         ),
     ];
-    for (dir, name) in [("aider", "2026-01-04"), ("terminal_bench", "2026-01-04")] {
+    for (dir, name) in [("metr", "2026-01-04"), ("terminal_bench", "2026-01-04")] {
         let path = crate::store::benchmarks(&root).join(format!("{dir}/{name}.json"));
         let whole = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         files.push((path, "profile", whole));
@@ -1526,7 +1559,6 @@ fn agents_tools_enrol_in_aeons_own_home() {
     for t in ["agents_list", "agents_add", "agents_set", "agents_remove"] {
         assert!(tools.iter().any(|v| v["name"] == t), "{t}");
     }
-    let _ = fs::remove_dir_all(&home);
 }
 
 #[test]
@@ -1629,12 +1661,16 @@ fn damaged_state_files_are_named() {
 #[test]
 fn an_event_takes_what_a_landing_needs() {
     let args = json!({"type": "change.merged", "task": "T1", "run_id": "r1", "commit": "c1",
-        "added": 1, "removed": 2, "test_lines": 3, "code_lines": 4, "cost_usd": 0.5});
+        "added": 1, "removed": 2, "test_lines": 3, "code_lines": 4, "cost_usd": 0.5,
+        "title": "tide tables", "reviewer": "Marlin", "at": "2026-12-21T09:00:00+01:00"});
     let req = protocol::event_request(args.as_object().unwrap()).unwrap();
     let change = json!({"commit": "c1", "added": 1, "removed": 2, "test_lines": 3,
         "code_lines": 4});
     assert_eq!(req.detail.change, Some(change));
     assert_eq!((req.run.as_deref(), req.cost_usd), (Some("r1"), Some(0.5)));
+    assert_eq!(req.title.as_deref(), Some("tide tables"));
+    assert_eq!(req.detail.reviewer.as_deref(), Some("Marlin"));
+    assert_eq!(req.detail.at.as_deref(), Some("2026-12-21T08:00:00Z"));
 }
 
 /// Each call also lacks its reason, so none could publish an event even if
@@ -1651,6 +1687,11 @@ fn an_event_refuses_a_wrong_number_by_name() {
             json!(-1),
             "event: the cost must be zero or more dollars",
         ),
+        (
+            "at",
+            json!("noon"),
+            "event: --at: expected RFC3339 time, got noon",
+        ),
     ] {
         let mut args = json!({"type": "change.abandoned", "task": "T1"});
         args[field] = value;
@@ -1658,4 +1699,14 @@ fn an_event_refuses_a_wrong_number_by_name() {
         let r = transcript(&root, &[call]);
         assert_eq!(r[0]["error"]["message"], why);
     }
+}
+
+/// A run that is started here records where this program does.
+#[test]
+fn a_dispatched_run_gets_the_ledger_that_the_settings_name() {
+    let home = crate::scratch::test_dir("mcp-settings");
+    let _trial = crate::settings::tests::trial(&home, "[ledger]\nfolder = ~");
+    let command = super::protocol::run_command(Path::new("task.json"), &home).unwrap();
+    let named = (crate::settings::LEDGER.as_ref(), Some(home.as_os_str()));
+    assert!(command.get_envs().any(|env| env == named));
 }

@@ -3,17 +3,126 @@ use super::*;
 fn source() -> Value {
     serde_json::from_str(include_str!("../../tests/fixtures/book/source.json")).unwrap()
 }
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "book-{name}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir(&dir).unwrap();
-    dir
+fn scratch(name: &str) -> crate::scratch::Scratch {
+    crate::scratch::test_dir(&format!("book-{name}"))
+}
+
+fn own_docs() -> Value {
+    json!({"id":"limit_note","role":"docs","domain":"manual","size":"xl",
+        "author":{"agent":"Codex","model":"gpt-5","date":"2026-12-22"},
+        "why_hard":"Two units use different rounding rules.",
+        "task":"Check the published transfer instructions for unit errors.",
+        "file":"guide.md","page":"# Send\nLimit 4 MB\nWait 20 seconds.",
+        "checklist":["limit: Limit is 5 MB.","delay: Wait 20 seconds."],
+        "defects":[{"file":"guide.md","line":2,"kind":"limit"}],
+        "wrong":[[],[{"file":"guide.md","line":3,"kind":"delay"}],
+          [{"file":"guide.md","line":2,"kind":"limit"},{"file":"guide.md","line":3,"kind":"delay"}]]})
+}
+
+#[test]
+fn own_author_is_visible_but_same_family_cannot_rank() -> io::Result<()> {
+    let tmp = scratch("family");
+    let mut task = own_docs();
+    task["role"] = json!("ui-docs");
+    task["origin"] = json!("own");
+    task["source"] = json!("own");
+    let s = json!({"suite":"own-manual","role":"ui-docs","tasks":[task]});
+    write(
+        &tmp.join("MANIFEST.json"),
+        &json!({"suites":["own-manual"]}),
+    )?;
+    write(&tmp.join("own-manual.json"), &s)?;
+    for (model, excluded) in [("openai/gpt-6", true), ("claude-opus", false)] {
+        let mut doc = json!({"suite":s["suite"],"role":s["role"],"suite_hash":crate::bench::suite_hash(&s),
+            "agent":"adapter","model":model,"provider":"openrouter","timestamp":1,"version":1,
+            "trials":1,"attempts":[{"task":"limit_note","run_id":model,"pass":true,"trial":1}]});
+        runner::tag(&mut doc, &s)?;
+        assert_eq!(doc["attempts"][0]["author"], task["author"]);
+        assert_eq!(doc["ranked"], !excluded);
+        if excluded {
+            assert_eq!(doc["void"], "own family wrote these tasks");
+            write(&tmp.join("bench-family/result.json"), &doc)?;
+            assert_eq!(crate::bench::report::read(&tmp, 2)?, json!([]));
+        } else {
+            write(&tmp.join("bench-independent/result.json"), &doc)?;
+        }
+    }
+    let measured = difficulty::measure(&tmp, &tmp, None)?;
+    assert_eq!(measured["origin"]["own"]["attempts"], 1);
+    assert!(!measured["agents"].to_string().contains("gpt-6"));
+    Ok(())
+}
+
+#[test]
+fn own_add_verify_and_reject_copies() -> io::Result<()> {
+    let tmp = scratch("own");
+    let input = tmp.join("rows.jsonl");
+    let out = tmp.join("private");
+    let add = || {
+        dispatch(vec![
+            "book".into(),
+            "add".into(),
+            "--from".into(),
+            input.clone().into(),
+            "--out".into(),
+            out.clone().into(),
+        ])
+    };
+    let mut row = own_docs();
+    let mut bad = row.clone();
+    bad["wrong"][1] = json!([{"file":"guide.md","line":3,"kind":"limit"}]);
+    fs::write(&input, format!("{bad}\n{row}\n"))?;
+    let result = add()?;
+    assert_eq!(result["kept"], 1);
+    assert!(string(&result["dropped"][0], "reason").contains("wrong"));
+    row["id"] = json!("another");
+    row["task"] = json!("Check the published transfer instructions for unit errors carefully.");
+    fs::write(&input, row.to_string())?;
+    assert!(string(&add()?["dropped"][0], "reason").contains("duplicate"));
+    let suite = read(&out.join("own-manual.json"))?;
+    assert_eq!(suite["tasks"][0]["origin"], "own");
+    assert_eq!(read(&out.join("MANIFEST.json"))?["origin"]["own"], 1);
+    let verified = dispatch(vec![
+        "verify".into(),
+        "--suite".into(),
+        "own-manual".into(),
+        "--book".into(),
+        out.clone().into(),
+    ])?;
+    assert_eq!(verified["ok"], true);
+    assert!(!verified.to_string().contains("rounding"));
+    row["task"] = json!("Check the default buffer size and cache quota.");
+    row["page"] = json!("# Storage\nBuffer 64 KB\nCache 2 MB");
+    row["checklist"] = json!(["limit: Buffer must be 32 KB.", "delay: Cache must be 2 MB."]);
+    fs::write(&input, format!("malformed\n{row}"))?;
+    let appended = add()?;
+    assert_eq!(appended["kept"], 1);
+    assert_eq!(appended["dropped"][0]["line"], 1);
+    assert_eq!(read(&out.join("MANIFEST.json"))?["origin"]["own"], 2);
+    assert_eq!(
+        read(&out.join("own-manual.json"))?["tasks"][0],
+        suite["tasks"][0]
+    );
+    Ok(())
+}
+
+#[test]
+fn own_pilot_needs_each_model_and_ignores_spoiled_trials() -> io::Result<()> {
+    let tmp = scratch("pilot");
+    for model in ["one", "two"] {
+        let doc = json!({"suite":"own-ui","model":model,"attempts":[
+            {"task":"easy","pass":true},{"task":"hard","pass":false},
+            {"task":"mixed","pass":model=="one"},{"task":"missing","pass":false,
+             "harness":if model=="one"{Some("provider")}else{None}},
+            {"task":"hard","void":true,"pass":true}]});
+        write(&tmp.join(model).join("result.json"), &doc)?;
+    }
+    let report = dispatch(vec!["book".into(), "pilot".into(), tmp.clone().into()])?;
+    let marks = &report["suites"]["own-ui"];
+    assert_eq!(marks["too_easy"], json!(["easy"]));
+    assert_eq!(marks["review"], json!(["hard"]));
+    assert_eq!(fs::read_dir(&tmp)?.count(), 2);
+    Ok(())
 }
 #[test]
 fn book_licences() {
@@ -50,7 +159,6 @@ fn book_licences() {
 #[test]
 fn book_import() -> io::Result<()> {
     let tmp = scratch("cache");
-    let _guard = crate::bench::Scratch(&tmp);
     let mut s = source();
     let root = tmp.join("swe-live");
     fs::create_dir(&root)?;
@@ -271,7 +379,6 @@ fn book_checks() {
 #[test]
 fn book_bank() -> io::Result<()> {
     let tmp = scratch("bank");
-    let _guard = crate::bench::Scratch(&tmp);
     write(&tmp.join("MANIFEST.json"), &json!({"suites":["book-test"]}))?;
     write(
         &tmp.join("book-test.json"),
@@ -342,7 +449,6 @@ fn book_result_and_external_verify() -> io::Result<()> {
 #[test]
 fn book_own() -> io::Result<()> {
     let tmp = scratch("own");
-    let _guard = crate::bench::Scratch(&tmp);
     let path = tmp.join("fixture.db");
     {
         let db = rusqlite::Connection::open(&path).unwrap();
@@ -366,7 +472,11 @@ fn book_json_reads_are_bounded() {
     let p = dir.join("plan.json");
     fs::write(&p, "{}").unwrap();
     assert!(read(&p).is_ok());
-    fs::write(&p, format!("{{}}{}", " ".repeat(crate::bounded::STATE_MAX as usize))).unwrap();
+    fs::write(
+        &p,
+        format!("{{}}{}", " ".repeat(crate::bounded::STATE_MAX as usize)),
+    )
+    .unwrap();
     let err = read(&p).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
     assert!(err.to_string().contains("over"), "{err}");

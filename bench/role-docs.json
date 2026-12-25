@@ -1,8 +1,8 @@
 {
   "suite": "role-docs",
   "role": "ui-docs",
-  "version": 1,
-  "template": "docs-v1",
+  "version": 2,
+  "template": "docs-v2",
   "tasks": [
     {
       "id": "archive-export",
@@ -406,6 +406,1728 @@
       "defects": [
         {"file": "media-player.html", "line": 4, "kind": "accessibility_label"},
         {"file": "media-player.html", "line": 10, "kind": "accessibility_label"}
+      ]
+    },
+    {
+      "id": "audio-editions",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "repair",
+      "size": "large",
+      "task": "Conform both player cards to the audio manifest. Each language page uses its own title, page lang, audio file and transcript target. Give audio its title as aria-label. Caption tracks must specify local language and caption file. The switch link uses the other edition's language name, hreflang and filename. Set duration text to minutes and two-digit seconds.",
+      "sources": {
+        "editions.csv": "file,lang,name,title,sound,seconds,captions,text\nshore.html,en,English,Shore,waves.ogg,75,en.vtt,shore.md\nrive.html,fr,Français,Rive,eau.ogg,92,fr.vtt,rive.md",
+        "shore.html": "<article lang=\"en\">\n<h1>Shore</h1>\n<audio controls src=\"waves.ogg\" aria-label=\"Waves\">\n<track kind=\"captions\" srclang=\"fr\" src=\"en.vtt\">\n</audio>\n<p>1:25</p>\n<a href=\"shore.md\">Transcript</a>\n<a href=\"shore.html\" hreflang=\"fr\">French</a>\n</article>",
+        "rive.html": "<article lang=\"en\">\n<h1>Shore</h1>\n<audio controls src=\"waves.ogg\" aria-label=\"Rive\">\n<track kind=\"captions\" srclang=\"fr\" src=\"en.vtt\">\n</audio>\n<p>1:15</p>\n<a href=\"shore.md\">Texte</a>\n<a href=\"shore.html\" hreflang=\"en\">English</a>\n</article>"
+      },
+      "outputs": [
+        "shore.html",
+        "rive.html"
+      ],
+      "answer": {
+        "shore.html": "<article lang=\"en\">\n<h1>Shore</h1>\n<audio controls src=\"waves.ogg\" aria-label=\"Shore\">\n<track kind=\"captions\" srclang=\"en\" src=\"en.vtt\">\n</audio>\n<p>1:15</p>\n<a href=\"shore.md\">Transcript</a>\n<a href=\"rive.html\" hreflang=\"fr\">Français</a>\n</article>",
+        "rive.html": "<article lang=\"fr\">\n<h1>Rive</h1>\n<audio controls src=\"eau.ogg\" aria-label=\"Rive\">\n<track kind=\"captions\" srclang=\"fr\" src=\"fr.vtt\">\n</audio>\n<p>1:32</p>\n<a href=\"rive.md\">Texte</a>\n<a href=\"shore.html\" hreflang=\"en\">English</a>\n</article>"
+      },
+      "wrong": [
+        "rive.html",
+        "fr.vtt",
+        "en.vtt"
+      ]
+    },
+    {
+      "id": "inventory-scan",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "small",
+      "task": "Check a sample scan against the scanner's display conventions.",
+      "file": "inventory-scan.md",
+      "page": "# Spot check\nBin is 17. Lot is 4. Unit is 92.\nEach field occupies three digits.\n**017-004-092**\n![Scan of lot 4 in bin 17](readout.png)\n[Rescan](reader.md#repeat)\n",
+      "checklist": [
+        "accessibility_label: The image description must include the lot and bin.",
+        "wrong_value: The bold string gives bin, lot and unit in that order with left zero padding and hyphen separators.",
+        "broken_link: The retry control is documented under reader.md#repeat."
+      ],
+      "defects": [],
+      "wrong": {"file": "inventory-scan.md", "line": 4, "kind": "wrong_value"}
+    },
+    {
+      "id": "brew-terms",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "large",
+      "task": "Check the controls and the quick start against the released message catalogue. Keys identify the same action in all views.",
+      "file": "brew-terms.md",
+      "page": "# First brew\n## Set up\nChoose **Heat water** (heat).\nWait for **Ready** (ready).\n## Infuse\nSelect **Start timer** (steep).\n## Finish\nUse **Pour** (serve).\n[Panel](panel.html#brew)\n",
+      "sources": {
+        "catalogue.txt": "heat = Heat water\nsteep = Begin infusion\nready = Ready\nserve = Pour\nseconds = 240",
+        "panel.html": "<form id=\"brew\">\n<button data-key=\"heat\">Heat water</button>\n<output data-key=\"ready\">Ready</output>\n<p>4 min</p>\n<button data-key=\"steep\">Start infusion</button>\n<button data-key=\"serve\" aria-label=\"Serve\">Pour</button>\n</form>"
+      },
+      "checklist": [
+        "inconsistent_label: Bold guide terms and visible panel text must match the catalogue value for their keys.",
+        "accessibility_label: Any panel aria-label must also use the catalogue value for that control.",
+        "broken_link: Panel link must resolve to the form.",
+        "wrong_value: The steep duration on the panel is the catalogue seconds converted to whole minutes."
+      ],
+      "defects": [
+        {"file": "brew-terms.md", "line": 6, "kind": "inconsistent_label"},
+        {"file": "panel.html", "line": 5, "kind": "inconsistent_label"},
+        {"file": "panel.html", "line": 6, "kind": "accessibility_label"}
+      ]
+    },
+    {
+      "id": "available-sizes",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "write",
+      "size": "medium",
+      "task": "Render the item as a form with h1 for its name. For each colour alphabetically, create a fieldset with that legend and a select named by lowercase colour with aria-label 'COLOUR size' using original capitalization. Include all options in ascending numeric order, using the size for value and text. Disable sold out options. End with a submit button labelled Add.",
+      "sources": {
+        "shelf.csv": "item,colour,size,stock\nClogs,Tan,40,1\nClogs,Blue,41,0\nClogs,Tan,39,0\nClogs,Blue,38,2"
+      },
+      "outputs": [
+        "sizes.html"
+      ],
+      "answer": {
+        "sizes.html": "<form><h1>Clogs</h1>\n<fieldset><legend>Blue</legend>\n<select name=\"blue\" aria-label=\"Blue size\">\n<option value=\"38\">38</option>\n<option value=\"41\" disabled>41</option>\n</select></fieldset>\n<fieldset><legend>Tan</legend>\n<select name=\"tan\" aria-label=\"Tan size\">\n<option value=\"39\" disabled>39</option>\n<option value=\"40\">40</option>\n</select></fieldset>\n<button type=\"submit\">Add</button></form>"
+      },
+      "wrong": [
+        "sizes.html",
+        "value=\"39\" disabled",
+        "value=\"39\""
+      ]
+    },
+    {
+      "id": "proof-mark",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "write",
+      "size": "small",
+      "task": "Set the specimen in a single p. Wrap each abbreviated word in abbr with its expansion as the title. Preserve punctuation and case. Keep each period inside its abbreviation.",
+      "sources": {
+        "copy.txt": "Ink on laid paper, ca. 1910, inv. 62.",
+        "terms.csv": "short,full\ninv.,inventory\nca.,circa"
+      },
+      "outputs": [
+        "label.html"
+      ],
+      "answer": {
+        "label.html": "<p>Ink on laid paper, <abbr title=\"circa\">ca.</abbr> 1910, <abbr title=\"inventory\">inv.</abbr> 62.</p>"
+      },
+      "wrong": [
+        "label.html",
+        ">ca.</abbr>",
+        ">ca</abbr>."
+      ]
+    },
+    {
+      "id": "pattern-key",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "small",
+      "task": "Audit a knitting pattern excerpt. Symbols are case sensitive and spaces separate repeats.",
+      "file": "pattern-key.md",
+      "page": "# Cuff\nK = knit one\nP = purl one\nRepeat KKP four times, then knit two.\n`KKP KKP KPK KKP KK`\nTotal 14 stitches.\n",
+      "checklist": [
+        "wrong_value: The total must count all stitches specified in the instruction.",
+        "inconsistent_label: The code span must transcribe the instruction using the defined symbols. Cite the code line."
+      ],
+      "defects": [
+        {"file": "pattern-key.md", "line": 5, "kind": "inconsistent_label"}
+      ]
+    },
+    {
+      "id": "allocation",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "medium",
+      "task": "Audit a split shipment display against the stated packing rule.",
+      "file": "allocation.html",
+      "page": "<article>\n<h1>Parcel split</h1>\n<p>17 jars, up to 6 per parcel</p>\n<h2>Contents</h2>\n<ol>\n<li>6 jars</li>\n<li>5 jars</li>\n<li>6 jars</li>\n</ol>\n<h2>Postage</h2>\n<p>3 parcels at 4 credits each</p>\n<output>12 credits</output>\n</article>\n",
+      "checklist": [
+        "wrong_value: Fill each parcel before starting the next. Report each incorrect parcel. Check the billed count and total using the minimum number of parcels.",
+        "missing_section: Postage must follow Contents.",
+        "inconsistent_label: Use credits as the unit for both rate and charge."
+      ],
+      "defects": [
+        {"file": "allocation.html", "line": 7, "kind": "wrong_value"},
+        {"file": "allocation.html", "line": 8, "kind": "wrong_value"}
+      ]
+    },
+    {
+      "id": "media-shelf",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "large",
+      "task": "Check the shelf and detail cards against the published asset list. Match items by slug.",
+      "file": "media-shelf.html",
+      "page": "<nav>\n<h1>Field recordings</h1>\n<a href=\"wind.html\">Wind in pines</a>\n<a href=\"rain.html\">Tin roof</a>\n</nav>\n<p>Combined runtime 3:05</p>\n",
+      "sources": {
+        "assets.csv": "slug,title,seconds,asset\nrain,Tin roof,119,patio.ogg\nwind,Wind in pines,66,ridge.ogg",
+        "rain.html": "<article>\n<h1>Tin roof</h1>\n<audio src=\"patio.ogg\" aria-label=\"Tin roof audio\" controls></audio>\n<p>1:59</p>\n</article>",
+        "wind.html": "<article>\n<h1>Wind in pines</h1>\n<audio src=\"ridge.ogg\" aria-label=\"Wind in pines audio\" controls></audio>\n<p>1:06</p>\n</article>"
+      },
+      "checklist": [
+        "broken_link: Every shelf link must lead to the card with the slug of the recording named by the link as its basename. Each audio src must equal its listed asset.",
+        "inconsistent_label: Link and card titles must match the published titles.",
+        "wrong_value: Check card durations and aggregate runtime in minutes and two-digit seconds.",
+        "accessibility_label: The aria-label of each audio player must be its title followed by the word audio."
+      ],
+      "defects": [],
+      "wrong": {"file": "media-shelf.html", "line": 6, "kind": "wrong_value"}
+    },
+    {
+      "id": "measurements",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "medium",
+      "task": "Check the field worksheet. The display rounds to the nearest whole centimetre with halves rounded up.",
+      "file": "measurements.md",
+      "page": "# Frames\n## Readings in mm\nLeft 125\nCentre 134\nRight 146\n## Cards in cm\nLeft 13\nCentre 13\nRight 15\n## Total in cm\n41\n## Scale\n10 mm per cm\n",
+      "checklist": [
+        "wrong_value: Convert each reading once for the cards. For the total, sum raw readings before conversion and rounding. Verify the scale.",
+        "inconsistent_label: Keep Left, Centre and Right in the same order.",
+        "missing_section: Scale must follow Total in cm."
+      ],
+      "defects": [],
+      "wrong": {"file": "measurements.md", "line": 11, "kind": "wrong_value"}
+    },
+    {
+      "id": "crate-stack",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "small",
+      "task": "Trace the stacking example using the documented operations.",
+      "file": "crate-stack.md",
+      "page": "# Packing\nBottom to top starts as A B C.\n1. Remove the top crate.\n2. Slide D below the bottom crate.\n3. Swap the two top crates.\n\nResult from bottom to top is D A B.\n[Floor plan](yard.md)\n",
+      "checklist": [
+        "broken_link: Floor plan must lead to yard.md.",
+        "wrong_value: The final sequence must reflect all three instructions in order. Report the result line."
+      ],
+      "defects": [
+        {"file": "crate-stack.md", "line": 7, "kind": "wrong_value"}
+      ]
+    },
+    {
+      "id": "quarter-note",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "write",
+      "size": "medium",
+      "task": "Make the release digest with H1 equal to the release tag. Under H2 Added then H2 Fixed, use one '- [TITLE](PATH)' per shipped change of that type sorted by numeric ticket id. Under H2 Deferred give only the comma-space separated ids of unshipped entries in ascending numeric order.",
+      "sources": {
+        "changes.txt": "release R14\n12 | Fixed | yes | Text wrap | notes.md#wrap\n8 | Added | no | Tiles | tiles.md\n19 | Added | yes | Ruler | tools.md#ruler\n4 | Fixed | yes | Print area | print.md\n10 | Fixed | no | Contrast | themes.md"
+      },
+      "outputs": [
+        "digest.md"
+      ],
+      "answer": {
+        "digest.md": "# R14\n## Added\n- [Ruler](tools.md#ruler)\n## Fixed\n- [Print area](print.md)\n- [Text wrap](notes.md#wrap)\n## Deferred\n8, 10"
+      },
+      "wrong": [
+        "digest.md",
+        "8, 10",
+        "10, 8"
+      ]
+    },
+    {
+      "id": "migration-map",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "repair",
+      "size": "medium",
+      "task": "Finish the link migration in the manual. Resolve reference definitions and inline links using the redirect table, following redirects to their terminal destinations. Keep reference keys and visible wording intact.",
+      "sources": {
+        "manual.md": "# First steps\n## Join\n[Invite](join.md)\n## Learn\nRead [Basics][b] then [Tools][t].\n## Ask\n[Desk](desk.md#new)\n\n[b]: start.md\n[t]: kit.md",
+        "moves.txt": "kit.md -> workshop.md#tools\njoin.md -> start.md\nstart.md -> intro.md#begin\ndesk.md#new -> contact.md"
+      },
+      "outputs": [
+        "manual.md"
+      ],
+      "answer": {
+        "manual.md": "# First steps\n## Join\n[Invite](intro.md#begin)\n## Learn\nRead [Basics][b] then [Tools][t].\n## Ask\n[Desk](contact.md)\n\n[b]: intro.md#begin\n[t]: workshop.md#tools"
+      },
+      "wrong": [
+        "manual.md",
+        "Invite](intro.md#begin)",
+        "Invite](start.md)"
+      ]
+    },
+    {
+      "id": "colour-recipe",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "medium",
+      "task": "Inspect the screen print directions against the pigment recipe.",
+      "file": "colour-recipe.md",
+      "page": "# Sea ink\n## Parts\nCyan 5\nWhite 3\nBlack 2\n## Half kilo batch\nCyan 250 g\nWhite 150 g\nBlack 100 g\n## Mixing order\n1. Stir in White\n2. Stir in Black\n3. Stir in Cyan\n## Swatch\n![Gray](sea.png)\n",
+      "checklist": [
+        "wrong_value: A 500 g batch uses the stated proportions. Add pigments in ascending order by mass. Report each misplaced step.",
+        "accessibility_label: The swatch description must name the ink from the title.",
+        "inconsistent_label: Spell the pigment names as in Parts."
+      ],
+      "defects": [
+        {"file": "colour-recipe.md", "line": 11, "kind": "wrong_value"},
+        {"file": "colour-recipe.md", "line": 12, "kind": "wrong_value"},
+        {"file": "colour-recipe.md", "line": 15, "kind": "accessibility_label"}
+      ]
+    },
+    {
+      "id": "matinee",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "large",
+      "task": "Review the live show listing and printable itinerary. The cue sheet gives durations in minutes with no gaps.",
+      "file": "matinee.html",
+      "page": "<main>\n<h1>Night garden</h1>\n<h2>First act</h2>\n<time>19:30</time>\n<h2>Interval</h2>\n<time>20:15</time>\n<h2>Second act</h2>\n<time>20:35</time>\n<a href=\"programme.md#cast\">Cast</a>\n</main>\n",
+      "sources": {
+        "cues.csv": "segment,minutes\nFirst act,45\nInterval,15\nSecond act,50",
+        "programme.md": "# Night garden\n## Running order\n19:30 First act\n20:15 Intermission\n20:30 Second act\n21:25 Finish\n## Cast\nNora as Moon"
+      },
+      "checklist": [
+        "wrong_value: Treat the first act start in the listing as fixed. Check remaining start times on both pages and the printed finish against the cue sheet.",
+        "inconsistent_label: Both pages must use the cue sheet's exact act and break names.",
+        "broken_link: The Cast link needs a corresponding printed heading with lowercase slug.",
+        "missing_section: Cast must follow the printed Running order."
+      ],
+      "defects": [
+        {"file": "matinee.html", "line": 8, "kind": "wrong_value"},
+        {"file": "programme.md", "line": 4, "kind": "inconsistent_label"},
+        {"file": "programme.md", "line": 6, "kind": "wrong_value"}
+      ]
+    },
+    {
+      "id": "atlas-key",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "repair",
+      "size": "small",
+      "task": "Restore the legend from the map. Keep shape order and use the printed colour and feature for each shape.",
+      "sources": {
+        "legend.md": "# Key\n- Circle (blue) Well\n- Square (red) Hut\n- Star (gold) Camp",
+        "map.csv": "shape,colour,feature\nStar,red,Hut\nCircle,blue,Well\nSquare,gold,Camp"
+      },
+      "outputs": [
+        "legend.md"
+      ],
+      "answer": {
+        "legend.md": "# Key\n- Circle (blue) Well\n- Square (gold) Camp\n- Star (red) Hut"
+      },
+      "wrong": [
+        "legend.md",
+        "Star (red)",
+        "Star (gold)"
+      ]
+    },
+    {
+      "id": "bundle-contents",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "repair",
+      "size": "large",
+      "task": "Apply the packing amendments in sequence. Reflect final quantities in the existing manifest and repeat the final part list in the unpacking guide, preserving the original order of surviving parts and appending new ones. Calculate the total mass with packaging using the parts register. Link to the parts section using its lowercase slug.",
+      "sources": {
+        "parts.csv": "part,grams\nLatch,25\nPin,4\nBolt,10\nNut,5\nBox,60",
+        "amendments.txt": "Replace every Pin with a Bolt and a Nut.\nRemove one Latch.\nAdd two more Nuts.",
+        "manifest.md": "# Kit\n## Parts\n| Part | Count |\n| --- | --- |\n| Latch | 3 |\n| Pin | 4 |\n## Packed mass\n151 g including one Box",
+        "unpack.md": "# Open the kit\n## Check\n- Latch x 3\n- Pin x 4\n## Reference\n[Contents](manifest.md)"
+      },
+      "outputs": [
+        "manifest.md",
+        "unpack.md"
+      ],
+      "answer": {
+        "manifest.md": "# Kit\n## Parts\n| Part | Count |\n| --- | --- |\n| Latch | 2 |\n| Bolt | 4 |\n| Nut | 6 |\n## Packed mass\n180 g including one Box",
+        "unpack.md": "# Open the kit\n## Check\n- Latch x 2\n- Bolt x 4\n- Nut x 6\n## Reference\n[Contents](manifest.md#parts)"
+      },
+      "wrong": [
+        "manifest.md",
+        "180 g",
+        "120 g"
+      ]
+    },
+    {
+      "id": "team-relay",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "write",
+      "size": "medium",
+      "task": "Produce a Markdown results sheet. Use H1 Relay, then H2 Splits with a Team, Leg 1, Leg 2, Total pipe table. Sum leg seconds and sort fastest total first. Follow with H2 Margin and one line 'WINNER by N s' against second place.",
+      "sources": {
+        "laps.csv": "team,leg,seconds\nSail,2,41\nDart,1,40\nOak,1,37\nDart,2,37\nOak,2,39\nSail,1,38"
+      },
+      "outputs": [
+        "race.md"
+      ],
+      "answer": {
+        "race.md": "# Relay\n## Splits\n| Team | Leg 1 | Leg 2 | Total |\n| --- | --- | --- | --- |\n| Oak | 37 | 39 | 76 |\n| Dart | 40 | 37 | 77 |\n| Sail | 38 | 41 | 79 |\n## Margin\nOak by 1 s"
+      },
+      "wrong": [
+        "race.md",
+        "Oak by 1 s",
+        "Oak by 3 s"
+      ]
+    },
+    {
+      "id": "unit-note",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "repair",
+      "size": "small",
+      "task": "Reconcile the yield with the recipe. Express the whole number of full rolls and the unused length in the existing units.",
+      "sources": {
+        "roll.md": "# Ribbon\nCut 36 cm rolls from 2 m.\nYield 6 rolls\nRemainder 16 cm"
+      },
+      "outputs": [
+        "roll.md"
+      ],
+      "answer": {
+        "roll.md": "# Ribbon\nCut 36 cm rolls from 2 m.\nYield 5 rolls\nRemainder 20 cm"
+      },
+      "wrong": [
+        "roll.md",
+        "20 cm",
+        "16 cm"
+      ]
+    },
+    {
+      "id": "reading-route",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "repair",
+      "size": "large",
+      "task": "Rewire the handbook to the published chapter order. Within each footer set previous then next links where available. Use rel prev or next, the destination's exact h1 text and its file plus h1 fragment. Match each chapter number to its one-based position. Preserve all h1 ids and paragraphs.",
+      "sources": {
+        "order.txt": "soil.html seeds.html water.html",
+        "water.html": "<h1 id=\"wet\">Water</h1>\n<small>Chapter 1</small>\n<p>Use a fine spray.</p>\n<footer><a rel=\"next\" href=\"soil.html\">Soil</a></footer>",
+        "soil.html": "<h1 id=\"bed\">Soil</h1>\n<small>Chapter 2</small>\n<p>Break up clumps.</p>\n<footer><a rel=\"prev\" href=\"water.html\">Water</a><a rel=\"next\" href=\"seeds.html\">Seeds</a></footer>",
+        "seeds.html": "<h1 id=\"sow\">Seeds</h1>\n<small>Chapter 3</small>\n<p>Space evenly.</p>\n<footer><a rel=\"prev\" href=\"soil.html\">Soil</a></footer>"
+      },
+      "outputs": [
+        "soil.html",
+        "seeds.html",
+        "water.html"
+      ],
+      "answer": {
+        "soil.html": "<h1 id=\"bed\">Soil</h1>\n<small>Chapter 1</small>\n<p>Break up clumps.</p>\n<footer><a rel=\"next\" href=\"seeds.html#sow\">Seeds</a></footer>",
+        "seeds.html": "<h1 id=\"sow\">Seeds</h1>\n<small>Chapter 2</small>\n<p>Space evenly.</p>\n<footer><a rel=\"prev\" href=\"soil.html#bed\">Soil</a><a rel=\"next\" href=\"water.html#wet\">Water</a></footer>",
+        "water.html": "<h1 id=\"wet\">Water</h1>\n<small>Chapter 3</small>\n<p>Use a fine spray.</p>\n<footer><a rel=\"prev\" href=\"seeds.html#sow\">Seeds</a></footer>"
+      },
+      "wrong": [
+        "seeds.html",
+        "water.html#wet",
+        "water.html#water"
+      ]
+    },
+    {
+      "id": "night-log",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "write",
+      "size": "medium",
+      "task": "Compile a Markdown incident timeline under H1 Night log. Use H2 headings for each date (YYYY-MM-DD) in chronological order. Add '- HH:MM MESSAGE' in time order, retaining only the first occurrence of each event id. Close with H2 Duration and a line 'N minutes' spanning the retained events.",
+      "sources": {
+        "events.txt": "2027-05-02 00:08 c Reopened\n2027-05-01 23:51 a Stalled\n2027-05-02 00:01 b Clearing\n2027-05-02 00:04 b Clearing"
+      },
+      "outputs": [
+        "night.md"
+      ],
+      "answer": {
+        "night.md": "# Night log\n## 2027-05-01\n- 23:51 Stalled\n## 2027-05-02\n- 00:01 Clearing\n- 00:08 Reopened\n## Duration\n17 minutes"
+      },
+      "wrong": [
+        "night.md",
+        "00:01 Clearing",
+        "00:04 Clearing"
+      ]
+    },
+    {
+      "id": "service-chain",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "medium",
+      "task": "Inspect progress messages for a three-step publishing operation.",
+      "file": "service-chain.html",
+      "page": "<main>\n<h1>Send proof</h1>\n<section>\n<h2>Render</h2>\n<progress max=\"4\" value=\"4\" aria-label=\"Render\"></progress>\n</section>\n<section>\n<h2>Upload</h2>\n<progress max=\"4\" value=\"2\" aria-label=\"Upload\"></progress>\n</section>\n<section>\n<h2>Notify</h2>\n<progress max=\"4\" value=\"1\" aria-label=\"Upload\"></progress>\n</section>\n<p role=\"status\">Uploading</p>\n</main>\n",
+      "checklist": [
+        "wrong_value: Each stage has four units. Later stages must remain at zero until every earlier stage is complete. Cite any premature reading.",
+        "inconsistent_label: Status must describe the first unfinished stage as Rendering, Uploading or Notifying.",
+        "accessibility_label: Progress aria-labels must equal their section headings. Status must use role status."
+      ],
+      "defects": [
+        {"file": "service-chain.html", "line": 13, "kind": "wrong_value"},
+        {"file": "service-chain.html", "line": 13, "kind": "accessibility_label"}
+      ]
+    },
+    {
+      "id": "reservoir",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "medium",
+      "task": "Check the tank log for consistency. All amounts are litres and the spillway is automatic.",
+      "file": "reservoir.md",
+      "page": "# Rain store\n## Opening\nCapacity 480\nGauge 401\n## Collection\nRoof 105\nOverflow 26\n## Draw\nGreenhouse 37\nNursery 24\n## Close\nGauge 445\nFree capacity 35\n[Calibration](meters.md#tank)\n",
+      "checklist": [
+        "wrong_value: Overflow is the excess over capacity after collection. Compute both closing figures independently from the opening, collection and draws.",
+        "broken_link: Calibration uses the tank fragment in meters.md.",
+        "missing_section: Draw must follow Collection."
+      ],
+      "defects": [
+        {"file": "reservoir.md", "line": 12, "kind": "wrong_value"},
+        {"file": "reservoir.md", "line": 13, "kind": "wrong_value"}
+      ]
+    },
+    {
+      "id": "shift-clock",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "small",
+      "task": "Review the time shown on a night shift receipt.",
+      "file": "shift-clock.html",
+      "page": "<article>\n<h2>Glass room</h2>\n<p>In 22:40 on Thu</p>\n<p>Out 02:10 on Fri</p>\n<p>Break 25 min</p>\n<strong>Paid 3 h 05 min</strong>\n</article>\n",
+      "checklist": [
+        "wrong_value: Paid time excludes the single break. Use a 24 hour clock with no offset changes.",
+        "inconsistent_label: Use In, Out, Break and Paid in that order."
+      ],
+      "defects": [],
+      "wrong": {"file": "shift-clock.html", "line": 6, "kind": "wrong_value"}
+    },
+    {
+      "id": "rainfall",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "repair",
+      "size": "large",
+      "task": "Reconcile the observation table and the public chart using only validated readings. Show missing or unvalidated readings as dashes in the table. Report monthly totals and arithmetic means over observed days to one decimal place. The chart uses total millimetres as integer meter values. Use 'MONTH total' for each aria-label and link to the matching table heading using its lowercase slug.",
+      "sources": {
+        "rain.csv": "month,day,mm,validated\nMay,1,2,yes\nMay,2,10,no\nMay,3,5,yes\nJune,1,0,yes\nJune,2,8,yes\nJune,3,4,yes",
+        "data.md": "# Rain\n## Daily\n| Month | 1 | 2 | 3 | Total | Mean |\n| --- | --- | --- | --- | --- | --- |\n| May | 2 | 10 | 5 | 17.0 | 5.7 |\n| June | - | 8 | 4 | 12.0 | 6.0 |",
+        "rain.html": "<section>\n<h2>Totals</h2>\n<meter max=\"20\" value=\"17\" aria-label=\"May\"></meter>\n<meter max=\"20\" value=\"12\" aria-label=\"June\"></meter>\n<a href=\"data.md#rain\">Daily</a>\n</section>"
+      },
+      "outputs": [
+        "data.md",
+        "rain.html"
+      ],
+      "answer": {
+        "data.md": "# Rain\n## Daily\n| Month | 1 | 2 | 3 | Total | Mean |\n| --- | --- | --- | --- | --- | --- |\n| May | 2 | - | 5 | 7.0 | 3.5 |\n| June | 0 | 8 | 4 | 12.0 | 4.0 |",
+        "rain.html": "<section>\n<h2>Totals</h2>\n<meter max=\"20\" value=\"7\" aria-label=\"May total\"></meter>\n<meter max=\"20\" value=\"12\" aria-label=\"June total\"></meter>\n<a href=\"data.md#daily\">Daily</a>\n</section>"
+      },
+      "wrong": [
+        "data.md",
+        "12.0 | 4.0",
+        "12.0 | 6.0"
+      ]
+    },
+    {
+      "id": "workshop-access",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "large",
+      "task": "Check the workshop timetable and room directory against the access register. Room codes are stable.",
+      "file": "workshop-access.html",
+      "page": "<main>\n<h1>Open studios</h1>\n<h2>Drawing</h2>\n<a href=\"rooms.html#r3\">R3</a>\n<p>Step-free</p>\n<h2>Carving</h2>\n<a href=\"rooms.html#r8\">R8</a>\n<p>Stairs</p>\n</main>\n",
+      "sources": {
+        "register.csv": "class,code,access\nDrawing,R3,Stairs\nCarving,R8,Stairs",
+        "rooms.html": "<main>\n<h2 id=\"r3\">R3</h2>\n<img src=\"three.png\" alt=\"Drawing entrance\">\n<p>Stairs</p>\n<h2 id=\"east\">R8</h2>\n<img src=\"eight.png\" alt=\"East entrance\">\n<p>Stairs</p>\n</main>"
+      },
+      "checklist": [
+        "wrong_value: Check room numbers and access statements against the register on both pages. Report the text line.",
+        "broken_link: Each class link must reach the assigned room heading on the rooms page, even if link text differs.",
+        "accessibility_label: Map image alternatives must give the assigned class name followed by the word entrance.",
+        "inconsistent_label: Room headings use uppercase register codes."
+      ],
+      "defects": [
+        {"file": "workshop-access.html", "line": 5, "kind": "wrong_value"},
+        {"file": "workshop-access.html", "line": 7, "kind": "broken_link"},
+        {"file": "rooms.html", "line": 6, "kind": "accessibility_label"}
+      ]
+    },
+    {
+      "id": "station-groups",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "repair",
+      "size": "medium",
+      "task": "Correct the measurement table against the sensor inventory. Within each body set the station header's scope to rowgroup and rowspan to its reading count. Give measurement headers row scope. Update readings and units in inventory order.",
+      "sources": {
+        "sensors.html": "<table>\n<caption>Greenhouses</caption>\n<tbody>\n<tr><th scope=\"row\" rowspan=\"1\">North</th><th scope=\"col\">Air</th><td>18 C</td></tr>\n<tr><th scope=\"row\">Soil</th><td>31 C</td></tr>\n</tbody>\n<tbody>\n<tr><th scope=\"rowgroup\" rowspan=\"2\">South</th><th scope=\"row\">Air</th><td>23 C</td></tr>\n</tbody>\n</table>",
+        "readings.csv": "North,Air,18,C\nNorth,Soil,31,%\nSouth,Air,22,C"
+      },
+      "outputs": [
+        "sensors.html"
+      ],
+      "answer": {
+        "sensors.html": "<table>\n<caption>Greenhouses</caption>\n<tbody>\n<tr><th scope=\"rowgroup\" rowspan=\"2\">North</th><th scope=\"row\">Air</th><td>18 C</td></tr>\n<tr><th scope=\"row\">Soil</th><td>31 %</td></tr>\n</tbody>\n<tbody>\n<tr><th scope=\"rowgroup\" rowspan=\"1\">South</th><th scope=\"row\">Air</th><td>22 C</td></tr>\n</tbody>\n</table>"
+      },
+      "wrong": [
+        "sensors.html",
+        "rowspan=\"2\"",
+        "rowspan=\"1\""
+      ]
+    },
+    {
+      "id": "exchange-board",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "write",
+      "size": "medium",
+      "task": "Write a Markdown swap board with H1 Exchange. Under H2 Matches show each exact reciprocal pair once as '- A + B (X for Y)' with names alphabetized and A offering X. Sort by A. Under H2 Still looking list each unmatched name as a bullet in alphabetical order. Use unmodified names and items.",
+      "sources": {
+        "offers.csv": "name,give,want\nRae,pins,yarn\nIvy,clay,ink\nMay,yarn,pins\nFox,ink,clay\nOtto,paper,wax\nBen,wax,wood"
+      },
+      "outputs": [
+        "swap.md"
+      ],
+      "answer": {
+        "swap.md": "# Exchange\n## Matches\n- Fox + Ivy (ink for clay)\n- May + Rae (yarn for pins)\n## Still looking\n- Ben\n- Otto"
+      },
+      "wrong": [
+        "swap.md",
+        "yarn for pins",
+        "pins for yarn"
+      ]
+    },
+    {
+      "id": "cost-centres",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "medium",
+      "task": "Reconcile a joint booking. Split shared charges proportionally by seats, then add private charges.",
+      "file": "cost-centres.md",
+      "page": "# Studio hire\n## Seats\nPhoto 6\nSound 4\n## Charges\nShared 85\nPhoto only 12\nSound only 8\n## Invoices\nPhoto 63\nSound 42\n## Receipt\nPaid 105\nBalance 0\n",
+      "checklist": [
+        "wrong_value: Verify each invoice against the seats and charges. Balance equals total charges less payment.",
+        "inconsistent_label: Use Photo and Sound throughout.",
+        "missing_section: Receipt must follow Invoices."
+      ],
+      "defects": [],
+      "wrong": {"file": "cost-centres.md", "line": 11, "kind": "wrong_value"}
+    },
+    {
+      "id": "gallery-sequence",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "write",
+      "size": "medium",
+      "task": "Write an article with an h1 using the collection title. For each public image in chronological order add a figure with img (src and alt from the record) then figcaption 'YEAR by ARTIST'. End with a footer containing a single link labelled Credits to the catalogue's credits target.",
+      "sources": {
+        "catalogue.txt": "title Tide marks\ncredits rights.html#coast\n1992 | public | leda.jpg | Leda | Foam over shale\n1984 | private | robin.jpg | Robin | High tide\n1987 | public | mae.jpg | Mae | Pier at dusk"
+      },
+      "outputs": [
+        "show.html"
+      ],
+      "answer": {
+        "show.html": "<article>\n<h1>Tide marks</h1>\n<figure><img src=\"mae.jpg\" alt=\"Pier at dusk\"><figcaption>1987 by Mae</figcaption></figure>\n<figure><img src=\"leda.jpg\" alt=\"Foam over shale\"><figcaption>1992 by Leda</figcaption></figure>\n<footer><a href=\"rights.html#coast\">Credits</a></footer>\n</article>"
+      },
+      "wrong": [
+        "show.html",
+        "1987 by Mae",
+        "1987 by Leda"
+      ]
+    },
+    {
+      "id": "collection-pass",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "repair",
+      "size": "large",
+      "task": "Synchronize the reservation form and guide with the service definition. Each parameter uses its wire name for both name and id, a matching label for, the service caption and the listed input type and bounds. Update submission method, action, button, guide headings and terminology, limits and form fragment link.",
+      "sources": {
+        "reserve.html": "<form id=\"pick\" method=\"get\" action=\"hold\">\n<h1>Reserve boxes</h1>\n<label for=\"mail\">Contact</label>\n<input id=\"mail\" name=\"email\" type=\"text\" required>\n<label for=\"count\">Boxes</label>\n<input id=\"count\" name=\"count\" type=\"number\" min=\"0\" max=\"8\">\n<button type=\"submit\">Send</button>\n</form>",
+        "guide.md": "# Reserve boxes\n## Contact\nSupply your Contact.\n## Boxes\nChoose 0 to 8.\n## Finish\nPress **Send**.\n[Form](reserve.html#hold)",
+        "service.txt": "post reservations\nrecipient | Email | email | required\nboxes | Boxes | number | 1 to 6\nsubmit Hold boxes"
+      },
+      "outputs": [
+        "reserve.html",
+        "guide.md"
+      ],
+      "answer": {
+        "reserve.html": "<form id=\"pick\" method=\"post\" action=\"reservations\">\n<h1>Reserve boxes</h1>\n<label for=\"recipient\">Email</label>\n<input id=\"recipient\" name=\"recipient\" type=\"email\" required>\n<label for=\"boxes\">Boxes</label>\n<input id=\"boxes\" name=\"boxes\" type=\"number\" min=\"1\" max=\"6\">\n<button type=\"submit\">Hold boxes</button>\n</form>",
+        "guide.md": "# Reserve boxes\n## Email\nSupply your Email.\n## Boxes\nChoose 1 to 6.\n## Finish\nPress **Hold boxes**.\n[Form](reserve.html#pick)"
+      },
+      "wrong": [
+        "guide.md",
+        "Choose 1 to 6.",
+        "Choose 1 to 8."
+      ]
+    },
+    {
+      "id": "lunch-ballot",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "write",
+      "size": "medium",
+      "task": "Make a post form with action from the ballot. Each course becomes a fieldset with legend equal to the course title. In source order, wrap each radio input in a label followed inside by its dish text. Use course key as name, dish code as value and checked for the starred choice. Finish with a submit button using the ballot caption.",
+      "sources": {
+        "poll.txt": "endpoint vote\nStarter (first)\ns Soup\nb Bread *\nMain (second)\nr Rice *\np Pasta\ncaption Send vote"
+      },
+      "outputs": [
+        "lunch.html"
+      ],
+      "answer": {
+        "lunch.html": "<form method=\"post\" action=\"vote\">\n<fieldset><legend>Starter</legend>\n<label><input type=\"radio\" name=\"first\" value=\"s\">Soup</label>\n<label><input type=\"radio\" name=\"first\" value=\"b\" checked>Bread</label>\n</fieldset>\n<fieldset><legend>Main</legend>\n<label><input type=\"radio\" name=\"second\" value=\"r\" checked>Rice</label>\n<label><input type=\"radio\" name=\"second\" value=\"p\">Pasta</label>\n</fieldset>\n<button type=\"submit\">Send vote</button>\n</form>"
+      },
+      "wrong": [
+        "lunch.html",
+        "name=\"second\" value=\"p\"",
+        "name=\"first\" value=\"p\""
+      ]
+    },
+    {
+      "id": "tab-roster",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "repair",
+      "size": "medium",
+      "task": "Restore the initial state using the active key in preferences. Use aria-selected on every tab and tabindex 0 on the active tab, -1 on the other. Make aria-controls and aria-labelledby reciprocal for matching names. Hide only the inactive panel with hidden.",
+      "sources": {
+        "view.html": "<div role=\"tablist\">\n<button role=\"tab\" id=\"day\" aria-selected=\"true\" tabindex=\"0\" aria-controls=\"sun\">Day</button>\n<button role=\"tab\" id=\"night\" aria-selected=\"false\" tabindex=\"-1\" aria-controls=\"sun\">Night</button>\n</div>\n<section role=\"tabpanel\" id=\"sun\" aria-labelledby=\"day\">Day roster</section>\n<section role=\"tabpanel\" id=\"moon\" aria-labelledby=\"day\" hidden>Night roster</section>",
+        "prefs.json": "{\"active\":\"night\"}"
+      },
+      "outputs": [
+        "view.html"
+      ],
+      "answer": {
+        "view.html": "<div role=\"tablist\">\n<button role=\"tab\" id=\"day\" aria-selected=\"false\" tabindex=\"-1\" aria-controls=\"sun\">Day</button>\n<button role=\"tab\" id=\"night\" aria-selected=\"true\" tabindex=\"0\" aria-controls=\"moon\">Night</button>\n</div>\n<section role=\"tabpanel\" id=\"sun\" aria-labelledby=\"day\" hidden>Day roster</section>\n<section role=\"tabpanel\" id=\"moon\" aria-labelledby=\"night\">Night roster</section>"
+      },
+      "wrong": [
+        "view.html",
+        "aria-controls=\"moon\"",
+        "aria-controls=\"sun\""
+      ]
+    },
+    {
+      "id": "size-guide",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "large",
+      "task": "Reconcile a fitting widget and its paper insert. The pattern file defines the lower inclusive bound of each size in millimetres.",
+      "file": "size-guide.html",
+      "page": "<section>\n<h2>Find a band</h2>\n<label for=\"wrist\">Wrist in mm</label>\n<input id=\"wrist\" type=\"number\" min=\"130\" max=\"199\">\n<output>170 mm fits Medium</output>\n<a href=\"insert.md#bands\">Ranges</a>\n</section>\n",
+      "sources": {
+        "pattern.txt": "unit mm\nSmall 130\nMedium 150\nLarge 170\nstop 200",
+        "insert.md": "# Wrist bands\n## Bands\nAll bounds inclusive in mm.\n- Small 130 to 149\n- Medium 150 to 169\n- Large 171 to 199\n## Wear\nLeave room for one finger."
+      },
+      "checklist": [
+        "wrong_value: Validate the input limits, sample recommendation and inclusive insert ranges. The pattern's stop is exclusive.",
+        "accessibility_label: Wrist label must point to the number input and show the pattern unit.",
+        "broken_link: Ranges must target the insert's Bands heading.",
+        "inconsistent_label: Use full pattern names in the insert."
+      ],
+      "defects": [
+        {"file": "size-guide.html", "line": 5, "kind": "wrong_value"},
+        {"file": "insert.md", "line": 6, "kind": "wrong_value"}
+      ]
+    },
+    {
+      "id": "delivery-window",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "medium",
+      "task": "Validate pickup availability against the local timetable. Monday is a holiday.",
+      "file": "delivery-window.md",
+      "page": "# Collection\n## Hours\nWeekdays 09:00 to 16:00\nSaturday 10:00 to 12:00\nClosed Sundays and holidays\n## Cutoff\nLast pickup starts 20 minutes before closing.\n## Offered\n- Saturday 11:40\n- Sunday 10:20\n- Monday 09:00\n- Tuesday 15:50\n## Contact\n[Depot](depot.md#desk)\n",
+      "checklist": [
+        "wrong_value: Cite every offered start outside opening hours or after the last allowed start. The cutoff itself is allowed.",
+        "broken_link: Use depot.md#desk for Contact.",
+        "missing_section: Offered must follow Cutoff.",
+        "inconsistent_label: The contact link reads Depot."
+      ],
+      "defects": [
+        {"file": "delivery-window.md", "line": 10, "kind": "wrong_value"},
+        {"file": "delivery-window.md", "line": 11, "kind": "wrong_value"},
+        {"file": "delivery-window.md", "line": 12, "kind": "wrong_value"}
+      ]
+    },
+    {
+      "id": "guide-tree",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "medium",
+      "task": "Inspect the contents menu against the article. Only second-level headings belong in the menu.",
+      "file": "guide-tree.md",
+      "page": "# Make a mold\n- [Mix](#mix)\n- [Pour](#pour)\n- [Dry](#dry)\n## Mix\nBlend equal parts.\n### Pigment\nAdd color before pouring.\n## Pour\nFill halfway.\n## Cure\nLeave for a day.\n[Top](#make-a-mold)\n",
+      "checklist": [
+        "inconsistent_label: Menu text must reproduce second-level headings in document order. Report the menu entry.",
+        "broken_link: Each fragment must resolve to some heading. Slugs are lowercase with spaces changed to hyphens.",
+        "wrong_value: The pour line should specify half the mold volume."
+      ],
+      "defects": [
+        {"file": "guide-tree.md", "line": 4, "kind": "inconsistent_label"},
+        {"file": "guide-tree.md", "line": 4, "kind": "broken_link"}
+      ]
+    },
+    {
+      "id": "screen-tour",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "repair",
+      "size": "medium",
+      "task": "Update the tour for the live interface. In every section use the corresponding screen title as heading, the actual primary action in bold and the supplied screenshot description and file.",
+      "sources": {
+        "tour.md": "# First tour\n## Workspace\nChoose **New file**.\n![Workspace](home.png)\n## Canvas\nChoose **Publish**.\n![Empty canvas](edit.png)\n## Share\nChoose **Copy**.\n![Share sheet](share.png)",
+        "screens.csv": "screen,primary,asset,description\nHome,New file,home.png,Recent work\nCanvas,Share,canvas.png,Empty canvas\nShare,Copy link,share.png,Link options"
+      },
+      "outputs": [
+        "tour.md"
+      ],
+      "answer": {
+        "tour.md": "# First tour\n## Home\nChoose **New file**.\n![Recent work](home.png)\n## Canvas\nChoose **Share**.\n![Empty canvas](canvas.png)\n## Share\nChoose **Copy link**.\n![Link options](share.png)"
+      },
+      "wrong": [
+        "tour.md",
+        "![Link options]",
+        "![Share sheet]"
+      ]
+    },
+    {
+      "id": "stamp-link",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "write",
+      "size": "small",
+      "task": "Compose a single Markdown image wrapped in a link. Use the exhibit name as alt text, the small image as the thumbnail and the original as the destination.",
+      "sources": {
+        "exhibit.json": "{\"original\":\"wax.tif\",\"small\":\"seal.png\",\"name\":\"Owl seal\",\"maker\":\"Pine\"}"
+      },
+      "outputs": [
+        "stamp.md"
+      ],
+      "answer": {
+        "stamp.md": "[![Owl seal](seal.png)](wax.tif)"
+      },
+      "wrong": [
+        "stamp.md",
+        "seal.png",
+        "wax.tif"
+      ]
+    },
+    {
+      "id": "reading-order",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "write",
+      "size": "small",
+      "task": "Turn the prerequisite list into a Markdown numbered list starting at 1, with one linked lesson per step. Use titles and paths verbatim. All prerequisites must come first.",
+      "sources": {
+        "lessons.csv": "title,path,requires\nFold,fold.md,Score\nTrim,cut.md,Fold\nScore,mark.md,-"
+      },
+      "outputs": [
+        "course.md"
+      ],
+      "answer": {
+        "course.md": "1. [Score](mark.md)\n2. [Fold](fold.md)\n3. [Trim](cut.md)"
+      },
+      "wrong": [
+        "course.md",
+        "mark.md",
+        "score.md"
+      ]
+    },
+    {
+      "id": "focus-return",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "medium",
+      "task": "Check keyboard skip destinations and the set of tabbable actions. Assume no scripts or styles.",
+      "file": "focus-return.html",
+      "page": "<a href=\"#body\">Skip menu</a>\n<nav>\n<a href=\"shop.html\">Shop</a>\n<a href=\"cart.html\">Basket</a>\n</nav>\n<main id=\"body\" tabindex=\"-1\">\n<h1>Basket</h1>\n<section>\n<h2>Voucher</h2>\n<button tabindex=\"-1\">Apply</button>\n</section>\n<button>Pay</button>\n</main>\n",
+      "checklist": [
+        "broken_link: Skip menu must lead to main and navigation must link to shop.html and cart.html.",
+        "accessibility_label: Main should accept programmatic focus only. Both buttons must be reachable by Tab without positive tabindex.",
+        "inconsistent_label: The basket link and h1 must agree."
+      ],
+      "defects": [
+        {"file": "focus-return.html", "line": 10, "kind": "accessibility_label"}
+      ]
+    },
+    {
+      "id": "appliance-faq",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "write",
+      "size": "medium",
+      "task": "Construct an FAQ in an HTML main with h1 Oven help. Expand definitions from the lookup into details blocks in caller order. Use summary for the question and p for its answer. Give each details its code as id. Only the most frequently asked question starts open.",
+      "sources": {
+        "calls.txt": "Caller order by first appearance: heat fan tray\nCounts: tray 4, heat 7, fan 9",
+        "faq.csv": "code,question,answer\ntray,Which shelf?,Middle.\nheat,How hot?,180 C.\nfan,Fan on?,Use low."
+      },
+      "outputs": [
+        "faq.html"
+      ],
+      "answer": {
+        "faq.html": "<main><h1>Oven help</h1>\n<details id=\"heat\"><summary>How hot?</summary><p>180 C.</p></details>\n<details id=\"fan\" open><summary>Fan on?</summary><p>Use low.</p></details>\n<details id=\"tray\"><summary>Which shelf?</summary><p>Middle.</p></details>\n</main>"
+      },
+      "wrong": [
+        "faq.html",
+        "id=\"fan\" open",
+        "id=\"fan\""
+      ]
+    },
+    {
+      "id": "caption-tracks",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "medium",
+      "task": "Check playback defaults and transcript access in a lecture page.",
+      "file": "caption-tracks.html",
+      "page": "<main>\n<h1>Bird calls</h1>\n<video controls>\n<source src=\"calls.mp4\">\n<track kind=\"captions\" srclang=\"en\" label=\"English\" src=\"en.vtt\" default>\n<track kind=\"subtitles\" srclang=\"de\" label=\"Deutsch\" src=\"de.vtt\" default>\n</video>\n<h2>Text alternative</h2>\n<a href=\"#notes\">Transcript</a>\n<h2 id=\"script\">Transcript</h2>\n<p>Wind, then two whistles.</p>\n</main>\n",
+      "checklist": [
+        "accessibility_label: Only English captions should have default. Report each track whose default state differs.",
+        "broken_link: Transcript link must point to the transcript heading.",
+        "inconsistent_label: Track labels are English and Deutsch.",
+        "wrong_value: Provide one captions track and one subtitles track."
+      ],
+      "defects": [
+        {"file": "caption-tracks.html", "line": 6, "kind": "accessibility_label"},
+        {"file": "caption-tracks.html", "line": 9, "kind": "broken_link"}
+      ]
+    },
+    {
+      "id": "departure-strip",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "write",
+      "size": "small",
+      "task": "Publish the next departure in time order strictly after the clock reading. Use an h2 with the stop name, then a time with datetime in HH:MM and visible text 'HH:MM to DESTINATION'.",
+      "sources": {
+        "board.txt": "stop Fern Pier\nclock 09:42\n09:42 West\n10:05 Isle\n09:55 Cove"
+      },
+      "outputs": [
+        "next.html"
+      ],
+      "answer": {
+        "next.html": "<h2>Fern Pier</h2>\n<time datetime=\"09:55\">09:55 to Cove</time>"
+      },
+      "wrong": [
+        "next.html",
+        "09:55 to Cove",
+        "09:42 to West"
+      ]
+    },
+    {
+      "id": "venue-paths",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "medium",
+      "task": "Check how a guide under walks/bay.md resolves resources. Treat each destination as relative to the guide's folder.",
+      "file": "venue-paths.md",
+      "page": "# Bay trail\n## Launch\n![Stone ramp](images/ramp.png)\n[Parking](parking.md)\n## Crossing\n[Ferry](boats/ferry.md)\n![Pontoon](images/dock.png)\n## Return\n[Bus](transit.md#bay)\n[Parking](parking.md)\n",
+      "checklist": [
+        "broken_link: The site contains walks/images/ramp.png, walks/parking.md, boats/ferry.md, walks/images/dock.png and walks/transit.md with fragment bay. Report unresolved references.",
+        "accessibility_label: Each image description must name its structure.",
+        "inconsistent_label: All references to car parking use Parking."
+      ],
+      "defects": [
+        {"file": "venue-paths.md", "line": 6, "kind": "broken_link"}
+      ]
+    },
+    {
+      "id": "seat-release",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "write",
+      "size": "medium",
+      "task": "Build the waitlist bulletin in Markdown. Use H1 Studio seats. Under H2 Admitted and then H2 Waiting, list each party as '- NAME (COUNT)' in arrival order. Admit whole parties while they fit, stopping at the first that cannot. End under H2 Open with just the unused seat count.",
+      "sources": {
+        "queue.csv": "arrival,name,seats\n11:32,Ena,1\n11:22,Lou,3\n11:15,Sol,2\n11:24,Kit,4",
+        "room.txt": "Capacity 8"
+      },
+      "outputs": [
+        "seats.md"
+      ],
+      "answer": {
+        "seats.md": "# Studio seats\n## Admitted\n- Sol (2)\n- Lou (3)\n## Waiting\n- Kit (4)\n- Ena (1)\n## Open\n3"
+      },
+      "wrong": [
+        "seats.md",
+        "## Open\n3",
+        "## Open\n2"
+      ]
+    },
+    {
+      "id": "seating-grid",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "medium",
+      "task": "Examine a price matrix and its accessible associations. Interpret each headers list as a set.",
+      "file": "seating-grid.html",
+      "page": "<table>\n<caption>Balcony</caption>\n<thead>\n<tr><th>Row</th><th id=\"mat\">Matinee</th><th id=\"eve\">Evening</th></tr>\n</thead>\n<tbody>\n<tr><th id=\"a\">A</th>\n<td headers=\"a mat\">9</td>\n<td headers=\"eve a\">12</td></tr>\n<tr><th id=\"b\">B</th>\n<td headers=\"a mat\">7</td>\n<td headers=\"b eve\">11</td></tr>\n</tbody>\n</table>\n",
+      "checklist": [
+        "accessibility_label: Each price must reference its own row and column header ids. Cite the data cell.",
+        "wrong_value: Matinee costs 9 in A and 7 in B. The evening surcharge is 3 in both rows.",
+        "inconsistent_label: The caption is the seating area Balcony."
+      ],
+      "defects": [
+        {"file": "seating-grid.html", "line": 11, "kind": "accessibility_label"},
+        {"file": "seating-grid.html", "line": 12, "kind": "wrong_value"}
+      ]
+    },
+    {
+      "id": "route-language",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "small",
+      "task": "Review the language annotations in a bilingual announcement.",
+      "file": "route-language.html",
+      "page": "<aside lang=\"en\">\n<h2>Platform change</h2>\n<p>Take the stairs.</p>\n<p lang=\"en\">Prenez les escaliers.</p>\n<a hreflang=\"fr\" href=\"quai.html\">French map</a>\n</aside>\n",
+      "checklist": [
+        "accessibility_label: Every sentence must inherit or set the correct language, en for English and fr for French. Report the sentence line.",
+        "broken_link: The French map must target quai.html with hreflang fr."
+      ],
+      "defects": [
+        {"file": "route-language.html", "line": 4, "kind": "accessibility_label"}
+      ]
+    },
+    {
+      "id": "count-field",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "repair",
+      "size": "small",
+      "task": "Bring the counter into line with the order sheet. Bind the visible label to the existing input id. Encode the allowed quantities with min, max and step.",
+      "sources": {
+        "quantity.html": "<label for=\"pack\">Bundles</label>\n<input id=\"lots\" name=\"lots\" type=\"number\" min=\"1\" max=\"12\" step=\"1\">",
+        "order.txt": "Field label: Stems\nSell bouquets of 3 stems only.\nMinimum one bouquet, maximum four."
+      },
+      "outputs": [
+        "quantity.html"
+      ],
+      "answer": {
+        "quantity.html": "<label for=\"lots\">Stems</label>\n<input id=\"lots\" name=\"lots\" type=\"number\" min=\"3\" max=\"12\" step=\"3\">"
+      },
+      "wrong": [
+        "quantity.html",
+        "step=\"3\"",
+        "step=\"1\""
+      ]
+    },
+    {
+      "id": "recipe-scale",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "repair",
+      "size": "medium",
+      "task": "Bring the batch sheet into line with the master recipe. Scale ingredients and number of trays to the stated yield. Bake all trays together for the master time. Use the master oven setting.",
+      "sources": {
+        "batch.md": "# 30 buns\n## Dough\nFlour 500 g\nWater 300 ml\nSalt 10 g\n## Trays\n2 trays\n## Oven\n190 C\n45 minutes",
+        "master.txt": "12 buns\nFlour 400 g\nWater 240 ml\nSalt 8 g\n6 per tray\n185 C for 18 minutes"
+      },
+      "outputs": [
+        "batch.md"
+      ],
+      "answer": {
+        "batch.md": "# 30 buns\n## Dough\nFlour 1000 g\nWater 600 ml\nSalt 20 g\n## Trays\n5 trays\n## Oven\n185 C\n18 minutes"
+      },
+      "wrong": [
+        "batch.md",
+        "18 minutes",
+        "45 minutes"
+      ]
+    },
+    {
+      "id": "roast-meter",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "small",
+      "task": "Assess a roast indicator in the batch preview.",
+      "file": "roast-meter.html",
+      "page": "<label for=\"color\">Roast</label>\n<meter id=\"color\" min=\"0\" max=\"80\" value=\"60\">\n60%\n</meter>\n<small>Higher values are darker</small>\n",
+      "checklist": [
+        "wrong_value: Fallback text expresses the meter reading as a percentage of its range. Cite the fallback.",
+        "accessibility_label: The visible label must target the meter.",
+        "inconsistent_label: Keep the scale caption Higher values are darker."
+      ],
+      "defects": [
+        {"file": "roast-meter.html", "line": 3, "kind": "wrong_value"}
+      ]
+    },
+    {
+      "id": "search-summary",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "medium",
+      "task": "Review a search page built from two independent result groups.",
+      "file": "search-summary.html",
+      "page": "<main>\n<h1>Matches</h1>\n<p role=\"status\">5 unique items</p>\n<h2>Title</h2>\n<ul>\n<li><a href=\"a.html\">Atlas</a></li>\n<li><a href=\"b.html\">Beacon</a></li>\n<li><a href=\"c.html\">Coast</a></li>\n</ul>\n<h2>Body</h2>\n<ul>\n<li><a href=\"b.html\">Beacon</a></li>\n<li><a href=\"d.html\">Dune</a></li>\n</ul>\n</main>\n",
+      "checklist": [
+        "wrong_value: Count distinct targets across both groups for the summary.",
+        "inconsistent_label: Links sharing a destination must have identical labels. Report later deviations.",
+        "accessibility_label: Announce the total with role status.",
+        "missing_section: Body must follow Title."
+      ],
+      "defects": [
+        {"file": "search-summary.html", "line": 3, "kind": "wrong_value"}
+      ]
+    },
+    {
+      "id": "pair-errors",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "repair",
+      "size": "medium",
+      "task": "Connect each field to its own message via aria-describedby. Put aria-invalid on both inputs according to the validation log. Keep both messages in the page, using hidden only on the inactive one. Link the summary to the first failing input with that field's label.",
+      "sources": {
+        "entry.html": "<form>\n<a href=\"#town\">Town</a>\n<section>\n<label for=\"town\">Town</label>\n<input id=\"town\" aria-describedby=\"zip-note\" aria-invalid=\"true\">\n<p id=\"town-note\">Enter a town</p>\n</section>\n<section>\n<label for=\"zip\">Postal code</label>\n<input id=\"zip\" aria-describedby=\"town-note\" aria-invalid=\"false\">\n<p id=\"zip-note\" hidden>Use five digits</p>\n</section>\n</form>",
+        "validation.txt": "town passed\nzip failed"
+      },
+      "outputs": [
+        "entry.html"
+      ],
+      "answer": {
+        "entry.html": "<form>\n<a href=\"#zip\">Postal code</a>\n<section>\n<label for=\"town\">Town</label>\n<input id=\"town\" aria-describedby=\"town-note\" aria-invalid=\"false\">\n<p id=\"town-note\" hidden>Enter a town</p>\n</section>\n<section>\n<label for=\"zip\">Postal code</label>\n<input id=\"zip\" aria-describedby=\"zip-note\" aria-invalid=\"true\">\n<p id=\"zip-note\">Use five digits</p>\n</section>\n</form>"
+      },
+      "wrong": [
+        "entry.html",
+        "aria-describedby=\"zip-note\"",
+        "aria-describedby=\"town-note\""
+      ]
+    },
+    {
+      "id": "bulk-post",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "repair",
+      "size": "medium",
+      "task": "Correct the shipping table and the example using the carrier schedule. In each band use the inclusive upper weight in grams, and convert the price from cents to credits with two decimal places. Match the policy link to the schedule.",
+      "sources": {
+        "post.md": "# Post\n## Bands\n| Up to g | Credits |\n| --- | --- |\n| 100 | 1.20 |\n| 250 | 1.50 |\n| 500 | 3.50 |\n## Example\n250 g costs 3.50 credits.\n## Terms\n[Policy](post.md#limits)",
+        "tariff.txt": "max kg,fee cents\n0.10,120\n0.25,175\n0.75,350\nsee carrier.md#bands"
+      },
+      "outputs": [
+        "post.md"
+      ],
+      "answer": {
+        "post.md": "# Post\n## Bands\n| Up to g | Credits |\n| --- | --- |\n| 100 | 1.20 |\n| 250 | 1.75 |\n| 750 | 3.50 |\n## Example\n250 g costs 1.75 credits.\n## Terms\n[Policy](carrier.md#bands)"
+      },
+      "wrong": [
+        "post.md",
+        "250 g costs 1.75",
+        "250 g costs 3.50"
+      ]
+    },
+    {
+      "id": "mentor-card",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "write",
+      "size": "large",
+      "task": "Create directory.html as a nav with aria-label Mentors. Include one link per available mentor sorted by surname, displaying the full name and targeting that person's section in hours.html. Make hours.html a main with h1 Office hours then one section per listed mentor in the same order. Give the section its roster id, an h2 with full name and a p per available slot in start order reading 'HH:MM ROOM'. Exclude booked slots and mentors with none.",
+      "sources": {
+        "staff.csv": "id,name\nk,Ken Wood\nr,Rita Bell\ns,Sam Cole",
+        "slots.csv": "mentor,start,room\nk,10:30,Rose\nr,12:30,Lime\ns,10:30,Lime\nr,09:30,Rose\nk,11:00,Rose",
+        "bookings.txt": "s 10:30\nk 10:30"
+      },
+      "outputs": [
+        "directory.html",
+        "hours.html"
+      ],
+      "answer": {
+        "directory.html": "<nav aria-label=\"Mentors\">\n<a href=\"hours.html#r\">Rita Bell</a>\n<a href=\"hours.html#k\">Ken Wood</a>\n</nav>",
+        "hours.html": "<main>\n<h1>Office hours</h1>\n<section id=\"r\"><h2>Rita Bell</h2><p>09:30 Rose</p><p>12:30 Lime</p></section>\n<section id=\"k\"><h2>Ken Wood</h2><p>11:00 Rose</p></section>\n</main>"
+      },
+      "wrong": [
+        "hours.html",
+        "11:00 Rose",
+        "10:30 Rose"
+      ]
+    },
+    {
+      "id": "recycling",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "large",
+      "task": "Use the depot register and collection route to review household instructions and the printable truck sheet.",
+      "file": "recycling.md",
+      "page": "# Sorting\n## Glass\nBottles go to Dock.\n## Paper\nBooks go to Hill.\n## Metal\nCans go to Park.\n[Route](truck.md#stops)\n",
+      "sources": {
+        "depots.csv": "code,name,accepts\nH,Hill,clothing\nP,Park,cans\nD,Dock,bottles\nY,Yard,books",
+        "route.txt": "Y D H P",
+        "truck.md": "# Tuesday\n## Stops\n1. Dock\n2. Yard\n3. Hill\n4. Park\n## End\nReturn to garage."
+      },
+      "checklist": [
+        "wrong_value: Verify every household destination against materials accepted by each depot. The truck sheet must follow route codes in sequence. Report each displaced stop.",
+        "broken_link: Route must reach the printed Stops section.",
+        "inconsistent_label: Truck sheet must spell depot names exactly as registered, regardless of order."
+      ],
+      "defects": [
+        {"file": "recycling.md", "line": 5, "kind": "wrong_value"},
+        {"file": "truck.md", "line": 3, "kind": "wrong_value"},
+        {"file": "truck.md", "line": 4, "kind": "wrong_value"}
+      ]
+    },
+    {
+      "id": "screening-board",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "write",
+      "size": "large",
+      "task": "Build a main with h1 Festival. For each venue in register order add a section with h2 (venue name, id from code) then an ol of shows there in start order. Each li contains time with datetime and text both HH:MM then a link with film title targeting its film page. End each section with a p 'Ends HH:MM' using the last film duration.",
+      "sources": {
+        "rooms.csv": "code,venue\nm,Mill\na,Arcade",
+        "films.csv": "id,title,minutes,path\n9,Snow,54,snow.html\n6,Canvas,72,art.html\n3,Amber,45,amber.html",
+        "slots.csv": "room,start,film\nm,16:10,3\na,15:30,6\nm,14:00,9\na,17:00,9"
+      },
+      "outputs": [
+        "board.html"
+      ],
+      "answer": {
+        "board.html": "<main><h1>Festival</h1>\n<section><h2 id=\"m\">Mill</h2>\n<ol><li><time datetime=\"14:00\">14:00</time><a href=\"snow.html\">Snow</a></li>\n<li><time datetime=\"16:10\">16:10</time><a href=\"amber.html\">Amber</a></li></ol>\n<p>Ends 16:55</p></section>\n<section><h2 id=\"a\">Arcade</h2>\n<ol><li><time datetime=\"15:30\">15:30</time><a href=\"art.html\">Canvas</a></li>\n<li><time datetime=\"17:00\">17:00</time><a href=\"snow.html\">Snow</a></li></ol>\n<p>Ends 17:54</p></section>\n</main>"
+      },
+      "wrong": [
+        "board.html",
+        "Ends 17:54",
+        "Ends 18:12"
+      ]
+    },
+    {
+      "id": "debate-tally",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "medium",
+      "task": "Validate the poll certificate from its roll call. A tie defeats the motion.",
+      "file": "debate-tally.md",
+      "page": "# Motion 7\n## Roll\n- Li yes\n- Bo absent\n- Ed no\n- Jo abstain\n- Al yes\n- An no\n## Attendance\n5 present\nQuorum met\n## Decision\nSupport 50%\nDefeated\n",
+      "checklist": [
+        "wrong_value: Quorum is at least five present, counting abstentions. Support is yes votes divided by yes plus no. Check the attendance and decision summaries.",
+        "inconsistent_label: The final word must be Carried or Defeated according to the vote.",
+        "missing_section: Attendance must precede Decision immediately."
+      ],
+      "defects": [],
+      "wrong": {"file": "debate-tally.md", "line": 13, "kind": "wrong_value"}
+    },
+    {
+      "id": "accordion",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "medium",
+      "task": "Check a collapsible directory. Each section has its own control.",
+      "file": "accordion.html",
+      "page": "<main>\n<h1>Tenants</h1>\n<section>\n<h2><button aria-controls=\"a\" aria-expanded=\"true\">Atrium</button></h2>\n<ul id=\"a\"><li>Paper mill</li></ul>\n</section>\n<section>\n<h2><button aria-controls=\"b\" aria-expanded=\"false\">Bridge</button></h2>\n<ul id=\"b\"><li>Post room</li></ul>\n</section>\n<section>\n<h2><button aria-controls=\"b\" aria-expanded=\"false\">Court</button></h2>\n<ul id=\"c\" hidden><li>Press</li></ul>\n</section>\n</main>\n",
+      "checklist": [
+        "accessibility_label: On each button check that aria-controls names its own list and aria-expanded agrees with the presence or absence of hidden on that list. Cite buttons.",
+        "inconsistent_label: Control names should match the zones Atrium, Bridge and Court in walking order."
+      ],
+      "defects": [
+        {"file": "accordion.html", "line": 8, "kind": "accessibility_label"},
+        {"file": "accordion.html", "line": 12, "kind": "accessibility_label"}
+      ]
+    },
+    {
+      "id": "seed-batches",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "medium",
+      "task": "Review the propagation schedule. All days use the same calendar.",
+      "file": "seed-batches.md",
+      "page": "# Sowing\n## Batch cards\nBasil sown day 1, germination after 6 days\nDill sown day 3, germination after 5 days\n## Germination\nBasil day 7\nDill day 8\n## Transplant\nBasil day 14\nDill day 14\n## Beds\n[Herbs](beds.md#herbs)\n",
+      "checklist": [
+        "wrong_value: Calculate germination by adding the delays on the cards. Transplant each batch exactly a week after its calculated germination day.",
+        "broken_link: Herbs must lead to beds.md#herbs.",
+        "missing_section: Beds must follow Transplant."
+      ],
+      "defects": [
+        {"file": "seed-batches.md", "line": 10, "kind": "wrong_value"}
+      ]
+    },
+    {
+      "id": "trail-network",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "large",
+      "task": "Follow the wayfinding links across the three station pages. Stations are ordered upstream to downstream by distance.",
+      "file": "trail-network.html",
+      "page": "<main>\n<h1 id=\"mill\">Mill</h1>\n<p>0 km</p>\n<nav>\n<a href=\"bend.html#bend\">Downstream</a>\n</nav>\n</main>\n",
+      "sources": {
+        "bend.html": "<main>\n<h1 id=\"bend\">Bend</h1>\n<p>4 km</p>\n<p>3 km from Mill</p>\n<nav>\n<a href=\"trail-network.html#mill\">Upstream</a>\n<a href=\"lock.html#lock\">Downstream</a>\n</nav>\n</main>",
+        "lock.html": "<main>\n<h1 id=\"lock\">Lock</h1>\n<p>11 km</p>\n<p>7 km from Bend</p>\n<nav>\n<a href=\"bend.html#mill\">Upstream</a>\n</nav>\n</main>"
+      },
+      "checklist": [
+        "broken_link: Each link must reach the adjacent station's h1 in the indicated direction. Check file and fragment together.",
+        "wrong_value: Each page below Mill states the distance from the preceding station. Verify it from the kilometre markers.",
+        "inconsistent_label: Navigation uses only Upstream and Downstream."
+      ],
+      "defects": [
+        {"file": "bend.html", "line": 4, "kind": "wrong_value"},
+        {"file": "lock.html", "line": 6, "kind": "broken_link"}
+      ]
+    },
+    {
+      "id": "scoreboard",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "medium",
+      "task": "Read the leaderboard after the final round. Scores in the round log are authoritative.",
+      "file": "scoreboard.md",
+      "page": "# Lantern league\n## Round log\n| Club | East | West |\n| --- | --- | --- |\n| Fox | 13 | 9 |\n| Bat | 10 | 12 |\n| Elk | 8 | 9 |\n## Totals\nFox 22\nBat 22\nElk 17\n## Rankings\n1. Bat\n2. Fox\n3. Elk\n",
+      "checklist": [
+        "wrong_value: Totals sum both rounds. Rank by total descending, then West descending. Cite any incorrect places individually.",
+        "inconsistent_label: Use the same club names in all sections.",
+        "missing_section: Rankings must follow Totals."
+      ],
+      "defects": [],
+      "wrong": {"file": "scoreboard.md", "line": 13, "kind": "wrong_value"}
+    },
+    {
+      "id": "chapter-jump",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "small",
+      "task": "Review a custom chapter selector. The current chapter is the one playing.",
+      "file": "chapter-jump.html",
+      "page": "<nav aria-label=\"Chapters\">\n<a href=\"#intro\">Dunes</a>\n<a href=\"#sea\" aria-current=\"location\">Tide</a>\n</nav>\n<h2 id=\"intro\">Dunes</h2>\n<h2 id=\"sea\">Tide</h2>\n<p>Playing Tide</p>\n",
+      "checklist": [
+        "accessibility_label: Only the link to the playing chapter must have aria-current, with value location.",
+        "broken_link: Each link must point to its namesake heading.",
+        "inconsistent_label: The landmark name is Chapters."
+      ],
+      "defects": [],
+      "wrong": {"file": "chapter-jump.html", "line": 3, "kind": "accessibility_label"}
+    },
+    {
+      "id": "toggle-state",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "repair",
+      "size": "small",
+      "task": "Sync the disclosure button with the adjacent panel's id and current visibility. Use the action name from the matching state.",
+      "sources": {
+        "details.html": "<button aria-expanded=\"true\" aria-controls=\"tip\">Hide notes</button>\n<aside id=\"notes\" hidden>Dry flat</aside>",
+        "copy.txt": "open = Hide notes\nclosed = Read notes"
+      },
+      "outputs": [
+        "details.html"
+      ],
+      "answer": {
+        "details.html": "<button aria-expanded=\"false\" aria-controls=\"notes\">Read notes</button>\n<aside id=\"notes\" hidden>Dry flat</aside>"
+      },
+      "wrong": [
+        "details.html",
+        "aria-expanded=\"false\"",
+        "aria-expanded=\"true\""
+      ]
+    },
+    {
+      "id": "timesheet",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "repair",
+      "size": "medium",
+      "task": "Bring the weekly hours block in line with the signed register. Calculate net minutes for each day after unpaid breaks, then split the total at the stated regular limit. Show only excess minutes as overtime.",
+      "sources": {
+        "week.md": "# Work log\n## Minutes\n| Day | Net |\n| --- | --- |\n| Mon | 240 |\n| Tue | 270 |\n| Wed | 150 |\n## Payroll\nRegular 600\nOvertime 60\n## Limit\n600 minutes",
+        "register.csv": "day,start,end,break_minutes\nMon,08:00,12:00,10\nTue,09:30,14:00,20\nWed,13:00,16:30,0"
+      },
+      "outputs": [
+        "week.md"
+      ],
+      "answer": {
+        "week.md": "# Work log\n## Minutes\n| Day | Net |\n| --- | --- |\n| Mon | 230 |\n| Tue | 250 |\n| Wed | 210 |\n## Payroll\nRegular 600\nOvertime 90\n## Limit\n600 minutes"
+      },
+      "wrong": [
+        "week.md",
+        "Overtime 90",
+        "Overtime 60"
+      ]
+    },
+    {
+      "id": "library-holds",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "large",
+      "task": "Compare the hold guide, receipt and pickup page with the branch rules. Treat the receipt's issue time and branch as fixed.",
+      "file": "library-holds.md",
+      "page": "# Reserve a volume\n## Collection\nPresent the collection code.\nHolds run for 48 hours at all sites.\n## Cancel\nSelect **Release hold**.\n[Desk](desk.html#pickup)\n",
+      "sources": {
+        "branches.csv": "site,hours\nReed,48\nMoss,36\nLake,48",
+        "desk.html": "<form id=\"pickup\">\n<h1>Collect</h1>\n<input aria-label=\"Card number\">\n<button>Cancel hold</button>\n</form>",
+        "receipt.md": "# Collection\nBranch Moss\nIssued Tue 15:30\nCollection code G17\nExpires Thu 15:30"
+      },
+      "checklist": [
+        "wrong_value: Check the guide's duration claim across branches and the receipt expiry for the issuing branch. Add elapsed hours without daylight changes.",
+        "inconsistent_label: Cancellation wording must match the desk button. Cite the guide.",
+        "accessibility_label: Pickup entry needs an aria-label equal to the receipt's code field name.",
+        "broken_link: The guide's Desk link must reach the pickup form."
+      ],
+      "defects": [
+        {"file": "library-holds.md", "line": 4, "kind": "wrong_value"},
+        {"file": "library-holds.md", "line": 6, "kind": "inconsistent_label"},
+        {"file": "desk.html", "line": 3, "kind": "accessibility_label"},
+        {"file": "receipt.md", "line": 5, "kind": "wrong_value"}
+      ]
+    },
+    {
+      "id": "caption-clock",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "repair",
+      "size": "medium",
+      "task": "Conform the cue sheet to the cut list. Replace each section heading with the track title, give cumulative start and exclusive end timestamps as MM:SS from zero, and link each caption file. Play clips in listed order.",
+      "sources": {
+        "captions.md": "# Slide reel\n## Intro\n00:00 to 00:40\n[Text](a.vtt)\n## Walk\n00:41 to 01:11\n[Text](b.vtt)\n## Closing\n01:11 to 01:50\n[Text](c.vtt)",
+        "cut.csv": "clip,seconds,captions\nIntro,40,a.vtt\nAscent,33,rise.vtt\nClosing,42,c.vtt"
+      },
+      "outputs": [
+        "captions.md"
+      ],
+      "answer": {
+        "captions.md": "# Slide reel\n## Intro\n00:00 to 00:40\n[Text](a.vtt)\n## Ascent\n00:40 to 01:13\n[Text](rise.vtt)\n## Closing\n01:13 to 01:55\n[Text](c.vtt)"
+      },
+      "wrong": [
+        "captions.md",
+        "00:40 to 01:13",
+        "00:41 to 01:13"
+      ]
+    },
+    {
+      "id": "market-ledger",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "large",
+      "task": "Follow the movement of each consignment from delivery to the closing sheet. The manifest and till log are authoritative.",
+      "file": "market-ledger.md",
+      "page": "# Stall close\n## Remaining\n| Item | Units |\n| --- | --- |\n| Pear | 9 |\n| Plum | 6 |\n## Receipts\nSales 45\nRefunds 3\nNet 42\n[Register](till.csv)\n",
+      "sources": {
+        "manifest.csv": "item,units,price\nPear,16,3\nPlum,13,3",
+        "till.csv": "event,item,count\nsale,Pear,6\nsale,Plum,7\nsale,Pear,2\nreturn,Pear,1"
+      },
+      "checklist": [
+        "wrong_value: Returns go back into stock and refund the manifest price. Check remaining stock and all three cash figures independently. Sales is gross before refunds.",
+        "broken_link: Register must link to the till log.",
+        "inconsistent_label: The stock table lists manifest names in delivery order."
+      ],
+      "defects": [],
+      "wrong": {"file": "market-ledger.md", "line": 10, "kind": "wrong_value"}
+    },
+    {
+      "id": "order-progress",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "repair",
+      "size": "medium",
+      "task": "Use the event stream to reconcile the step list, status and progress. The current step is the earliest unfinished step. Mark it alone with aria-current=\"step\". Measure progress in completed steps and use the current step name in the status.",
+      "sources": {
+        "track.html": "<main>\n<h1>Poster order</h1>\n<section>\n<h2>Steps</h2>\n<ol>\n<li>Design</li>\n<li aria-current=\"step\">Proof</li>\n<li>Print</li>\n<li>Collect</li>\n</ol>\n</section>\n<section>\n<h2>Now</h2>\n<progress max=\"4\" value=\"1\" aria-label=\"Complete\"></progress>\n<p role=\"status\">Proof</p>\n</section>\n</main>",
+        "events.txt": "Design done\nProof done\nPrint started\nPrint paused"
+      },
+      "outputs": [
+        "track.html"
+      ],
+      "answer": {
+        "track.html": "<main>\n<h1>Poster order</h1>\n<section>\n<h2>Steps</h2>\n<ol>\n<li>Design</li>\n<li>Proof</li>\n<li aria-current=\"step\">Print</li>\n<li>Collect</li>\n</ol>\n</section>\n<section>\n<h2>Now</h2>\n<progress max=\"4\" value=\"2\" aria-label=\"Complete\"></progress>\n<p role=\"status\">Print</p>\n</section>\n</main>"
+      },
+      "wrong": [
+        "track.html",
+        "value=\"2\"",
+        "value=\"3\""
+      ]
+    },
+    {
+      "id": "allergen-menu",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "write",
+      "size": "large",
+      "task": "Publish a menu and a key using Markdown. Use H1 Lunch and H2 per course in source order. Give each dish as '- DISH (CODES)' using unique allergen codes from every ingredient sorted alphabetically and joined by comma-space, or the word none. End with a Key link to the other filename. In the key use H1 Allergens followed by '- CODE = NAME' for used codes only, sorted by code. End with a Lunch link back to the menu filename.",
+      "sources": {
+        "menu.csv": "course,dish,ingredients\nFirst,Toast,bread butter\nFirst,Salad,greens oil\nMain,Stew,beans cream butter\nMain,Noodles,pasta beans",
+        "ingredients.txt": "beans S\npasta W E\nbread W\ncream M\nbutter M\ngreens -\noil -",
+        "codes.txt": "E Egg\nM Milk\nN Nuts\nS Soy\nW Wheat"
+      },
+      "outputs": [
+        "lunch.md",
+        "key.md"
+      ],
+      "answer": {
+        "lunch.md": "# Lunch\n## First\n- Toast (M, W)\n- Salad (none)\n## Main\n- Stew (M, S)\n- Noodles (E, S, W)\n[Key](key.md)",
+        "key.md": "# Allergens\n- E = Egg\n- M = Milk\n- S = Soy\n- W = Wheat\n[Lunch](lunch.md)"
+      },
+      "wrong": [
+        "lunch.md",
+        "Noodles (E, S, W)",
+        "Noodles (S, W)"
+      ]
+    },
+    {
+      "id": "linen-orders",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "write",
+      "size": "large",
+      "task": "Produce the Markdown purchasing report and a packing slip. Apply all inventory movements to opening counts. In report.md use H1 Linen, H2 Stock with an Item, On hand, Target, Order table in catalogue order, then H2 Cost with 'N credits'. Order whole packs to reach target and give Order in packs. In slip.md use H1 Delivery followed by one '- SKU x N' line per ordered product in the same order, with N in individual units. End with a Stock link to the report's stock section using a lowercase slug.",
+      "sources": {
+        "catalogue.csv": "sku,item,opening,target\nT,Towel,9,20\nS,Sheet,8,6\nM,Mat,1,10",
+        "changes.csv": "sku,delta\nT,-3\nM,2\nS,-1\nT,1",
+        "packs.csv": "sku,units,credits\nS,2,5\nT,5,8\nM,4,12"
+      },
+      "outputs": [
+        "report.md",
+        "slip.md"
+      ],
+      "answer": {
+        "report.md": "# Linen\n## Stock\n| Item | On hand | Target | Order |\n| --- | --- | --- | --- |\n| Towel | 7 | 20 | 3 |\n| Sheet | 7 | 6 | 0 |\n| Mat | 3 | 10 | 2 |\n## Cost\n48 credits",
+        "slip.md": "# Delivery\n- T x 15\n- M x 8\n[Stock](report.md#stock)"
+      },
+      "wrong": [
+        "slip.md",
+        "T x 15",
+        "T x 3"
+      ]
+    },
+    {
+      "id": "footnote-index",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "small",
+      "task": "Check the references in this field note. Treat reference keys as case insensitive.",
+      "file": "footnote-index.md",
+      "page": "# Estuary\nCrabs cluster around [pilings][wood].\nWe also sampled [mud flats][bank].\nSee the [species list][taxa].\n\n[wood]: sites.md#pier\n[Bank]: sites.md#flats\n[species]: fauna.md\n",
+      "checklist": [
+        "broken_link: Every bracketed reference needs a definition. Cite the use, ignoring unused definitions.",
+        "wrong_value: All three destinations sites.md#pier, sites.md#flats and fauna.md must occur among the definitions."
+      ],
+      "defects": [
+        {"file": "footnote-index.md", "line": 4, "kind": "broken_link"}
+      ]
+    },
+    {
+      "id": "edition-feed",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "medium",
+      "task": "Compare the issue index with its publication policy. Dates are year-month-day.",
+      "file": "edition-feed.md",
+      "page": "# Issue desk\n## Policy\nPreview starts seven days before release.\nArchive starts at the next release.\n## Issue 18\nRelease 2028-02-25\nArchive 2028-03-06\n[Read](18/index.html)\n## Issue 19\nPreview 2028-02-28\nRelease 2028-03-06\n[Read](19/index.html)\n",
+      "checklist": [
+        "broken_link: Read links use the issue number as a folder followed by index.html.",
+        "wrong_value: Check the stated archive and preview dates. February has 29 days this year.",
+        "missing_section: Issue 19 must follow Issue 18."
+      ],
+      "defects": [],
+      "wrong": {"file": "edition-feed.md", "line": 10, "kind": "wrong_value"}
+    },
+    {
+      "id": "sound-switch",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "repair",
+      "size": "small",
+      "task": "Repair the mute control for the current player. It is a toggle button with a stable accessible name, a pressed state when muted and an icon hidden from assistive technology. Keep the symbol.",
+      "sources": {
+        "mute.html": "<button aria-label=\"Unmute\" aria-pressed=\"false\">\n<span aria-hidden=\"false\">♪</span>\n</button>",
+        "player.json": "{\"volume\":0.6,\"muted\":true,\"control\":\"Mute sound\"}"
+      },
+      "outputs": [
+        "mute.html"
+      ],
+      "answer": {
+        "mute.html": "<button aria-label=\"Mute sound\" aria-pressed=\"true\">\n<span aria-hidden=\"true\">♪</span>\n</button>"
+      },
+      "wrong": [
+        "mute.html",
+        "aria-hidden=\"true\"",
+        "aria-hidden=\"false\""
+      ]
+    },
+    {
+      "id": "ticket-window",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "write",
+      "size": "small",
+      "task": "Create a blockquote of one line in Markdown using the receipt pattern. Calculate the end time from the start and use both times in 24-hour HH:MM.",
+      "sources": {
+        "slip.txt": "pattern: Gate NAME from START until END\ngate: Birch\nstart: 23:50\nminutes: 35"
+      },
+      "outputs": [
+        "pass.md"
+      ],
+      "answer": {
+        "pass.md": "> Gate Birch from 23:50 until 00:25"
+      },
+      "wrong": [
+        "pass.md",
+        "00:25",
+        "00:35"
+      ]
+    },
+    {
+      "id": "turnstile",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "small",
+      "task": "Read the admission rule and check the examples at the boundary.",
+      "file": "turnstile.md",
+      "page": "# Passes\nA pass lasts from first use until the next 04:00, exclusive.\nFirst use was at 03:58 on Saturday.\n- Saturday 03:59 admitted\n- Saturday 04:00 admitted\n- Sunday 03:57 refused\n",
+      "checklist": [
+        "wrong_value: Each decision must follow the printed validity rule. Report each inconsistent example.",
+        "inconsistent_label: Use only admitted or refused as outcomes."
+      ],
+      "defects": [
+        {"file": "turnstile.md", "line": 5, "kind": "wrong_value"}
+      ]
+    },
+    {
+      "id": "ferry-pair",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "write",
+      "size": "large",
+      "task": "Publish two Markdown pages from the pier register and crossing sheet. In each direction use H1 'FROM to TO', H2 Departures with a Leave, Arrive pipe table in time order, and H2 Return with one link to the reverse page using its full title. Filenames use the departure pier code. Apply duration to each departure in HH:MM, wrapping at midnight.",
+      "sources": {
+        "piers.csv": "code,name\noak,Oak Bay\nash,Ash Quay",
+        "sailings.txt": "duration 35 minutes\nash 17:45\noak 23:50\noak 09:30\nash 10:15"
+      },
+      "outputs": [
+        "oak.md",
+        "ash.md"
+      ],
+      "answer": {
+        "oak.md": "# Oak Bay to Ash Quay\n## Departures\n| Leave | Arrive |\n| --- | --- |\n| 09:30 | 10:05 |\n| 23:50 | 00:25 |\n## Return\n[Ash Quay to Oak Bay](ash.md)",
+        "ash.md": "# Ash Quay to Oak Bay\n## Departures\n| Leave | Arrive |\n| --- | --- |\n| 10:15 | 10:50 |\n| 17:45 | 18:20 |\n## Return\n[Oak Bay to Ash Quay](oak.md)"
+      },
+      "wrong": [
+        "ash.md",
+        "(oak.md)",
+        "(ash.md)"
+      ]
+    },
+    {
+      "id": "member-rates",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "large",
+      "task": "Audit the visit examples and the terminal against the tariff. A ticket covers one visitor.",
+      "file": "member-rates.md",
+      "page": "# Day entry\n## Base rates\nAdult 18\nJunior 10\n## Member benefit\nDeduct 4 for each adult on a member booking.\nNo other discounts.\n## Booking\n[Buy tickets](kiosk.html#order)\n",
+      "sources": {
+        "visits.md": "# Worked visits\n## Guest\nTwo adults and one junior\nTotal 46\n## Member\nOne adult and three juniors\nTotal 32",
+        "kiosk.html": "<form id=\"order\">\n<h2>Member booking</h2>\n<input aria-label=\"Adult\" value=\"2\">\n<input aria-label=\"Child\" value=\"2\">\n<p>Adult and Junior</p>\n<output>52</output>\n<a href=\"member-rates.md#member-benefit\">Help</a>\n</form>"
+      },
+      "checklist": [
+        "wrong_value: Check all totals against Day entry. Terminal counts and membership status describe one booking.",
+        "broken_link: Booking and terminal help must each reach the other document. Use the printed id or a lowercase hyphenated Markdown heading.",
+        "inconsistent_label: The terminal's visible text must use the category names from Base rates.",
+        "accessibility_label: Count inputs need aria-labels matching those categories."
+      ],
+      "defects": [
+        {"file": "visits.md", "line": 7, "kind": "wrong_value"},
+        {"file": "kiosk.html", "line": 4, "kind": "accessibility_label"},
+        {"file": "kiosk.html", "line": 6, "kind": "wrong_value"}
+      ]
+    },
+    {
+      "id": "pickup-method",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "medium",
+      "task": "Inspect a delivery preferences form as submitted without any interaction.",
+      "file": "pickup-method.html",
+      "page": "<form method=\"post\">\n<fieldset>\n<legend>Method</legend>\n<label><input type=\"radio\" name=\"mode\" value=\"desk\" checked>Desk</label>\n<label><input type=\"radio\" name=\"route\" value=\"van\">Van</label>\n</fieldset>\n<fieldset>\n<legend>Extras</legend>\n<label><input type=\"checkbox\" name=\"wrap\" checked disabled>Wrap</label>\n<label><input type=\"checkbox\" name=\"note\">Note</label>\n</fieldset>\n<button>Confirm</button>\n</form>\n",
+      "checklist": [
+        "wrong_value: Both methods must be mutually exclusive under mode, with Desk selected. Only the wrap extra must be included by default. Disabled controls are omitted. Cite inputs.",
+        "accessibility_label: Both groups must have legends and every option an enclosing label.",
+        "inconsistent_label: Use Confirm for the submit control."
+      ],
+      "defects": [
+        {"file": "pickup-method.html", "line": 5, "kind": "wrong_value"},
+        {"file": "pickup-method.html", "line": 9, "kind": "wrong_value"}
+      ]
+    },
+    {
+      "id": "print-options",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "review",
+      "size": "small",
+      "task": "Inspect the initial state and submission of the print controls.",
+      "file": "print-options.html",
+      "page": "<form>\n<select name=\"side\" aria-label=\"Sides\">\n<option value=\"one\">Single</option>\n<option value=\"two\" selected>Double</option>\n</select>\n<button type=\"button\">Print</button>\n</form>\n",
+      "checklist": [
+        "accessibility_label: Expose the select as Sides.",
+        "wrong_value: Single must be selected initially. Cite the selected option. The Print control must submit without scripts.",
+        "inconsistent_label: Use Single and Double for the one and two codes."
+      ],
+      "defects": [
+        {"file": "print-options.html", "line": 4, "kind": "wrong_value"},
+        {"file": "print-options.html", "line": 6, "kind": "wrong_value"}
+      ]
+    },
+    {
+      "id": "deck-outline",
+      "role": "ui-docs",
+      "language": "html",
+      "skill": "write",
+      "size": "medium",
+      "task": "Write a main with h1 for the course title. Add a nav with aria-label Contents containing links, then a section per chapter. Each chapter uses h2 with id from its key followed by a p containing its abstract. Use the published sequence for both sections and links, with chapter names as link text and heading fragments as targets.",
+      "sources": {
+        "deck.txt": "Course: Bench craft\nSequence: edge grain\ngrain | Wood grain | Follow the fibres.\nedge | Sharp edges | Use a guide."
+      },
+      "outputs": [
+        "deck.html"
+      ],
+      "answer": {
+        "deck.html": "<main><h1>Bench craft</h1>\n<nav aria-label=\"Contents\"><a href=\"#edge\">Sharp edges</a><a href=\"#grain\">Wood grain</a></nav>\n<section><h2 id=\"edge\">Sharp edges</h2><p>Use a guide.</p></section>\n<section><h2 id=\"grain\">Wood grain</h2><p>Follow the fibres.</p></section>\n</main>"
+      },
+      "wrong": [
+        "deck.html",
+        "href=\"#grain\"",
+        "href=\"#wood-grain\""
+      ]
+    },
+    {
+      "id": "glossary",
+      "role": "ui-docs",
+      "language": "markdown",
+      "skill": "review",
+      "size": "medium",
+      "task": "Check the house style for terms used in a ceramics lesson.",
+      "file": "glossary.md",
+      "page": "# Clay terms\n## Definitions\n- Slip (SL)\n- Greenware (GW)\n- Bisque (BQ)\n## Before firing\nMix SL with water.\nJoin the GW pieces.\n## After firing\nGlaze the BS pieces.\n[Glossary](#definitions)\n## Index\nBQ, GW, SL\n",
+      "checklist": [
+        "inconsistent_label: Only use defined two-letter codes in the instructions. The index lists every defined code once, alphabetically.",
+        "broken_link: Glossary must return to Definitions using its lowercase fragment.",
+        "missing_section: After firing must follow Before firing."
+      ],
+      "defects": [
+        {"file": "glossary.md", "line": 10, "kind": "inconsistent_label"}
       ]
     }
   ]

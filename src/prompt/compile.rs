@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-PROMPT compiler (T621): one source brief -> one tier prompt.
+//! The prompt compiler: one source brief -> one tier prompt.
 //! T1 = the brief unchanged; T2 = about 300 words, the named file and the
 //! failing test inlined; T3 = about 150 words, one function, exact code and
-//! test, a worked example, edits in the CLI's own edit format, a low reasoning budget.
-//! Rules (tests, undo check, SMF block) are not written into T2/T3 text: the
-//! dispatch script and tools/accept-gate.sh enforce them. A task too wide for
-//! the tier, or whose text exceeds the tier's word limit, is refused with
-//! `split` or `route-up` advice (exit 2), never truncated.
+//! test, a worked example, edits in the CLI's own edit format, a low reasoning
+//! budget. A task too wide for the tier, or whose text exceeds the tier's word
+//! limit, is refused with `split` or `route-up` advice (exit 2), never
+//! truncated.
 
 use super::tags::Tags;
 use super::tiers::Tier;
+use crate::bounded::read_text;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::io;
+use std::path::{Component, Path, PathBuf};
 
 /// The shipped templates (templates/prompt/<tier>-v<N>.md).
 pub const TEMPLATES: &[&str] = &[
@@ -101,37 +102,33 @@ pub fn prose_words(text: &str) -> usize {
     n
 }
 
-/// Sentences that state rules the gate enforces, dropped from T2/T3 goals.
-const RULE_WORDS: &[&str] = &[
-    "smf",
-    "undo check",
-    "undo-check",
-    "0bsd",
-    "auth hold",
-    "no new dependencies",
-    "test-specific",
-    "never start processes",
-    "readme",
-    "skill/skill.md",
-    "specs/",
-    "worktree",
-];
-
-/// The brief's goal for T2/T3: its prose minus the title and rule sentences.
+/// The brief's goal for T2/T3: its prose without the headings.
 pub fn goal(brief: &str) -> String {
+    let heading = |l: &str| l.starts_with('#') && l.trim_start_matches('#').starts_with(' ');
     let body: Vec<&str> = brief
         .lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !heading(l))
         .collect();
-    let text = body.join(" ");
-    let mut out = Vec::new();
-    for s in text.split_inclusive(". ") {
-        let low = s.to_lowercase();
-        if !RULE_WORDS.iter().any(|w| low.contains(w)) && !s.trim().is_empty() {
-            out.push(s.trim());
-        }
+    body.join(" ")
+}
+
+/// Where `name` lies in `repo`. A name that leads out of it, also through a
+/// link, is `InvalidInput`.
+pub(super) fn in_repo(repo: &Path, name: &str) -> io::Result<PathBuf> {
+    let outside = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{name}: path leaves the repo"),
+        )
+    };
+    let inside = |c| matches!(c, Component::Normal(_) | Component::CurDir);
+    if !Path::new(name).components().all(inside) {
+        return Err(outside());
     }
-    out.join(" ")
+    let repo = repo.canonicalize()?;
+    let path = repo.join(name).canonicalize()?;
+    path.starts_with(&repo).then_some(path).ok_or_else(outside)
 }
 
 fn fence(path: &str, text: &str) -> String {
@@ -225,21 +222,13 @@ pub fn compile(req: &Request) -> Result<Value, Value> {
         };
         let repo = req.repo.unwrap_or(Path::new("."));
         let read = |p: &str| -> Result<String, Value> {
-            if p.contains("..") {
-                return Err(refuse(
-                    req,
-                    "route-up",
-                    up(req.tier),
-                    format!("{p}: path leaves the repo"),
-                ));
-            }
-            crate::bounded::read_text(&repo.join(p), crate::bounded::STATE_MAX).map_err(|e| {
-                refuse(
-                    req,
-                    "route-up",
-                    up(req.tier),
-                    format!("{p}: cannot inline: {e}"),
-                )
+            let text = in_repo(repo, p).and_then(|f| read_text(&f, crate::bounded::STATE_MAX));
+            text.map_err(|e| {
+                let why = match e.kind() {
+                    io::ErrorKind::InvalidInput => e.to_string(),
+                    _ => format!("{p}: cannot inline: {e}"),
+                };
+                refuse(req, "route-up", up(req.tier), why)
             })
         };
         let code = fence(file, &read(file)?);
@@ -420,33 +409,16 @@ mod tests {
     }
 
     #[test]
-    fn goal_drops_title_and_rule_sentences() {
+    fn goal_drops_headings_and_nothing_else() {
         assert_eq!(goal(""), "");
-        assert_eq!(goal("# Title\nDo the thing."), "Do the thing.");
-        assert_eq!(
-            goal("Do the thing. The undo check must pass. More."),
-            "Do the thing. More."
-        );
-        assert_eq!(goal("No new dependencies. Add feature."), "Add feature.");
-        assert_eq!(goal("SMF block required. Real goal."), "Real goal.");
-        assert_eq!(goal("Update the readme. Add feature."), "Add feature.");
-    }
-
-    #[test]
-    fn goal_keeps_undo_as_a_goal_word() {
-        assert_eq!(goal("Fix the undo bug."), "Fix the undo bug.");
-    }
-
-    #[test]
-    fn goal_drops_undo_check_rule_sentence() {
-        assert_eq!(
-            goal("Add a parser. The undo check must pass. Handle errors."),
-            "Add a parser. Handle errors."
-        );
-        assert_eq!(
-            goal("Add a parser. The undo-check must pass. Handle errors."),
-            "Add a parser. Handle errors."
-        );
+        assert_eq!(goal("# Title\n\nDo the thing."), "Do the thing.");
+        for asked in [
+            "Update the readme. Add a feature.",
+            "Fix the parser in specs/. The undo check must pass.",
+            "#[test] functions need a name.",
+        ] {
+            assert_eq!(goal(&format!("## Title\n{asked}")), asked);
+        }
     }
 
     #[test]
@@ -478,17 +450,8 @@ mod tests {
         .unwrap()
     }
 
-    fn temp_repo(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "aeon-compile-{tag}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp_repo(tag: &str) -> crate::scratch::Scratch {
+        crate::scratch::test_dir(&format!("compile-{tag}"))
     }
 
     #[test]
@@ -512,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn compile_t1_keeps_rule_sentences_in_brief() {
+    fn compile_t1_keeps_every_sentence() {
         let t = mk_tags("feature", "file", "read", "new-test");
         let row = json!({});
         let req = Request {
@@ -644,7 +607,6 @@ mod tests {
         let err = compile(&req).unwrap_err();
         assert_eq!(err["refused"], true);
         assert!(err["reason"].as_str().unwrap().contains("leaves the repo"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -666,7 +628,6 @@ mod tests {
         let err = compile(&req).unwrap_err();
         assert_eq!(err["refused"], true);
         assert!(err["reason"].as_str().unwrap().contains("leaves the repo"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -687,7 +648,6 @@ mod tests {
         let err = compile(&req).unwrap_err();
         assert_eq!(err["refused"], true);
         assert!(err["reason"].as_str().unwrap().contains("cannot inline"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -713,7 +673,6 @@ mod tests {
         assert!(prompt.contains("fn t() {}"));
         assert!(prompt.contains("a.rs"));
         assert_eq!(out["tier"], "T2");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -737,7 +696,6 @@ mod tests {
         let prompt = out["prompt"].as_str().unwrap();
         assert!(prompt.contains("fn a() {}"));
         assert!(!prompt.contains("fn b() {}"));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -763,30 +721,31 @@ mod tests {
                 .unwrap()
                 .contains("(none named: add one beside the change)")
         );
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn compile_t2_goal_drops_rule_sentences() {
-        let dir = temp_repo("rules");
-        fs::write(dir.join("a.rs"), "fn a() {}\n").unwrap();
-        let t = mk_tags("feature", "file", "read", "new-test");
-        let row = json!({"files": ["a.rs"]});
-        let req = Request {
-            task: "T2",
-            row: &row,
-            brief: "Add a. The undo check must pass.",
-            tags: &t,
-            tier: Tier::T2,
-            level: Some(5),
-            repo: Some(&dir),
-            template: None,
-        };
-        let out = compile(&req).unwrap();
-        let prompt = out["prompt"].as_str().unwrap();
-        assert!(prompt.contains("Add a."));
-        assert!(!prompt.contains("The undo check must pass."));
-        let _ = fs::remove_dir_all(&dir);
+    fn a_file_is_read_only_inside_the_repo() {
+        let dir = temp_repo("inside");
+        let repo = dir.join("repo");
+        fs::create_dir_all(repo.join("src")).unwrap();
+        fs::write(repo.join("src/a..b.rs"), "ok").unwrap();
+        fs::write(dir.join("secret"), "no").unwrap();
+        let ok = in_repo(&repo, "./src/a..b.rs").unwrap();
+        assert_eq!(fs::read_to_string(ok).unwrap(), "ok");
+        let outside = dir.join("secret");
+        #[allow(unused_mut)]
+        let mut bad = vec![outside.to_str().unwrap(), "../secret", "src/../../secret"];
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, repo.join("link")).unwrap();
+            bad.push("link");
+        }
+        for name in bad {
+            let err = in_repo(&repo, name).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{name}");
+        }
+        let gone = in_repo(&repo, "gone").unwrap_err();
+        assert_eq!(gone.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]
@@ -807,6 +766,5 @@ mod tests {
         };
         let out = compile(&req).unwrap();
         assert_eq!(out["tier"], "T3");
-        let _ = fs::remove_dir_all(&dir);
     }
 }

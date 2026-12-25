@@ -154,7 +154,7 @@ pub fn aggregate(
     }
     let mut days = BTreeMap::<_, Vec<_>>::new();
     for ((date, agent), b) in buckets {
-        let rate = crate::agent_rate(rates, agent);
+        let rate = crate::names::rate(rates, agent);
         let known = rate.as_object().is_some_and(|o| !o.is_empty());
         let plan = rate["billing"] == "plan";
         let cost = if !known {

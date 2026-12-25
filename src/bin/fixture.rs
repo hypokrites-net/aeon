@@ -30,7 +30,7 @@ fn main() {
             println!("API error: insufficient_quota");
             println!("edited src/main.rs");
         }
-        // Signal integration tests (study items 10-15).
+        // For the signal integration tests, `run::os_tests`.
         Some("family") => family(args.next(), "root", Some("kid")),
         Some("kid") => family(args.next(), "kid", Some("grandkid")),
         Some("grandkid") => family(args.next(), "grandkid", None),

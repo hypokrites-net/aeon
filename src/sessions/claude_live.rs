@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The Claude Code sessions running now and the subagents inside them
-//! (T1604), from Claude's own metadata files:
+//! from Claude's own metadata files:
 //!
 //! - `sessions/<pid>.json`: one file per session process. Pids are reused,
 //!   so a file counts only when its process start is the live process's;
@@ -14,7 +14,10 @@
 //! newest record does not end its turn, and its log was written after the
 //! session's process started and within [`SILENT_S`]. Only the metadata
 //! fields named here are deserialized; message text, prompts and tool
-//! contents are skipped by the parser and never kept, shown or logged.
+//! contents are skipped by the parser and never kept, shown or logged; only
+//! [`super::words`] reads them, for the one row whose inspector is open.
+//! Of what a session sends its working subagent later, the task IDs alone
+//! are kept: they say what it works on now.
 use super::{
     claude_usage,
     turn::{Kinds, Turn, claude_tool},
@@ -35,6 +38,9 @@ type Time = DateTime<Utc>;
 /// A subagent log silent this long is not listed: a tool call may well be
 /// silent for ten minutes, an hour means nobody is writing any more.
 pub const SILENT_S: i64 = 3600;
+/// An agent that finished or fell silent is looked at again after so long,
+/// or once its metadata changed.
+const ASLEEP_S: i64 = 10;
 /// Logs up to this size are read whole once (then only what was added), so
 /// their tokens add up; larger ones are read from their tail.
 const WHOLE: u64 = 32 << 20;
@@ -61,6 +67,8 @@ pub struct Live {
     /// What its turn did; None when its log did not say.
     pub turn: Option<Turn>,
     pub agents: Vec<Subagent>,
+    /// Its own log.
+    pub log: Option<PathBuf>,
 }
 
 /// One active subagent of a session.
@@ -76,6 +84,12 @@ pub struct Subagent {
     pub wrote: Time,
     /// Fresh input and output so far.
     pub tokens: Option<(u64, u64)>,
+    /// The task its session gave it after the one it started with.
+    pub task: Option<String>,
+    /// The tasks in the last message of its session that named any, when
+    /// that did not say which one is its own now.
+    pub others: Vec<String>,
+    pub log: Option<PathBuf>,
 }
 
 // Values, not typed fields: one field that changed its type must not hide
@@ -128,7 +142,41 @@ struct Record {
     is_sidechain: Value,
     tool_ends_turn: Value,
     prompt_id: Value,
+    origin: Origin,
     message: Option<Message>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Origin {
+    kind: Value,
+}
+
+/// A record whose text is looked at for task IDs.
+#[derive(Deserialize)]
+struct Sent {
+    message: SentText,
+}
+
+#[derive(Deserialize)]
+struct SentText {
+    content: Value,
+}
+
+/// The task a message hands over: the first ID on the line behind `next
+/// task` or `new task`. Any other mention of a task may be about its
+/// neighbour.
+fn handed(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let mut at: Vec<_> = ["next task", "new task"]
+        .iter()
+        .flat_map(|w| lower.match_indices(w).map(|(i, w)| i + w.len()))
+        .collect();
+    at.sort_unstable();
+    at.into_iter().rev().find_map(|i| {
+        let line = text[i..].lines().next()?;
+        crate::task_id(line.get(..line.floor_char_boundary(60))?)
+    })
 }
 
 #[derive(Deserialize, Default)]
@@ -172,6 +220,9 @@ struct Log {
     /// The newest message's id and its usage, already in `tokens`: one
     /// message is written as several records with the same id.
     message: (Option<String>, (u64, u64)),
+    /// The task handed over last, and those the last message since named.
+    task: Option<String>,
+    others: Vec<String>,
 }
 
 impl Log {
@@ -215,10 +266,34 @@ impl Log {
         for line in bytes[..end].split(|&b| b == b'\n').skip(skip) {
             if let Ok(record) = serde_json::from_slice::<Record>(line) {
                 self.apply(&record, sidechain);
+                if sidechain && record.origin.kind == "coordinator" {
+                    self.told(line);
+                }
             }
         }
         self.offset += end as u64 + 1;
         Ok(())
+    }
+
+    /// What the session wrote to its subagent while that worked.
+    fn told(&mut self, line: &[u8]) {
+        let Ok(sent) = serde_json::from_slice::<Sent>(line) else {
+            return;
+        };
+        let content = sent.message.content;
+        let parts = content.as_array().into_iter().flatten();
+        let parts = parts.filter_map(|p| p["text"].as_str());
+        for text in content.as_str().into_iter().chain(parts) {
+            if let Some(id) = handed(text) {
+                self.task = Some(id);
+                continue;
+            }
+            // The last word counts: an earlier message is answered by it.
+            let ids = crate::recognition::task_ids(text);
+            if !ids.is_empty() {
+                self.others = ids;
+            }
+        }
     }
 
     fn apply(&mut self, r: &Record, sidechain: bool) {
@@ -300,6 +375,8 @@ pub struct Reader {
     logs: HashMap<PathBuf, Log>,
     metas: HashMap<PathBuf, ((SystemTime, u64), Meta)>,
     transcripts: HashMap<String, PathBuf>,
+    /// The agents not at work: when that was seen, and by which metadata.
+    asleep: HashMap<PathBuf, (Time, (SystemTime, u64))>,
 }
 
 impl Reader {
@@ -309,6 +386,7 @@ impl Reader {
             logs: HashMap::new(),
             metas: HashMap::new(),
             transcripts: HashMap::new(),
+            asleep: HashMap::new(),
         }
     }
 
@@ -355,7 +433,8 @@ impl Reader {
                 row.tokens = read.tokens();
                 row.turn = read.turn;
                 row.agents = self.subagents(&log.with_extension(""), row.began, now, &mut used);
-                used.insert(log);
+                used.insert(log.clone());
+                row.log = Some(log);
             }
             out.push(row);
         }
@@ -460,6 +539,14 @@ impl Reader {
             }
             let meta = self.metas[&path].1.clone();
             let log = dir.join(format!("agent-{id}.jsonl"));
+            // A session keeps every agent it ever had, up to thousands.
+            if let Some((at, of)) = self.asleep.get(&log)
+                && *of == key
+                && (0..ASLEEP_S).contains(&(now - *at).num_seconds())
+            {
+                continue;
+            }
+            self.asleep.insert(log.clone(), (now, key));
             let Ok(wrote) = fs::metadata(&log).and_then(|m| m.modified()) else {
                 continue;
             };
@@ -473,9 +560,10 @@ impl Reader {
             if began.is_some_and(|t| wrote < t) || (now - wrote).num_seconds() >= SILENT_S {
                 continue;
             }
+            self.asleep.remove(&log);
             let read = self.logs.entry(log.clone()).or_default();
             let _ = read.poll(&log, true);
-            used.insert(log);
+            used.insert(log.clone());
             if read.ended {
                 continue;
             }
@@ -488,6 +576,9 @@ impl Reader {
                 began: read.first,
                 wrote,
                 tokens: read.tokens(),
+                task: read.task.clone(),
+                others: read.others.clone(),
+                log: Some(log),
             });
         }
     }

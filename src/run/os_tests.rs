@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Signal integration tests, study items 10-15 (T1502). They start the
+//! Signal integration tests. They start the
 //! fixture binary (`src/bin/fixture.rs`) and nothing else: no agent CLI, no
 //! network beyond liminal-net's local transport. They never run in the
 //! normal suite; run them by hand:
@@ -8,9 +8,10 @@
 //! AEON_INTEGRATION=1 cargo test --lib run::os_tests -- --ignored --test-threads=1
 //! ```
 //!
-//! Item 16 (Ctrl+Break through a console helper) is exploratory and stays
-//! manual.
+//! Ctrl+Break through a console helper is only tried by hand.
 use super::*;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// Whether the opt-in is set; the tests return early without it.
@@ -33,15 +34,8 @@ fn fixture() -> PathBuf {
         .unwrap_or_else(|| panic!("build the fixture first: cargo build --bin fixture"))
 }
 
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "aeon-os-{name}-{}-{}",
-        std::process::id(),
-        supervise::generation()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch(name: &str) -> crate::scratch::Scratch {
+    crate::scratch::test_dir(&format!("os-{name}"))
 }
 
 /// The fixture started as `aeon run` starts an agent, in its tree.
@@ -98,7 +92,7 @@ mod linux {
         })
     }
 
-    fn family(name: &str) -> (PathBuf, Child, host::Tree, Vec<u32>) {
+    fn family(name: &str) -> (crate::scratch::Scratch, Child, host::Tree, Vec<u32>) {
         let dir = scratch(name);
         let (child, mut tree) = launch(name, &["family".as_ref(), dir.as_os_str()]);
         wait_for("three beats", || FAMILY.iter().all(|n| beat(&dir, n) > 0));
@@ -114,15 +108,15 @@ mod linux {
         wait_for("no survivor", || pids.iter().all(|p| !alive(*p)));
     }
 
-    /// Item 10: freeze, thaw, TERM and kill each reach the shell, its child
+    /// Freeze, thaw, TERM and kill each reach the shell, its child
     /// and a `setsid` grandchild; no survivor.
     #[test]
     #[ignore = "starts processes: AEON_INTEGRATION=1, run by hand"]
-    fn item10_every_control_reaches_a_setsid_grandchild() {
+    fn every_control_reaches_a_setsid_grandchild() {
         if !enabled() {
             return;
         }
-        let (dir, child, tree, pids) = family("item10");
+        let (dir, child, mut tree, pids) = family("item10");
         eprintln!("tree: {}", tree.label());
         let how = tree.pause().unwrap();
         thread::sleep(Duration::from_millis(400));
@@ -142,14 +136,13 @@ mod linux {
         tree.kill().unwrap();
         wait_for("KILL reaches all three", || pids.iter().all(|p| !alive(*p)));
         reap(child, tree, &pids);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Item 11: the wrapper's output closed early (EPIPE, SIGPIPE) does not
+    /// The wrapper's output closed early (EPIPE, SIGPIPE) does not
     /// signal the tree.
     #[test]
     #[ignore = "starts processes: AEON_INTEGRATION=1, run by hand"]
-    fn item11_a_closed_output_does_not_signal_the_tree() {
+    fn a_closed_output_does_not_signal_the_tree() {
         if !enabled() {
             return;
         }
@@ -169,14 +162,13 @@ mod linux {
         tree.kill().unwrap();
         reap(child, tree, &pids);
         drop(guard);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Item 13: the root's pid is pinned from spawn; after it ended, a kill
+    /// The root's pid is pinned from spawn; after it ended, a kill
     /// through the pin reaches nothing, whatever now holds the number.
     #[test]
     #[ignore = "starts processes: AEON_INTEGRATION=1, run by hand"]
-    fn item13_a_reused_root_pid_is_never_signalled() {
+    fn a_reused_root_pid_is_never_signalled() {
         if !enabled() {
             return;
         }
@@ -205,11 +197,11 @@ mod linux {
     }
 }
 
-/// Item 12: a burst of 50 USR1 to the run object; every one accepted is
+/// A burst of 50 USR1 to the run object; every one accepted is
 /// one fire and one `written` row. Runs on every OS.
 #[test]
 #[ignore = "integration: AEON_INTEGRATION=1, run by hand"]
-fn item12_a_burst_of_usr1_is_one_row_each() {
+fn a_burst_of_usr1_is_one_row_each() {
     if !enabled() {
         return;
     }
@@ -269,11 +261,11 @@ mod windows {
         tree.sample().unwrap().cpu_ms
     }
 
-    /// Item 14: a fixture that keeps starting threads, in the job: suspended
+    /// A fixture that keeps starting threads, in the job: suspended
     /// its CPU time stands still, resumed it moves; kill empties the job.
     #[test]
     #[ignore = "starts processes: AEON_INTEGRATION=1, run by hand"]
-    fn item14_suspend_resume_and_kill_the_job() {
+    fn suspend_resume_and_kill_the_job() {
         if !enabled() {
             return;
         }
@@ -303,17 +295,21 @@ mod windows {
 
     fn shutdown_of(args: &[&std::ffi::OsStr], name: &str) -> (String, Duration) {
         let dir = scratch(name);
-        let (mut child, mut tree) = launch(name, args);
+        let (child, tree) = launch(name, args);
+        let mut live = Live {
+            child,
+            tree,
+            seen: BTreeMap::new(),
+            copies: Vec::new(),
+            exit: None,
+        };
         thread::sleep(Duration::from_millis(500));
         let path = dir.join("actions.jsonl");
         let mut actions = log::ActionLog::create(&path, name).unwrap();
         let start = Instant::now();
         // The clock runs 15 times fast: the 30 s grace takes 2 s.
-        stream::shutdown(
-            &mut OwnedTree {
-                tree: &mut tree,
-                child: &mut child,
-            },
+        supervise::shutdown(
+            &mut live,
             &mut actions,
             Some("test"),
             || start.elapsed() * 15,
@@ -329,17 +325,15 @@ mod windows {
             .find(|v| v["type"] == "stop")
             .and_then(|v| v["outcome"].as_str().map(String::from))
             .unwrap_or_default();
-        let _ = child.wait();
-        drop(tree);
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = live.child.wait();
         (outcome, took)
     }
 
-    /// Item 15: a fixture that polls `AEON_STOP_FILE` exits inside the
+    /// A fixture that polls `AEON_STOP_FILE` exits inside the
     /// grace; one that does not is killed at the grace.
     #[test]
     #[ignore = "starts processes: AEON_INTEGRATION=1, run by hand"]
-    fn item15_the_stop_file_and_the_grace() {
+    fn the_stop_file_and_the_grace() {
         if !enabled() {
             return;
         }

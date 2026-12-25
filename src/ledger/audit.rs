@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! `aeon ledger audit` and `aeon ledger nightly` (A1-LEDGER operations, T577).
+//! `aeon ledger audit` and `aeon ledger nightly`.
 //!
-//! The audit is planning's tools/survival-audit.py ported unchanged. It compares
-//! the survival rows of a new records.db with last night's copy and flags, one
-//! line each:
+//! The audit compares the survival rows of a new records.db with last night's
+//! copy and flags, one line each:
 //! - `rise`: a (commit, check date) whose alive count went up since the old copy;
 //! - `drop`: a commit losing more than half its alive lines between consecutive
 //!   checks (day 0 -> 7 -> 30 -> 90) in the new database;
 //! - `unresolved`: a landing with a commit id but no survival row whose
-//!   resolution `ledger survival` attempted and failed (survival_attempt, T604).
+//!   resolution `ledger survival` attempted and failed (survival_attempt).
 //!
 //! A landing with no survival row that survival never reached (a budget-stopped
 //! run) is not a flag: it is counted as `pending: N` before the RESULT line.
 //!
 //! The nightly run keeps last night's database as prev.db, then builds (survival
-//! rows carried over, T573), runs survival under its time budget (T602), audits
-//! and archives (T576), writing logs/ledger-survival/DAY/ and ending with
-//! `RESULT: OK|FLAGS n`.
+//! rows carried over), runs survival under its time budget, audits and archives,
+//! writing logs/ledger-survival/DAY/ and ending with `RESULT: OK|FLAGS n`.
+use crate::wrong_line;
 use chrono::NaiveDate;
 use rusqlite::{Connection, OpenFlags};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -149,11 +149,14 @@ pub fn audit(new_db: &Path, prev_db: Option<&Path>) -> Result<Vec<String>, Strin
 }
 
 /// The audit's printed lines: the flags, `pending: N` when landings are not
-/// reached yet (not a flag), then `RESULT: OK` or `RESULT: FLAGS n`.
-pub fn result_lines(flags: &[String], pending: usize) -> Vec<String> {
+/// reached yet and `no agent: N` when records name none (neither is a flag), then `RESULT: OK` or `RESULT: FLAGS n`.
+pub fn result_lines(flags: &[String], pending: usize, nameless: usize) -> Vec<String> {
     let mut out = flags.to_vec();
     if pending > 0 {
         out.push(format!("pending: {pending}"));
+    }
+    if nameless > 0 {
+        out.push(format!("no agent: {nameless}"));
     }
     out.push(if flags.is_empty() {
         "RESULT: OK".into()
@@ -186,11 +189,21 @@ pub fn nightly(n: &Nightly) -> Result<String, String> {
     if db.is_file() && !prev.is_file() {
         fs::copy(&db, &prev).map_err(|e| format!("prev.db: {e}"))?;
     }
+    // Those of the nights before have been compared; their results stay.
+    let nights = fs::read_dir(root.join("logs/ledger-survival"));
+    for night in nights.into_iter().flatten().flatten() {
+        let name = night.file_name();
+        let date = name.to_str().and_then(|n| n.parse::<NaiveDate>().ok());
+        if date.is_some_and(|date| date < n.day) {
+            // One that is held open goes next night.
+            let _ = fs::remove_file(night.path().join("prev.db"));
+        }
+    }
     let write = |name: &str, text: &str| {
         fs::write(log.join(name), text).map_err(|e| format!("{rel}/{name}: {e}"))
     };
     let mut out = String::new();
-    // b. rebuild; survival rows and landing splits are carried over (T573).
+    // b. rebuild; survival rows and landing splits are carried over.
     let (s, c) = super::cost::build(root).map_err(|e| format!("build: {e}"))?;
     let line = format!(
         "records.db: {} records, {} rows, {} skips, ${:.2} total",
@@ -201,7 +214,7 @@ pub fn nightly(n: &Nightly) -> Result<String, String> {
     );
     write("build.log", &format!("{line}\n"))?;
     out.push_str(&format!("build: {line}\n"));
-    // c. survival, incremental, under the time budget (T602).
+    // c. survival, incremental, under the time budget.
     let opts = super::survival::Options {
         budget: n.budget,
         progress: n.progress,
@@ -222,7 +235,8 @@ pub fn nightly(n: &Nightly) -> Result<String, String> {
     let prev_db = prev.is_file().then_some(prev.as_path());
     let flags = audit(&db, prev_db).map_err(|e| format!("audit: {e}"))?;
     let waiting = pending(&db).map_err(|e| format!("audit: {e}"))?;
-    let lines = result_lines(&flags, waiting);
+    let nameless = crate::strike::Strikes::load(root)?.nameless();
+    let lines = result_lines(&flags, waiting, nameless);
     write("audit.txt", &(lines.join("\n") + "\n"))?;
     // e. archive closed ledger files and old log days.
     let o = super::archive::Options {
@@ -241,6 +255,9 @@ pub fn nightly(n: &Nightly) -> Result<String, String> {
     }
     if waiting > 0 {
         out.push_str(&format!("pending: {waiting}\n"));
+    }
+    if nameless > 0 {
+        out.push_str(&format!("no agent: {nameless}\n"));
     }
     out.push_str(lines.last().map_or("", String::as_str));
     out.push('\n');
@@ -264,119 +281,89 @@ pub fn repos_under(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
-const AUDIT: &str = "expected ledger audit [--root DIR] [--prev DB] [--out FILE]";
-const NIGHTLY: &str = "expected ledger nightly [--root DIR] [--repo DIR]... [--repos-under DIR]... [--budget SECS] [--older-than DAYS]";
-
-fn now() -> Result<(NaiveDate, String), String> {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_secs() as i64;
-    let t = chrono::DateTime::from_timestamp(secs, 0).ok_or("clock out of range")?;
-    Ok((t.date_naive(), t.format("%Y-%m-%dT%H:%M:%SZ").to_string()))
-}
-
-/// Parse `ledger nightly` flags (after the subcommand): defaults root `.`,
+/// Parse `ledger nightly` flags (after the subcommand): defaults the state dir,
 /// budget [`super::survival::DEFAULT_BUDGET_SECS`], older-than 14, today (UTC).
-pub fn parse_nightly(args: &[OsString]) -> Result<Nightly, (String, i32)> {
-    let bad = || (format!("{NIGHTLY}\n"), 2);
+pub fn parse_nightly(args: &[OsString]) -> io::Result<Nightly> {
     let mut it = args.iter().map(|a| a.to_string_lossy().into_owned());
     let mut root = crate::store::default_root();
     let (mut repos, mut budget, mut older) =
         (Vec::new(), super::survival::DEFAULT_BUDGET_SECS, 14i64);
     while let Some(flag) = it.next() {
-        let v = it.next().ok_or_else(bad)?;
+        let v = it.next().ok_or_else(wrong_line)?;
         match flag.as_str() {
             "--root" => root = v.into(),
             "--repo" => repos.push(PathBuf::from(v)),
             "--repos-under" => repos.extend(repos_under(Path::new(&v))),
-            "--budget" => budget = v.parse().map_err(|_| bad())?,
-            "--older-than" => older = v.parse().ok().filter(|d| *d >= 0).ok_or_else(bad)?,
-            _ => return Err(bad()),
+            "--budget" => budget = v.parse().map_err(|_| wrong_line())?,
+            "--older-than" => older = v.parse().ok().filter(|d| *d >= 0).ok_or_else(wrong_line)?,
+            _ => return Err(wrong_line()),
         }
     }
-    let (day, archived_at) = now().map_err(|e| (format!("RESULT: ERROR {e}\n"), 1))?;
+    let now = crate::clock::now();
     Ok(Nightly {
         root,
         repos,
         budget: Some(Duration::from_secs(budget)),
         older_than: older,
-        day,
-        archived_at,
+        day: now.date_naive(),
+        archived_at: crate::clock::seconds(now),
         progress: true,
     })
 }
 
-/// `aeon ledger audit|nightly ARGS`: (stdout text, exit code). `args[0]` is the subcommand.
-/// Usage errors exit 2; a failed step prints `RESULT: ERROR ...` and exits 1.
-pub fn cli(args: &[OsString]) -> (String, i32) {
-    let sub = args.first().and_then(|a| a.to_str()).unwrap_or("");
-    if sub == "nightly" {
-        return match parse_nightly(&args[1..]) {
-            Err(e) => e,
-            Ok(n) => match nightly(&n) {
+/// `aeon ledger audit|nightly ARGS`: what to print and the exit code. A failed
+/// step prints `RESULT: ERROR ...` and ends with 1. `args[0]` is the action.
+pub fn cli(args: &[OsString]) -> io::Result<(String, i32)> {
+    let (action, args) = args.split_first().ok_or_else(wrong_line)?;
+    match action.to_str() {
+        Some("audit") => {}
+        Some("nightly") => {
+            return Ok(match nightly(&parse_nightly(args)?) {
                 Ok(text) => (text, 0),
                 Err(e) => (format!("RESULT: ERROR {e}\n"), 1),
-            },
-        };
+            });
+        }
+        _ => return Err(wrong_line()),
     }
-    if sub != "audit" {
-        return (format!("{AUDIT}\n{NIGHTLY}\n"), 2);
-    }
-    let mut it = args
-        .iter()
-        .skip(1)
-        .map(|a| a.to_string_lossy().into_owned());
+    let mut it = args.iter();
     let (mut root, mut prev, mut out) = (crate::store::default_root(), None, None);
     while let Some(flag) = it.next() {
-        let Some(v) = it.next() else {
-            return (format!("{AUDIT}\n"), 2);
-        };
-        match flag.as_str() {
-            "--root" => root = v.into(),
-            "--prev" => prev = Some(PathBuf::from(v)),
-            "--out" => out = Some(PathBuf::from(v)),
-            _ => return (format!("{AUDIT}\n"), 2),
+        let path = PathBuf::from(it.next().ok_or_else(wrong_line)?);
+        match flag.to_str() {
+            Some("--root") => root = path,
+            Some("--prev") => prev = Some(path),
+            Some("--out") => out = Some(path),
+            _ => return Err(wrong_line()),
         }
     }
     let db = crate::store::ledger_db(&root);
-    match audit(&db, prev.as_deref()).and_then(|f| Ok((f, pending(&db)?))) {
-        Ok((flags, waiting)) => {
-            let text = result_lines(&flags, waiting).join("\n") + "\n";
+    let read = || {
+        let flags = audit(&db, prev.as_deref())?;
+        let nameless = crate::strike::Strikes::load(&root)?.nameless();
+        Ok((flags, pending(&db)?, nameless))
+    };
+    Ok(match read() {
+        Ok((flags, waiting, nameless)) => {
+            let text = result_lines(&flags, waiting, nameless).join("\n") + "\n";
             if let Some(f) = out
                 && let Err(e) = fs::write(&f, &text)
             {
-                return (format!("RESULT: ERROR {}: {e}\n", f.display()), 1);
+                return Ok((format!("RESULT: ERROR {}: {e}\n", f.display()), 1));
             }
             (text, 0)
         }
-        Err(e) => (format!("RESULT: ERROR audit: {e}\n"), 1),
-    }
+        Err::<_, String>(e) => (format!("RESULT: ERROR audit: {e}\n"), 1),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
-    struct Scratch(PathBuf);
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    struct Scratch(crate::scratch::Scratch);
 
     fn scratch(tag: &str) -> Scratch {
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("audit-{tag}-{nanos}-{n}"));
-        fs::create_dir_all(&dir).unwrap();
-        Scratch(dir)
+        Scratch(crate::scratch::test_dir(&format!("audit-{tag}")))
     }
 
     fn db(path: &Path, sql: &str) {
@@ -398,19 +385,19 @@ mod tests {
 
     #[test]
     fn result_lines_ok_when_no_flags_and_no_pending() {
-        assert_eq!(result_lines(&[], 0), vec!["RESULT: OK"]);
+        assert_eq!(result_lines(&[], 0, 0), vec!["RESULT: OK"]);
     }
 
     #[test]
     fn result_lines_pending_without_flags() {
-        assert_eq!(result_lines(&[], 3), vec!["pending: 3", "RESULT: OK"]);
+        assert_eq!(result_lines(&[], 3, 0), vec!["pending: 3", "RESULT: OK"]);
     }
 
     #[test]
     fn result_lines_flags_counted() {
         let flags = vec!["rise: a".to_string(), "drop: b".to_string()];
         assert_eq!(
-            result_lines(&flags, 0),
+            result_lines(&flags, 0, 0),
             vec!["rise: a", "drop: b", "RESULT: FLAGS 2"]
         );
     }
@@ -419,7 +406,7 @@ mod tests {
     fn result_lines_flags_and_pending() {
         let flags = vec!["unresolved: r commit c".to_string()];
         assert_eq!(
-            result_lines(&flags, 5),
+            result_lines(&flags, 5, 0),
             vec!["unresolved: r commit c", "pending: 5", "RESULT: FLAGS 1"]
         );
     }
@@ -463,28 +450,21 @@ mod tests {
     }
 
     #[test]
-    fn parse_nightly_rejects_unknown_flag() {
-        let (msg, code) = parse_nightly(&os(&["--nope", "x"])).unwrap_err();
-        assert_eq!(code, 2);
-        assert!(msg.contains("expected ledger nightly"));
-    }
-
-    #[test]
-    fn parse_nightly_rejects_missing_value() {
-        let (_, code) = parse_nightly(&os(&["--root"])).unwrap_err();
-        assert_eq!(code, 2);
-    }
-
-    #[test]
-    fn parse_nightly_rejects_negative_older_than() {
-        let (_, code) = parse_nightly(&os(&["--older-than", "-1"])).unwrap_err();
-        assert_eq!(code, 2);
-    }
-
-    #[test]
-    fn parse_nightly_rejects_bad_budget() {
-        let (_, code) = parse_nightly(&os(&["--budget", "abc"])).unwrap_err();
-        assert_eq!(code, 2);
+    fn a_wrong_command_line_is_said_to_be_one() {
+        for line in [
+            "nightly --nope x",
+            "nightly --root",
+            "nightly --older-than -1",
+            "nightly --budget abc",
+            "audit --nope x",
+            "audit --root",
+            "other",
+            "",
+        ] {
+            let words: Vec<_> = line.split_whitespace().collect();
+            let why = cli(&os(&words)).unwrap_err();
+            assert_eq!(why.to_string(), crate::WRONG_WORDS, "{line}");
+        }
     }
 
     // --- repos_under ---
@@ -515,28 +495,6 @@ mod tests {
     // --- cli ---
 
     #[test]
-    fn cli_unknown_subcommand_prints_usage() {
-        let (text, code) = cli(&os(&["bogus"]));
-        assert_eq!(code, 2);
-        assert!(text.contains("expected ledger audit"));
-        assert!(text.contains("expected ledger nightly"));
-    }
-
-    #[test]
-    fn cli_empty_args_prints_usage() {
-        let (text, code) = cli(&[]);
-        assert_eq!(code, 2);
-        assert!(text.contains("expected ledger audit"));
-    }
-
-    #[test]
-    fn cli_nightly_bad_args() {
-        let (text, code) = cli(&os(&["nightly", "--bogus", "x"]));
-        assert_eq!(code, 2);
-        assert!(text.contains("expected ledger nightly"));
-    }
-
-    #[test]
     fn cli_audit_prints_result() {
         let s = scratch("cli-audit");
         db(&crate::store::ledger_db(&s.0), SCHEMA);
@@ -546,7 +504,7 @@ mod tests {
             OsString::from("--root"),
             OsString::from(root),
         ];
-        let (text, code) = cli(&args);
+        let (text, code) = cli(&args).unwrap();
         assert_eq!(code, 0);
         assert_eq!(text, "RESULT: OK\n");
     }
@@ -809,7 +767,7 @@ mod tests {
         assert_eq!(pending(&path).unwrap(), 2);
         let flags = audit(&path, None).unwrap();
         assert_eq!(
-            result_lines(&flags, 2),
+            result_lines(&flags, 2, 0),
             [
                 "unresolved: w commit d",
                 "unresolved: z commit a",
@@ -817,6 +775,26 @@ mod tests {
                 "RESULT: FLAGS 2",
             ]
         );
+    }
+
+    #[test]
+    fn runs_whose_records_name_no_agent_are_one_line() {
+        let s = scratch("nameless");
+        db(&crate::store::ledger_db(&s.0), SCHEMA);
+        let dir = crate::store::ledger_dir(&s.0);
+        fs::create_dir_all(&dir).unwrap();
+        let run = |id: &str, agent: &str| {
+            format!("{{\"event\":\"verdict\",\"run_id\":\"{id}\",\"agent\":{agent}}}\n")
+        };
+        let text = run("a", "null") + &run("a", "null") + &run("b", "\" \"") + &run("c", "\"X\"");
+        fs::write(crate::store::records_file(&s.0), text).unwrap();
+        let mut args = os(&["audit", "--root"]);
+        args.push(s.0.clone().into_os_string());
+        assert_eq!(cli(&args).unwrap(), ("no agent: 2\nRESULT: OK\n".into(), 0));
+        fs::remove_file(crate::store::ledger_db(&s.0)).unwrap();
+        let mut n = parse_nightly(&os(&["--budget", "0"])).unwrap();
+        n.root = s.0.clone();
+        assert!(nightly(&n).unwrap().ends_with("no agent: 2\nRESULT: OK\n"));
     }
 
     #[test]
@@ -845,7 +823,13 @@ mod tests {
             "CREATE TABLE marker (id INTEGER)",
         );
         nightly(&n).unwrap();
-        assert_eq!(fs::read(prev).unwrap(), first);
+        assert_eq!(fs::read(&prev).unwrap(), first);
+        // The next night needs no copy but its own.
+        n.day = NaiveDate::from_ymd_opt(2024, 3, 1).unwrap();
+        nightly(&n).unwrap();
+        assert!(!prev.exists());
+        assert!(log.join("audit.txt").is_file());
+        assert!(log.with_file_name("2024-03-01").join("prev.db").is_file());
     }
 
     #[test]
@@ -863,10 +847,7 @@ mod tests {
             ("--budget", "18446744073709551616"),
             ("--older-than", "9223372036854775808"),
         ] {
-            assert_eq!(
-                cli(&os(&["nightly", flag, value])),
-                (format!("{NIGHTLY}\n"), 2)
-            );
+            assert!(cli(&os(&["nightly", flag, value])).is_err());
         }
     }
 
@@ -897,12 +878,12 @@ mod tests {
             out.to_str().unwrap(),
         ]);
         let expected = "rise: abc check 2026-01-01 alive None -> 9\ndrop: abc day 0 -> 7 alive 9 -> 4\nRESULT: FLAGS 2\n";
-        assert_eq!(cli(&args), (expected.into(), 0));
+        assert_eq!(cli(&args).unwrap(), (expected.into(), 0));
         assert_eq!(fs::read_to_string(out).unwrap(), expected);
         args.pop();
-        assert_eq!(cli(&args), (format!("{AUDIT}\n"), 2));
+        assert!(cli(&args).is_err());
         args.push(s.0.clone().into_os_string());
-        let (message, code) = cli(&args);
+        let (message, code) = cli(&args).unwrap();
         assert_eq!(code, 1);
         assert!(message.starts_with(&format!("RESULT: ERROR {}:", s.0.display())));
     }

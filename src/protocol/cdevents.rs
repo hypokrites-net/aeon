@@ -73,6 +73,10 @@ pub struct Detail {
     pub reason: Option<String>,
     /// The change artifact's fields (branch, base, commit, lines, files).
     pub change: Option<Value>,
+    /// Who reviewed it (`liminal.reviewer`): a name, and no more than that.
+    pub reviewer: Option<String>,
+    /// change.merged: when it landed (`liminal.at`), where that is said later.
+    pub at: Option<String>,
 }
 
 /// Check a stage event's detail against its type.
@@ -91,6 +95,22 @@ pub fn check(kind: &str, detail: &Detail) -> Result<(), String> {
         }
     } else if detail.outcome.is_some() {
         return Err("--outcome is only for testcaserun.finished".into());
+    }
+    let judged = [
+        CHANGE_REVIEWED,
+        CHANGE_MERGED,
+        CHANGE_ABANDONED,
+        TEST_FINISHED,
+    ];
+    if detail.reviewer.is_some() && !judged.contains(&kind) {
+        return Err(
+            "--reviewer is only for change.reviewed, change.merged, change.abandoned \
+             and testcaserun.finished"
+                .into(),
+        );
+    }
+    if detail.at.is_some() && kind != CHANGE_MERGED {
+        return Err("--at is only for change.merged".into());
     }
     if kind == CHANGE_ABANDONED
         && !detail
@@ -149,6 +169,14 @@ pub fn body(
     }
     if let Some(change) = &detail.change {
         custom.insert("liminal.change".into(), change.clone());
+    }
+    for (key, said) in [
+        ("liminal.reviewer", &detail.reviewer),
+        ("liminal.at", &detail.at),
+    ] {
+        if let Some(said) = said {
+            custom.insert(key.into(), said.clone().into());
+        }
     }
     let mut body = json!({
         "context": {

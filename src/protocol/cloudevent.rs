@@ -2,7 +2,8 @@
 //! CloudEvents 1.0 structured JSON, with Aeon's routing extensions.
 use serde_json::{Value, json};
 
-/// The routing extension values of one run (`lmtask` ... `lmrun`).
+/// The routing extension values of one run (`lmtask` ... `lmrun`), and its
+/// name (`lmtitle`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Route {
     pub task: String,
@@ -11,6 +12,8 @@ pub struct Route {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub run: Option<String>,
+    /// What the run is called.
+    pub title: Option<String>,
 }
 
 impl Route {
@@ -49,6 +52,7 @@ pub fn envelope(
         ("lmmodel", &route.model),
         ("lmeffort", &route.effort),
         ("lmrun", &route.run),
+        ("lmtitle", &route.title),
     ] {
         if let Some(v) = value.as_deref().filter(|v| !v.is_empty()) {
             event[name] = v.into();

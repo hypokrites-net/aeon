@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-PROMPT task tags: the prompt class of a queue row. Set by
+//! Task tags: the prompt class of a queue row. Set by
 //! `aeon queue tag`, else inferred from the row's files and its brief's
 //! words and marked `inferred`. Unknown values are rejected.
 

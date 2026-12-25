@@ -15,6 +15,8 @@ pub fn grade(t: &Value, a: &Value) -> io::Result<Value> {
     let gold = &t["gold"];
     let mut score = json!({"kind":kind});
     let pass = match kind {
+        "natural-plan" => plans::passes(t,a),
+        "accessibility-fix" => pages::passes(t,a),
         "external-tests" => return Ok(json!({"kind":kind,"status":"ungradable-here","pass":null})),
         "tests" => tests(
             a["after"] == true,

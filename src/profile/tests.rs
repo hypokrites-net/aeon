@@ -1,14 +1,7 @@
 use super::*;
-use std::sync::atomic::{AtomicU32, Ordering};
 
-fn tmp() -> PathBuf {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "aeon-profile-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = fs::remove_dir_all(&d);
+fn tmp() -> crate::scratch::Scratch {
+    let d = crate::scratch::test_dir("profile");
     fs::create_dir_all(crate::store::ledger_dir(&d)).unwrap();
     d
 }
@@ -33,7 +26,7 @@ fn run(id: &str, agent: &str, task: &str, landed: bool, extra: &str) -> String {
     s
 }
 
-fn fixture() -> PathBuf {
+fn fixture() -> crate::scratch::Scratch {
     let d = tmp();
     let mut l = String::new();
     for i in 0..6 {
@@ -56,7 +49,6 @@ fn inputs(d: &Path) -> Inputs {
     Inputs {
         ledger: crate::store::ledger_dir(d),
         benchmarks: crate::store::benchmarks(d),
-        bench: crate::store::bench(d),
     }
 }
 
@@ -115,8 +107,6 @@ fn ledger_layer_scores_skills_and_ranks() {
     assert_eq!(v["routing"]["approved"], false);
     assert_eq!(v["routing"]["prefer"]["parsing"][0], "A·m-A");
     assert_eq!(v["routing"]["prefer"]["parsing"][1], "B·m-B");
-    // Layers 1 and 2 have no data in this fixture.
-    assert_eq!(ps[0]["bench"]["note"], "no data yet");
     assert_eq!(ps[0]["published"], json!({}));
 }
 
@@ -160,7 +150,7 @@ fn save(b: &Path, source: &str, date: &str, url: &str, body: &str) {
 fn published_layer_matches_exact_ids_only() {
     let d = fixture();
     let b = crate::store::benchmarks(&d);
-    for s in ["aider", "terminal_bench", "swebench", "metr"] {
+    for s in ["aider", "terminal_bench", "metr"] {
         fs::create_dir_all(b.join(s)).unwrap();
     }
     let aider = "- dirname: x\n  model: m-a\n  pass_rate_2: 61.5\n\n- dirname: y\n  model: m-a-pro\n  pass_rate_2: 90.0\n";
@@ -174,23 +164,18 @@ fn published_layer_matches_exact_ids_only() {
     let market = crate::store::market_data(&d).join("2026-12-17");
     fs::create_dir_all(&market).unwrap();
     fs::write(market.join("coding.json"), coding().to_string()).unwrap();
-    fs::write(
-        b.join("swebench/2026-12-17.json"),
-        json!({"rates": {}}).to_string(),
-    )
-    .unwrap();
     let v = build(&inputs(&d), Some("A")).unwrap();
     let p = &v["profiles"][0]["published"];
     assert_eq!(p["aider_polyglot"]["results"]["overall"], 0.615);
     assert_eq!(p["terminal_bench"]["results"]["overall"], 0.5);
-    assert_eq!(p["swebench_verified"]["note"], "no data yet");
     assert_eq!(bare_model("openrouter/z-ai/glm-5.3:free"), "glm-5.3");
     assert_eq!(layer1(&b, "", &coding()), json!({}));
 }
 
 #[test]
 fn published_categories_and_horizon_keep_independent_counts_and_dates() {
-    let b = crate::store::benchmarks(tmp());
+    let d = tmp();
+    let b = crate::store::benchmarks(&d);
     assert_eq!(layer1(&b, "m-a", &coding()), json!({}));
     save(
         &b,
@@ -279,24 +264,6 @@ fn published_pins_agent_and_reads_one_percent() {
 }
 
 #[test]
-fn bench_layer_tallies_skill_tags() {
-    let d = fixture();
-    fs::create_dir_all(crate::store::bench(&d)).unwrap();
-    let line = |p: bool| {
-        format!(
-            "{{\"agent\":\"A\",\"model\":\"m-A\",\"skills\":[\"refactor\"],\"size\":\"s\",\"pass\":{p}}}\n"
-        )
-    };
-    let l: String = (0..5).map(|i| line(i < 4)).collect();
-    fs::create_dir_all(crate::store::bench(&d)).unwrap();
-    fs::write(crate::store::bench(&d).join("r.jsonl"), l).unwrap();
-    let v = build(&inputs(&d), Some("A")).unwrap();
-    let r = &v["profiles"][0]["bench"]["skills"]["refactor"];
-    assert_eq!(r["n"], 5);
-    assert_eq!(r["score"], 0.8);
-}
-
-#[test]
 fn execute_writes_routing_and_brief() {
     let d = fixture();
     let (r, b) = (d.join("routing.json"), d.join("brief.json"));
@@ -311,13 +278,8 @@ fn execute_writes_routing_and_brief() {
     ])
     .unwrap();
     assert!(out.contains("\"profiles\""));
-    let mut rv: Value = serde_json::from_slice(&fs::read(r).unwrap()).unwrap();
+    let rv: Value = serde_json::from_slice(&fs::read(r).unwrap()).unwrap();
     assert_eq!(rv["approved"], false);
-    assert!(approved_preferences(&rv, "parsing").is_empty());
-    rv["approved"] = json!("true");
-    assert!(approved_preferences(&rv, "parsing").is_empty());
-    rv["approved"] = json!(true);
-    assert_eq!(approved_preferences(&rv, "parsing"), ["A·m-A", "B·m-B"]);
     let bv: Value = serde_json::from_slice(&fs::read(b).unwrap()).unwrap();
     assert_eq!(bv["title"], "Profiles");
     assert!(execute(vec![]).is_err());
@@ -404,6 +366,23 @@ fn config_routing_prefers_the_cheapest_configuration_that_meets_the_setpoint() {
         &serde_json::json!(["Codex|m|low|default", "Codex|m|high|default"])
     );
     assert_eq!(r["approved"], false);
+    // Runs of unknown cost, as under a subscription, are ranked too: after the
+    // known ones, the surest first, and real work still goes before a test.
+    for (agent, k) in [("Fair", 36), ("Good", 40)] {
+        let mut runs = mk(agent, "low", 40, k, 0.0, "real");
+        runs.iter_mut().for_each(|o| o["usd"] = Value::Null);
+        o.extend(runs);
+    }
+    let real = |o: &[Value]| {
+        let r = config_routing(&config_profile(o), 0.7);
+        r["prefer"]["rust/layout/small"].clone()
+    };
+    let (fair, good) = ("Fair|m|low|default", "Good|m|low|default");
+    let want = serde_json::json!({"layer": "real", "order": [good, fair]});
+    assert_eq!(real(&o), want);
+    o.extend(mk("Paid", "low", 40, 35, 9.0, "real"));
+    let want = serde_json::json!(["Paid|m|low|default", good, fair]);
+    assert_eq!(real(&o)["order"], want);
 }
 
 #[test]
@@ -436,7 +415,7 @@ fn config_profiles_are_fed_from_the_ledger_and_calibration_results() {
     assert_eq!(c["failures"]["empty"], 1);
     assert!((c["minutes_per_pass"].as_f64().unwrap() - 2.4).abs() < 1e-9);
     // Calibration results: a separate layer.
-    let dir = std::env::temp_dir().join(format!("cfgprof-{}", std::process::id()));
+    let dir = crate::scratch::test_dir("cfgprof");
     std::fs::create_dir_all(dir.join("bench-1")).unwrap();
     std::fs::write(
         dir.join("bench-1/result.json"),
@@ -447,7 +426,7 @@ fn config_profiles_are_fed_from_the_ledger_and_calibration_results() {
         .to_string(),
     )
     .unwrap();
-    let cal = calibration_outcomes(&dir);
+    let cal = calibration_judged(&dir, &Strikes::default()).0;
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(
         !cal.is_empty()
@@ -464,8 +443,7 @@ fn config_profiles_are_fed_from_the_ledger_and_calibration_results() {
 
 #[test]
 fn calibration_outcomes_skip_void_and_older_harnesses_and_count_each_attempt_once() {
-    let dir = std::env::temp_dir().join(format!("cfgfp-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = crate::scratch::test_dir("cfgfp");
     let write = |name: &str, doc: Value| {
         std::fs::create_dir_all(dir.join(name)).unwrap();
         std::fs::write(dir.join(name).join("result.json"), doc.to_string()).unwrap();
@@ -495,7 +473,7 @@ fn calibration_outcomes_skip_void_and_older_harnesses_and_count_each_attempt_onc
     let mut v = doc(4, "diff", vec![attempt("v1", false)]);
     v["void"] = json!("test command broken");
     write("void", v);
-    let cal = calibration_outcomes(&dir);
+    let cal = calibration_judged(&dir, &Strikes::default()).0;
     std::fs::remove_dir_all(&dir).unwrap();
     let first = cal[0]["task_type"].clone();
     let one: Vec<_> = cal.iter().filter(|o| o["task_type"] == first).collect();
@@ -505,4 +483,59 @@ fn calibration_outcomes_skip_void_and_older_harnesses_and_count_each_attempt_onc
         "n0 from the earlier build, n1 once and n2: {cal:?}"
     );
     assert!(one.iter().all(|o| o["pass"] == true), "{cal:?}");
+}
+
+#[test]
+fn costs_and_times_count_under_both_names_and_a_missing_one_is_no_zero() {
+    let d = tmp();
+    let write = |end: &dyn Fn(usize) -> Value| {
+        let mut l = String::new();
+        for i in 0..6 {
+            let mut e = json!({"event":"end","run_id":format!("r{i}"),"agent":"A","model":"m",
+                "branch":"parser"});
+            e.as_object_mut()
+                .unwrap()
+                .extend(end(i).as_object().unwrap().clone());
+            l += &format!(
+                "{e}\n{}\n",
+                json!({"event":"outcome","run_id":e["run_id"],"result":"landed"})
+            );
+        }
+        fs::write(crate::store::ledger_dir(&d).join("day.jsonl"), l).unwrap();
+        build(&inputs(&d), None).unwrap()
+    };
+    let cell = |v: &Value| v["configs"][0].clone();
+    let v = write(&|i| match i % 2 {
+        0 => json!({"cost_usd":0.5,"duration_s":120}),
+        _ => json!({"usd":0.5,"wall_s":120}),
+    });
+    assert_eq!(cell(&v)["cost_per_pass"], 0.5);
+    assert_eq!(cell(&v)["minutes_per_pass"], 2.0);
+    assert_eq!(v["profiles"][0]["work"]["minutes_per_landed"], 2.0);
+    assert_eq!(v["config_routing"]["prefer"]["parsing"]["layer"], "real");
+    // One run without them: its cost is not $0, its time not 0 minutes.
+    let v = write(&|i| match i {
+        0 => json!({"cost_usd":0,"usd_source":"unknown"}),
+        _ => json!({"usd":0.5,"wall_s":120}),
+    });
+    assert!(cell(&v)["cost_per_pass"].is_null(), "{v}");
+    assert_eq!(v["config_routing"]["prefer"]["parsing"]["layer"], "real");
+    assert_eq!(cell(&v)["minutes_per_pass"], 2.0);
+    assert_eq!(v["profiles"][0]["work"]["minutes_per_landed"], 2.0);
+}
+
+#[test]
+fn a_packed_ledger_gives_the_same_profile() {
+    let d = fixture();
+    let dir = crate::store::ledger_dir(&d);
+    let before = build(&inputs(&d), None).unwrap();
+    fs::create_dir_all(dir.join("archive")).unwrap();
+    let mut gz = flate2::GzBuilder::new()
+        .filename("2026-01-02.jsonl")
+        .write(Vec::new(), flate2::Compression::default());
+    io::Write::write_all(&mut gz, &fs::read(dir.join("day.jsonl")).unwrap()).unwrap();
+    let packed = gz.finish().unwrap();
+    fs::write(dir.join("archive/2026-01.jsonl.gz"), packed).unwrap();
+    fs::remove_file(dir.join("day.jsonl")).unwrap();
+    assert_eq!(build(&inputs(&d), None).unwrap(), before);
 }

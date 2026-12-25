@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use super::*;
-use crate::run::{
-    EventCollector, ExtensionEvent, ObservedProc,
-    deep::{EtwRecord, Session, linux::tests::Recording, tests::tree},
-    log::ActionLog,
-    write_events,
-};
+use crate::run::{EventCollector, ExtensionEvent, ObservedProc, deep::Session};
 use decode::Decoder;
 use windows_sys::{
     Win32::System::Diagnostics::Etw::{EVENT_DESCRIPTOR, EVENT_HEADER},
@@ -36,6 +31,14 @@ fn child_can_write_before_the_scope_update() {
             path: "a.rs".into()
         })
     );
+    // Its number after its end belongs to nobody, or to a process of others.
+    decoder.decode(decode::PROCESS, 2, 1, 7, 8, &43_u32.to_le_bytes());
+    let foreign = [43_u32, 1, 0, 90, 0, 0].map(u32::to_le_bytes).concat();
+    for start in [&[][..], &foreign] {
+        decoder.decode(decode::PROCESS, 1, 0, 7, 8, start);
+        decoder.decode(decode::FILE, 12, 1, 43, 8, &open);
+        assert_eq!(decoder.decode(decode::FILE, 16, 1, 43, 8, &write), None);
+    }
 }
 
 fn fixture_payload(line: &str) -> Vec<u8> {
@@ -44,176 +47,6 @@ fn fixture_payload(line: &str) -> Vec<u8> {
         .step_by(2)
         .map(|i| u8::from_str_radix(&data[i..i + 2], 16).unwrap())
         .collect()
-}
-
-#[test]
-fn deep_replays_match_one_action_log_expectation() {
-    let linux = concat!(
-        "43\tfork\t42\n43\topen\ta.rs\n43\twrite\ta.rs\n43\tsend\ttcp\t192.0.2.1:80\t128\n",
-        "43\texit\tchild\n43\twrite\tstale.rs\n43\tsend\ttcp\t192.0.2.1:80\t9\n",
-        "43\tfork\t90\n43\topen\ta.rs\n43\twrite\ta.rs\n43\tsend\ttcp\t192.0.2.1:80\t64\n",
-        "43\texit\tchild\n43\tfork\t42\n43\topen\ta.rs\n43\twrite\ta.rs\n",
-        "43\treceive\ttcp\t192.0.2.1:80\t256\n",
-        "loss\t4\t0\nloss\t1\t2\n\n",
-        "loss\t0\t3\n\nloss\t0\t0\n",
-    );
-    let open = fixture_payload(TRACE.lines().nth(3).unwrap());
-    let write = fixture_payload(TRACE.lines().nth(4).unwrap());
-    let start = |parent| [43_u32, 1, 0, parent, 0, 0].map(u32::to_le_bytes).concat();
-    let child = start(42);
-    let foreign = start(90);
-    let stop = 43_u32.to_le_bytes();
-    let reused = [43_u32, 2, 0, 3, 0, 42, 0, 0, 0, 0, 0]
-        .map(u32::to_le_bytes)
-        .concat();
-    let file = |id, data| EtwRecord::Provider {
-        provider: decode::FILE,
-        id,
-        version: 1,
-        pid: 43,
-        width: 8,
-        data,
-    };
-    let process = |id, version, data| EtwRecord::Provider {
-        provider: decode::PROCESS,
-        id,
-        version,
-        pid: 7,
-        width: 8,
-        data,
-    };
-    let packet = |sending, bytes: u32| {
-        let mut data = vec![0; if sending { 40 } else { 32 }];
-        data[0..4].copy_from_slice(&43_u32.to_le_bytes());
-        data[4..8].copy_from_slice(&bytes.to_le_bytes());
-        let addr = if sending { 8 } else { 12 };
-        let port = if sending { 16 } else { 18 };
-        data[addr..addr + 4].copy_from_slice(&[192, 0, 2, 1]);
-        data[port..port + 2].copy_from_slice(&80_u16.to_be_bytes());
-        data
-    };
-    let outbound = packet(true, 128);
-    let stale = packet(true, 9);
-    let other_run = packet(true, 64);
-    let inbound = packet(false, 256);
-    let tcp = |id, data| EtwRecord::Provider {
-        provider: 0x9a280ac0_c8e0_11d1_84e2_00c04fb998a2,
-        id,
-        version: 2,
-        pid: 7,
-        width: 8,
-        data,
-    };
-    let loss = |events_lost, realtime_buffers_lost| EtwRecord::Loss {
-        events_lost,
-        realtime_buffers_lost,
-    };
-    let etw = || {
-        [
-            process(1, 0, &child),
-            file(12, &open),
-            file(16, &write),
-            tcp(10, &outbound),
-            process(2, 1, &stop),
-            file(16, &write),
-            tcp(10, &stale),
-            process(1, 0, &foreign),
-            file(12, &open),
-            file(16, &write),
-            tcp(10, &other_run),
-            process(2, 1, &stop),
-            process(1, 3, &reused),
-            file(16, &write),
-            file(12, &open),
-            file(16, &write),
-            tcp(11, &inbound),
-            loss(4, 0),
-            loss(5, 2),
-            EtwRecord::EndSample,
-            loss(5, 5),
-            EtwRecord::EndSample,
-            loss(5, 5),
-        ]
-        .into_iter()
-    };
-
-    for (root, run_id, expected_network) in [
-        (42, "first", vec![("send", 128), ("receive", 256)]),
-        (90, "second", vec![("send", 64)]),
-    ] {
-        let mut observation = tree();
-        observation.run_id = run_id.into();
-        observation.processes[0].pid = root;
-        let mut expected = Vec::new();
-        for (direction, bytes) in expected_network {
-            expected.extend([
-                serde_json::json!({"type":"file","pid":43,"op":"open","path":"a.rs"}),
-                serde_json::json!({"type":"file","pid":43,"op":"write","path":"a.rs"}),
-                serde_json::json!({"type":"net","pid":43,"proto":"tcp","remote":"192.0.2.1:80",
-                    "direction":direction,"bytes":bytes}),
-            ]);
-        }
-        expected.extend([
-            serde_json::json!({"type":"deep_loss","dropped_events":5,"lost_buffers":2,
-                "total_dropped_events":5,"total_lost_buffers":2}),
-            serde_json::json!({"type":"deep_loss","dropped_events":0,"lost_buffers":3,
-                "total_dropped_events":5,"total_lost_buffers":5}),
-        ]);
-        for (source, collector) in [
-            (
-                "linux",
-                &mut Session::new(Recording(linux.lines())) as &mut dyn EventCollector,
-            ),
-            (
-                "etw",
-                &mut Session::new(Replay::etw(etw())) as &mut dyn EventCollector,
-            ),
-        ] {
-            let path = std::env::temp_dir().join(format!(
-                "deep-replay-{source}-{run_id}-{}-{}.jsonl",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            let mut log = ActionLog::create(&path, run_id).unwrap();
-            for sample in 0..3 {
-                let events = collector.poll(&observation);
-                assert_eq!(
-                    events
-                        .iter()
-                        .filter(|event| event.kind == "deep_loss")
-                        .count(),
-                    usize::from(sample < 2),
-                    "{source} {run_id} sample {sample}",
-                );
-                write_events(&mut log, events).unwrap();
-            }
-            drop(log);
-            let raw = std::fs::read_to_string(&path).unwrap();
-            std::fs::remove_file(path).unwrap();
-            let mut actions: Vec<serde_json::Value> = raw
-                .lines()
-                .map(|line| serde_json::from_str(line).unwrap())
-                .collect();
-            actions.retain(|action| {
-                !matches!(
-                    action["type"].as_str(),
-                    Some("kernel_exit" | "resources" | "end")
-                )
-            });
-            for action in &mut actions {
-                assert_eq!(action["schema"], 1);
-                assert_eq!(action["run_id"], run_id);
-                let obj = action.as_object_mut().unwrap();
-                for field in ["schema", "run_id", "ts"] {
-                    obj.remove(field).unwrap();
-                }
-            }
-            assert_eq!(actions, expected, "{source} {run_id}");
-        }
-    }
 }
 
 #[test]

@@ -1,102 +1,40 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The hourly report's git figures (A1-REPORTS, T601), ported from planning
-//! tools/brief.py: commits and lines added/removed per agent over a window
-//! (`last_window`: `commits_by_agent` + `lines_changed`, every ref, no merges,
-//! Coded-By trailer, untagged = Claude), the Coded-By-only lines that feed
-//! value (`coded_lines`), and the 14 days of Coded-By lines on main per
-//! Pacific day (`daily_coded`) that give value's σ.
+//! The hourly report's git figures: commits and lines per agent over a
+//! window on every branch, and per day the lines with a `Coded-By:` trailer
+//! that landed. Merges do not count, a commit counts once however many
+//! repositories have it, and only source files ([`counted_path`]) of at most
+//! [`MAX_BYTES`] do. Whose a commit is says [`crate::git::credit`].
 //!
-//! T616 (brief.py T598): an untagged commit whose author email is not ours
-//! ([`our_author`]: pcxmac-dev, noreply@anthropic.com, the agents'
-//! @example.com placeholder) is upstream work in a fork and counts for nobody;
-//! only source paths count (survival's T602 rules, [`counted_path`]: never
-//! logs/, brief/, ledger/, target/, *.log, *.jsonl, *.db, nor a file over
-//! 1 MB at the commit, [`crate::ledger::survival::MAX_BYTES`]).
-//!
-//! Local git only, never fetched; the invocation is src/ledger/survival.rs's
-//! (no console window, no prompt, no pager). The records.db landing rows carry
-//! landed commits only, while brief.py counts every ref and untagged commits,
-//! so these figures read git itself.
+//! Local git only, never fetched. The landings in records.db would not do:
+//! they know nothing of work that has not landed.
 
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use super::hourly::{agent_name, end_of_day};
+use super::records::Time;
+use crate::clock::end_of_day;
+use crate::git::{Authors, credit};
+use crate::ledger::survival::MAX_BYTES;
 
-type Time = DateTime<Utc>;
-
-/// brief.py AGENT_NAMES: always listed, zero or not.
-pub const AGENT_NAMES: &[&str] = &[
-    "Claude",
-    "Codex",
-    "Grok",
-    "Gemini-AG",
-    "DeepSeek-OR",
-    "GLM-OR",
-    "Flint-OR",
-    "Ember-OR",
-];
-const SKIP_DIRS: &[&str] = &[
-    "vendor",
-    "vendored",
-    "third_party",
-    "third-party",
-    "thirdparty",
-    "node_modules",
-    "external",
-    "extern",
-];
-const SKIP_FILES: &[&str] = &[
-    "package-lock.json",
-    "yarn.lock",
-    "pnpm-lock.yaml",
-    "Cargo.lock",
-    "poetry.lock",
-    "uv.lock",
-    "Pipfile.lock",
-    "composer.lock",
-    "Gemfile.lock",
-    "go.sum",
-    "flake.lock",
-    "bun.lockb",
-];
-const SOURCE_SKIP: &[&str] = &["logs/", "ledger/", "brief/", "target/"];
-
-/// survival.rs's git invocation: stdout, or None when git fails.
+/// What git prints, or None when it fails.
 fn git(repo: &Path, args: &[&str]) -> Option<String> {
-    let mut cmd = Command::new("git");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let out = cmd
-        .current_dir(repo)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["--no-pager", "-c", "core.quotepath=off"])
-        .args(args)
-        .output()
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    crate::git::text(repo, args, crate::git::LONG)
 }
 
-/// The repos whose landed lines are counted: the git trees recorded in the
-/// state dir's history.json (`{"git": {"trees": [...]}}`), sorted, each a
-/// repo. No environment variable or source checkout is searched.
+/// The `git` section of ROOT/history.json; null without one.
+pub fn config(root: &Path) -> Value {
+    crate::bounded::read_text(&root.join("history.json"), crate::bounded::STATE_MAX)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .map_or(Value::Null, |mut config| config["git"].take())
+}
+
+/// The repositories whose lines count: the `trees` of [`config`] that are
+/// there. No environment variable or source checkout is searched.
 pub fn line_repos(root: &Path) -> Vec<PathBuf> {
-    let Ok(text) = crate::bounded::read_text(&root.join("history.json"), crate::bounded::STATE_MAX)
-    else {
-        return Vec::new();
-    };
-    let Ok(config) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return Vec::new();
-    };
-    let mut out: Vec<PathBuf> = config["git"]["trees"]
+    let mut out: Vec<PathBuf> = config(root)["trees"]
         .as_array()
         .into_iter()
         .flatten()
@@ -108,48 +46,13 @@ pub fn line_repos(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// brief.py OUR_AUTHOR_RE (`pcxmac|noreply@anthropic\.com|@example\.com`, no case).
-pub fn our_author(email: &str) -> bool {
-    let e = email.to_lowercase();
-    e.contains("pcxmac") || e.contains("noreply@anthropic.com") || e.contains("@example.com")
-}
-
-/// brief.py `coded_by` with the author: the last `Coded-By:` trailer's agent;
-/// else None when the author is known and not ours; else `untagged`.
-pub fn attributed(body: &str, author: Option<&str>, untagged: Option<&str>) -> Option<String> {
-    match coded_by(body, None) {
-        Some(a) => Some(a),
-        None if author.is_some_and(|e| !our_author(e)) => None,
-        None => untagged.map(str::to_string),
-    }
-}
-
-/// brief.py `coded_by`: the last `Coded-By:` trailer's agent, else `untagged`.
-pub fn coded_by(body: &str, untagged: Option<&str>) -> Option<String> {
-    let last = body
-        .split('\n')
-        .rev()
-        .filter_map(|l| {
-            let head = l.get(..9)?;
-            if !head.eq_ignore_ascii_case("coded-by:") {
-                return None;
-            }
-            l[9..].split_whitespace().next()
-        })
-        .next();
-    match last {
-        Some(a) => Some(agent_name(a)),
-        None => untagged.map(str::to_string),
-    }
-}
-
-/// brief.py `new_path`: a rename counts its new side.
+/// The new side of a path that git shows as a rename, with forward slashes.
 pub fn new_path(path: &str) -> String {
     let mut p = path.replace('\\', "/");
     if !p.contains("=>") {
         return p;
     }
-    // re.sub(r'\{[^{}]*=> ([^{}]*)\}', r'\1', p)
+    // `a/{old => new}/b` is `a/new/b`.
     let mut out = String::new();
     let mut rest = p.as_str();
     while let Some(open) = rest.find('{') {
@@ -174,46 +77,16 @@ pub fn new_path(path: &str) -> String {
     p
 }
 
-/// brief.py `counted_path` (T598, survival's T602 rules): a source path,
-/// never logs/, brief/, ledger/, target/, vendored dirs, lock files, *.log,
-/// *.jsonl or *.db, in any repo.
+/// Whether a file counts: what `aeon history` counts, without data files.
 pub fn counted_path(path: &str) -> bool {
-    let p = new_path(path);
-    if SOURCE_SKIP.iter().any(|s| p.starts_with(s)) {
-        return false;
-    }
-    let low = p.to_lowercase();
-    let parts: Vec<&str> = low.split('/').collect();
-    let (last, dirs) = parts.split_last().unwrap();
-    if dirs.iter().any(|d| SKIP_DIRS.contains(d))
-        || SKIP_FILES.iter().any(|f| f.to_lowercase() == *last)
-    {
-        return false;
-    }
-    ![".lock", ".log", ".jsonl", ".db"]
-        .iter()
-        .any(|x| last.ends_with(x))
-}
-
-/// The head line's format: sha, optional ` %ct`, then 0x02 and the author email.
-const AUTHOR: &str = "%x02%ae";
-
-/// Splits a numstat head line `sha[ stamp]\x02email` into (sha, stamp, email).
-fn head_fields(line: &str) -> (&str, &str, Option<&str>) {
-    let (id, email) = match line.split_once('\x02') {
-        Some((a, b)) => (a, Some(b.trim())),
-        None => (line, None),
-    };
-    let id = id.trim();
-    let (sha, stamp) = id.split_once(' ').unwrap_or((id, ""));
-    (sha, stamp, email)
+    let path = new_path(path);
+    let data = |end| path.to_lowercase().ends_with(end);
+    crate::git::source(&path) && !data(".jsonl") && !data(".db")
 }
 
 /// Sizes in bytes of `sha:path` (else `sha^:path`, a deletion) for each
 /// (sha, path), by one `git cat-file --batch-check`; None when unknown.
 fn blob_sizes(repo: &Path, files: &[(String, String)]) -> Vec<Option<u64>> {
-    use std::io::{Read, Write};
-    use std::process::Stdio;
     if files.is_empty() {
         return Vec::new();
     }
@@ -221,31 +94,10 @@ fn blob_sizes(repo: &Path, files: &[(String, String)]) -> Vec<Option<u64>> {
     for (sha, path) in files {
         input += &format!("{sha}:{path}\n{sha}^:{path}\n");
     }
-    let mut cmd = Command::new("git");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let child = cmd
-        .current_dir(repo)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["--no-pager", "cat-file", "--batch-check"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
-    let Ok(mut child) = child else {
-        return vec![None; files.len()];
-    };
-    let mut stdin = child.stdin.take().unwrap();
-    let writer = std::thread::spawn(move || {
-        let _ = stdin.write_all(input.as_bytes());
-    });
-    let mut out = String::new();
-    let _ = child.stdout.take().unwrap().read_to_string(&mut out);
-    let _ = writer.join();
-    let _ = child.wait();
+    let args = ["cat-file", "--batch-check"];
+    let out = crate::git::ask(repo, &args, input, crate::git::LONG);
+    let out = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    let out = out.unwrap_or_default();
     let sizes: Vec<Option<u64>> = out
         .lines()
         .map(|l| {
@@ -255,212 +107,193 @@ fn blob_sizes(repo: &Path, files: &[(String, String)]) -> Vec<Option<u64>> {
                 .flatten()
         })
         .collect();
+    let size = |i: usize| sizes.get(i).copied().flatten();
     (0..files.len())
-        .map(|i| {
-            let a = sizes.get(2 * i).copied().flatten();
-            let b = sizes.get(2 * i + 1).copied().flatten();
-            if a.is_some() { a } else { b }
-        })
+        .map(|i| size(2 * i).or(size(2 * i + 1)))
         .collect()
 }
 
-fn digits(s: &str, max: usize) -> bool {
-    !s.is_empty() && s.len() <= max && s.bytes().all(|b| b.is_ascii_digit())
+/// One commit and its counted lines.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Commit {
+    pub repo: String,
+    pub at: i64,
+    /// None: nobody's.
+    pub agent: Option<String>,
+    /// Its message names the agent.
+    pub tagged: bool,
+    pub added: u64,
+    pub removed: u64,
 }
 
-/// One counted file of one commit: (stamp, agent, added, removed).
-type FileRow = (String, Option<String>, u64, u64);
+impl Commit {
+    /// The agent its message names and the lines, when there are any.
+    fn coded(&self) -> Option<(&str, u64)> {
+        let lines = self.added + self.removed;
+        let agent = self.agent.as_deref()?;
+        (self.tagged && lines > 0).then_some((agent, lines))
+    }
+}
 
-/// brief.py `numstat_files` over `git log --format=%x00%H[ %ct]%x02%ae%n%B%x01
-/// --numstat`, without files over 1 MB at the commit (sizes read from `repo`).
-fn numstat_files(
-    repo: &Path,
-    out: &str,
+/// Which commits [`commits`] reads.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Scope {
+    Everywhere,
+    /// On the branch that work lands on.
+    Landed,
+}
+
+/// The commits of `repos` committed from `since` to `until`, both included.
+pub fn commits(
+    repos: &[PathBuf],
+    scope: Scope,
+    authors: &Authors,
+    since: Time,
+    until: Time,
+) -> Vec<Commit> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for repo in repos {
+        let refs = match scope {
+            Scope::Everywhere => Some("--all".into()),
+            Scope::Landed => crate::git::base_branch(|args| git(repo, args)),
+        };
+        let log = refs.and_then(|refs| {
+            let (since, until) = (since.timestamp(), until.timestamp());
+            git(
+                repo,
+                &[
+                    "log",
+                    &refs,
+                    "--no-merges",
+                    &format!("--since=@{since}"),
+                    &format!("--until=@{until}"),
+                    "--numstat",
+                    "--format=%x00%H %ct %ae%n%B%x01",
+                    "--",
+                ],
+            )
+        });
+        let name = repo.file_name().unwrap_or_default().to_string_lossy();
+        let (found, files) = parse(&log.unwrap_or_default(), &name, authors, &mut seen);
+        let first = out.len();
+        out.extend(found);
+        let paths: Vec<_> = files.iter().map(|f| f.blob.clone()).collect();
+        for (file, size) in files.iter().zip(blob_sizes(repo, &paths)) {
+            if size.is_none_or(|bytes| bytes <= MAX_BYTES) {
+                let commit = &mut out[first + file.commit];
+                commit.added += file.added;
+                commit.removed += file.removed;
+            }
+        }
+    }
+    out
+}
+
+/// A changed file that counts by its name: the commit it is of, by its place.
+struct File {
+    commit: usize,
+    blob: (String, String),
+    added: u64,
+    removed: u64,
+}
+
+/// The commits of a log that are not in `seen`, still without lines.
+fn parse(
+    log: &str,
+    repo: &str,
+    authors: &Authors,
     seen: &mut HashSet<String>,
-    tagged_only: bool,
-) -> Vec<FileRow> {
-    let mut rows = Vec::new();
-    let mut files = Vec::new();
-    for chunk in out.split('\0').skip(1) {
+) -> (Vec<Commit>, Vec<File>) {
+    let (mut commits, mut files) = (Vec::new(), Vec::new());
+    for chunk in log.split('\0').skip(1) {
         let (head, stat) = chunk.split_once('\x01').unwrap_or((chunk, ""));
         let (first, body) = head.split_once('\n').unwrap_or((head, ""));
-        let (sha, stamp, email) = head_fields(first);
-        if sha.is_empty() || !seen.insert(sha.to_string()) {
-            continue;
-        }
-        let agent = attributed(body, email, if tagged_only { None } else { Some("Claude") });
-        for line in stat.lines() {
-            let f: Vec<&str> = line.splitn(3, '\t').collect();
-            if f.len() != 3 || !digits(f[0], 18) || !digits(f[1], 18) {
-                continue;
-            }
-            if counted_path(f[2]) {
-                files.push((sha.to_string(), new_path(f[2])));
-                rows.push((
-                    stamp.to_string(),
-                    agent.clone(),
-                    f[0].parse().unwrap(),
-                    f[1].parse().unwrap(),
-                ));
-            }
-        }
-    }
-    let max = crate::ledger::survival::MAX_BYTES;
-    blob_sizes(repo, &files)
-        .into_iter()
-        .zip(rows)
-        .filter(|(size, _)| size.is_none_or(|b| b <= max))
-        .map(|(_, r)| r)
-        .collect()
-}
-
-/// brief.py `commits_by_agent`: {agent: commits} in [since, until), every
-/// ref, no merges, each sha once; None = an upstream commit (nobody's).
-pub fn commits_by_agent(
-    repo: &Path,
-    since: &str,
-    until: &str,
-    seen: &mut HashSet<String>,
-) -> BTreeMap<Option<String>, u64> {
-    let (s, u) = (format!("--since={since}"), format!("--until={until}"));
-    let args = [
-        "log",
-        "--all",
-        "--no-merges",
-        &s,
-        &u,
-        &format!("--format=%x00%H{AUTHOR}%n%B%x01"),
-    ];
-    let mut res = BTreeMap::new();
-    let Some(out) = git(repo, &args) else {
-        return res;
-    };
-    for chunk in out.split('\0').skip(1) {
-        let head = chunk.split_once('\x01').map_or(chunk, |x| x.0);
-        let (first, body) = head.split_once('\n').unwrap_or((head, ""));
-        let (sha, _, email) = head_fields(first);
-        if sha.is_empty() || !seen.insert(sha.to_string()) {
-            continue;
-        }
-        // brief.py counts a commit of nobody's under None: in commits and by_repo, no agent.
-        let a = attributed(body, email, Some("Claude"));
-        *res.entry(a).or_default() += 1;
-    }
-    res
-}
-
-/// brief.py `lines_changed`: {agent: [added, removed]}.
-pub fn lines_changed(
-    repo: &Path,
-    since: &str,
-    until: &str,
-    seen: &mut HashSet<String>,
-    tagged_only: bool,
-) -> BTreeMap<String, [u64; 2]> {
-    let (s, u) = (format!("--since={since}"), format!("--until={until}"));
-    let args = [
-        "log",
-        "--all",
-        "--no-merges",
-        &s,
-        &u,
-        "--numstat",
-        &format!("--format=%x00%H{AUTHOR}%n%B%x01"),
-    ];
-    let mut res: BTreeMap<String, [u64; 2]> = BTreeMap::new();
-    let Some(out) = git(repo, &args) else {
-        return res;
-    };
-    for (_, agent, a, d) in numstat_files(repo, &out, seen, tagged_only) {
-        if let Some(agent) = agent {
-            let t = res.entry(agent).or_default();
-            t[0] += a;
-            t[1] += d;
-        }
-    }
-    res
-}
-
-fn iso(t: Time) -> String {
-    t.to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
-}
-
-/// brief.py `last_window`'s git half for since <= t < until: commits,
-/// by_repo, added, removed, git_agents {agent: [commits, added, removed]}
-/// and coded_lines {agent: Coded-By lines added + removed}.
-pub fn window(_root: &Path, repos: &[PathBuf], since: Time, until: Time) -> Value {
-    let (s, u) = (iso(since), iso(until));
-    let mut by_repo: BTreeMap<String, u64> = BTreeMap::new();
-    let mut by_agent: BTreeMap<String, [u64; 3]> = BTreeMap::new();
-    let mut coded: BTreeMap<String, u64> = BTreeMap::new();
-    let (mut cseen, mut seen, mut tseen) = (HashSet::new(), HashSet::new(), HashSet::new());
-    let (mut add, mut rem) = (0, 0);
-    for r in repos {
-        let base = r
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        for (agent, n) in commits_by_agent(r, &s, &u, &mut cseen) {
-            *by_repo.entry(base.clone()).or_default() += n;
-            if let Some(agent) = agent {
-                by_agent.entry(agent).or_default()[0] += n;
-            }
-        }
-        for (agent, [a, d]) in lines_changed(r, &s, &u, &mut seen, false) {
-            add += a;
-            rem += d;
-            let row = by_agent.entry(agent).or_default();
-            row[1] += a;
-            row[2] += d;
-        }
-        for (agent, [a, d]) in lines_changed(r, &s, &u, &mut tseen, true) {
-            *coded.entry(agent).or_default() += a + d;
-        }
-    }
-    for name in AGENT_NAMES {
-        by_agent.entry(name.to_string()).or_default();
-    }
-    json!({"commits": by_repo.values().sum::<u64>(), "by_repo": by_repo, "added": add,
-           "removed": rem, "git_agents": by_agent, "coded_lines": coded})
-}
-
-/// brief.py `daily_coded`: {(Pacific day, agent): Coded-By lines added +
-/// removed on main} for the `days` days ending with `date`.
-pub fn daily_coded(
-    date: NaiveDate,
-    repos: &[PathBuf],
-    days: i64,
-) -> BTreeMap<(NaiveDate, String), u64> {
-    let start = end_of_day(date - Duration::days(days));
-    let stop = end_of_day(date);
-    let (s, u) = (
-        format!("--since=@{}", start.timestamp()),
-        format!("--until=@{}", stop.timestamp()),
-    );
-    let args = [
-        "log",
-        "--glob=refs/heads/mai[n]",
-        "--no-merges",
-        &s,
-        &u,
-        "--numstat",
-        &format!("--format=%x00%H %ct{AUTHOR}%n%B%x01"),
-    ];
-    let mut out = BTreeMap::new();
-    let mut seen = HashSet::new();
-    for repo in repos {
-        let Some(text) = git(repo, &args) else {
+        let mut words = first.splitn(3, ' ');
+        let (Some(sha), Some(Ok(at))) = (words.next(), words.next().map(str::parse)) else {
             continue;
         };
-        for (stamp, agent, a, d) in numstat_files(repo, &text, &mut seen, true) {
-            let Some(agent) = agent else { continue };
-            if !digits(&stamp, 12) {
-                continue;
+        if !seen.insert(sha.to_owned()) {
+            continue;
+        }
+        let (agent, tagged) = credit(body, words.next().unwrap_or(""), authors);
+        for line in stat.lines() {
+            // A binary file has `-` for its lines.
+            let mut row = line.splitn(3, '\t');
+            let mut lines = || row.next()?.parse().ok();
+            if let (Some(added), Some(removed)) = (lines(), lines())
+                && let Some(path) = row.next().filter(|p| counted_path(p))
+            {
+                files.push(File {
+                    commit: commits.len(),
+                    blob: (sha.to_owned(), new_path(path)),
+                    added,
+                    removed,
+                });
             }
-            let Some(t) = DateTime::from_timestamp(stamp.parse().unwrap(), 0) else {
-                continue;
-            };
-            *out.entry((crate::brief::pacific(t), agent)).or_default() += a + d;
+        }
+        commits.push(Commit {
+            repo: repo.to_owned(),
+            at,
+            agent,
+            tagged,
+            added: 0,
+            removed: 0,
+        });
+    }
+    (commits, files)
+}
+
+/// What was committed from `since` to `until`: commits, by_repo, added,
+/// removed, git_agents {agent: [commits, added, removed]}, coded_lines
+/// {agent: lines added and removed with a trailer} and, for the commits of
+/// nobody, which are in no other figure but the number of commits, untagged.
+pub fn window(commits: &[Commit], since: Time, until: Time) -> Value {
+    let mut by_repo: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut by_agent: BTreeMap<&str, [u64; 3]> = BTreeMap::new();
+    let mut coded: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut untagged = [0; 3];
+    for c in commits {
+        if !(since.timestamp()..=until.timestamp()).contains(&c.at) {
+            continue;
+        }
+        *by_repo.entry(&c.repo).or_default() += 1;
+        let row = match &c.agent {
+            Some(agent) => by_agent.entry(agent).or_default(),
+            None => &mut untagged,
+        };
+        for (sum, n) in row.iter_mut().zip([1, c.added, c.removed]) {
+            *sum += n;
+        }
+        if let Some((agent, lines)) = c.coded() {
+            *coded.entry(agent).or_default() += lines;
+        }
+    }
+    let sum = |i: usize| by_agent.values().map(|row| row[i]).sum::<u64>();
+    json!({"commits": by_repo.values().sum::<u64>(), "by_repo": by_repo, "added": sum(1),
+           "removed": sum(2), "git_agents": by_agent, "coded_lines": coded, "untagged": untagged})
+}
+
+/// Per day and agent the lines added and removed with a trailer, of
+/// the `days` days to `last`, that landed.
+pub fn landed_by_day(
+    repos: &[PathBuf],
+    last: NaiveDate,
+    days: i64,
+) -> BTreeMap<(NaiveDate, String), u64> {
+    let since = end_of_day(last - Duration::days(days));
+    let landed = commits(
+        repos,
+        Scope::Landed,
+        &Authors::new(),
+        since,
+        end_of_day(last),
+    );
+    let mut out = BTreeMap::new();
+    for c in &landed {
+        if let (Some((agent, lines)), Some(at)) = (c.coded(), DateTime::from_timestamp(c.at, 0)) {
+            let day = at.date_naive();
+            *out.entry((day, agent.to_owned())).or_default() += lines;
         }
     }
     out
@@ -469,106 +302,6 @@ pub fn daily_coded(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{DateTime, NaiveDate};
-    use serde_json::json;
-    use std::path::Path;
-
-    #[test]
-    fn agent_names_lists_the_known_agents() {
-        for name in [
-            "Claude",
-            "Codex",
-            "Grok",
-            "Gemini-AG",
-            "DeepSeek-OR",
-            "GLM-OR",
-            "Flint-OR",
-            "Ember-OR",
-        ] {
-            assert!(AGENT_NAMES.contains(&name), "missing {name}");
-        }
-        assert_eq!(AGENT_NAMES.len(), 8);
-    }
-
-    #[test]
-    fn our_author_matches_our_addresses_case_insensitively() {
-        assert!(our_author("pcxmac-dev@example.com"));
-        assert!(our_author("PCXMAC@EXAMPLE.COM"));
-        assert!(our_author("noreply@anthropic.com"));
-        assert!(our_author("Noreply@Anthropic.com"));
-        assert!(our_author("someone@example.com"));
-        assert!(our_author("SOMEONE@EXAMPLE.COM"));
-        assert!(our_author("pcxmac"));
-        assert!(!our_author("upstream@github.com"));
-        assert!(!our_author(""));
-    }
-
-    #[test]
-    fn coded_by_reads_the_last_trailer() {
-        let got = coded_by("subject\n\nCoded-By: Codex\n", None).unwrap();
-        assert!(got.eq_ignore_ascii_case("codex"), "got {got}");
-
-        let got = coded_by("subject\n\nCoded-By: Codex\nCoded-By: Grok\n", None).unwrap();
-        assert!(got.eq_ignore_ascii_case("grok"), "got {got}");
-
-        let got = coded_by("subject\n\ncoded-by: claude\n", None).unwrap();
-        assert!(got.eq_ignore_ascii_case("claude"), "got {got}");
-
-        let got = coded_by("Coded-By: Gemini-AG", None).unwrap();
-        assert!(got.eq_ignore_ascii_case("gemini-ag"), "got {got}");
-    }
-
-    #[test]
-    fn coded_by_falls_back_to_untagged() {
-        assert_eq!(
-            coded_by("no trailer here", Some("Claude")),
-            Some("Claude".to_string())
-        );
-        assert_eq!(coded_by("", Some("Claude")), Some("Claude".to_string()));
-        assert_eq!(coded_by("no trailer here", None), None);
-        // A trailer with no value is skipped, not treated as a name.
-        assert_eq!(
-            coded_by("Coded-By:\n", Some("Claude")),
-            Some("Claude".to_string())
-        );
-        // A line shorter than the prefix is ignored.
-        assert_eq!(
-            coded_by("Coded-By\n", Some("Claude")),
-            Some("Claude".to_string())
-        );
-    }
-
-    #[test]
-    fn attributed_prefers_the_trailer_then_checks_the_author() {
-        let got = attributed(
-            "Coded-By: Codex",
-            Some("upstream@github.com"),
-            Some("Claude"),
-        )
-        .unwrap();
-        assert!(got.eq_ignore_ascii_case("codex"), "got {got}");
-
-        // No trailer, upstream author: nobody's commit.
-        assert_eq!(
-            attributed("no trailer", Some("upstream@github.com"), Some("Claude")),
-            None
-        );
-
-        // No trailer, our author: untagged.
-        assert_eq!(
-            attributed("no trailer", Some("pcxmac@example.com"), Some("Claude")),
-            Some("Claude".to_string())
-        );
-
-        // No trailer, no author: untagged.
-        assert_eq!(
-            attributed("no trailer", None, Some("Claude")),
-            Some("Claude".to_string())
-        );
-
-        // No trailer, no author, no untagged: None.
-        assert_eq!(attributed("no trailer", None, None), None);
-    }
 
     #[test]
     fn new_path_keeps_plain_paths_and_normalizes_separators() {
@@ -609,66 +342,86 @@ mod tests {
         assert!(!counted_path("src/foo.LOG"));
     }
 
-    #[test]
-    fn line_repos_without_git_is_empty() {
-        let dir =
-            std::env::temp_dir().join(format!("gitlines-test-{}-no-such-dir", std::process::id()));
-        assert!(line_repos(&dir).is_empty());
+    /// A log of three commits: one with a trailer, one of a listed author and
+    /// one of somebody else.
+    fn log() -> String {
+        let commit = |id: &str, at: i64, email: &str, message: &str, files: &str| {
+            format!("\0{id} {at} {email}\n{message}\n\x01\n{files}\n")
+        };
+        commit(
+            "a",
+            100,
+            "far@example.org",
+            "one\n\nCoded-By: codex",
+            "3\t1\tsrc/{old => new}/x.rs\n-\t-\tlogo.png\n9\t9\tCargo.lock",
+        ) + &commit("b", 200, "Me@example.com", "two", "5\t0\ty.rs")
+            + &commit("c", 300, "far@example.org", "three", "7\t0\tz.rs")
     }
 
     #[test]
-    fn head_fields_splits_sha_stamp_and_email() {
+    fn a_log_gives_whose_commits_and_which_files() {
+        let authors = Authors::from([("me@example.com".into(), "Claude".into())]);
+        let mut seen = HashSet::from(["c".to_owned()]);
+        let (commits, files) = parse(&log(), "repo", &authors, &mut seen);
+        let whose: Vec<_> = commits
+            .iter()
+            .map(|c| (c.at, c.agent.as_deref(), c.tagged))
+            .collect();
         assert_eq!(
-            head_fields("abc123\x02foo@bar.com"),
-            ("abc123", "", Some("foo@bar.com"))
+            whose,
+            [(100, Some("Codex"), true), (200, Some("Claude"), false)]
         );
-        assert_eq!(
-            head_fields("abc123 12345\x02foo@bar.com"),
-            ("abc123", "12345", Some("foo@bar.com"))
-        );
-        assert_eq!(head_fields("abc123"), ("abc123", "", None));
-        assert_eq!(head_fields("abc123 12345"), ("abc123", "12345", None));
-        assert_eq!(
-            head_fields("  abc123  \x02  foo@bar.com  "),
-            ("abc123", "", Some("foo@bar.com"))
-        );
+        let files: Vec<_> = files
+            .iter()
+            .map(|f| (f.commit, f.blob.1.as_str(), f.added, f.removed))
+            .collect();
+        assert_eq!(files, [(0, "src/new/x.rs", 3, 1), (1, "y.rs", 5, 0)]);
+        // Without a list only a trailer says whose a commit is.
+        let (commits, _) = parse(&log(), "repo", &Authors::new(), &mut HashSet::new());
+        let whose: Vec<_> = commits.iter().map(|c| c.agent.as_deref()).collect();
+        assert_eq!(whose, [Some("Codex"), None, None]);
     }
 
     #[test]
-    fn digits_accepts_only_short_digit_strings() {
-        assert!(digits("0", 1));
-        assert!(digits("12345", 5));
-        assert!(!digits("", 5));
-        assert!(!digits("123456", 5));
-        assert!(!digits("12a", 5));
-        assert!(!digits("-1", 5));
-        assert!(!digits(" 1", 5));
+    fn a_window_has_its_commits_and_leaves_nobodys_lines_out() {
+        let time = |t| DateTime::from_timestamp(t, 0).unwrap();
+        let commit = |at, agent: Option<&str>, tagged, added| Commit {
+            repo: "repo".into(),
+            at,
+            agent: agent.map(str::to_owned),
+            tagged,
+            added,
+            removed: 1,
+        };
+        let commits = [
+            commit(99, Some("Codex"), true, 50),
+            commit(100, Some("Codex"), true, 3),
+            commit(150, Some("Claude"), false, 5),
+            commit(200, None, false, 7),
+            commit(201, Some("Codex"), true, 50),
+        ];
+        let w = window(&commits, time(100), time(200));
+        assert_eq!(w["commits"], 3);
+        assert_eq!(w["by_repo"], json!({"repo": 3}));
+        assert_eq!((&w["added"], &w["removed"]), (&json!(8), &json!(2)));
+        let agents = json!({"Claude": [1, 5, 1], "Codex": [1, 3, 1]});
+        assert_eq!(w["git_agents"], agents);
+        assert_eq!(w["coded_lines"], json!({"Codex": 4}));
+        assert_eq!(w["untagged"], json!([1, 7, 1]));
+        assert_eq!(window(&[], time(0), time(9))["git_agents"], json!({}));
     }
 
     #[test]
-    fn iso_formats_utc_with_an_offset() {
-        let t = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
-        assert_eq!(iso(t), "2023-11-14T22:13:20+00:00");
-    }
-
-    #[test]
-    fn window_with_no_repos_reports_zeros() {
-        let since = DateTime::from_timestamp(0, 0).unwrap();
-        let until = DateTime::from_timestamp(3600, 0).unwrap();
-        let v = window(Path::new("."), &[], since, until);
-        assert_eq!(v["commits"], json!(0));
-        assert_eq!(v["added"], json!(0));
-        assert_eq!(v["removed"], json!(0));
-        assert_eq!(v["by_repo"], json!({}));
-        assert_eq!(v["coded_lines"], json!({}));
-        for name in AGENT_NAMES {
-            assert_eq!(v["git_agents"][*name], json!([0, 0, 0]));
-        }
-    }
-
-    #[test]
-    fn daily_coded_with_no_repos_is_empty() {
-        let date = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
-        assert!(daily_coded(date, &[], 14).is_empty());
+    fn history_json_names_the_repositories_and_the_authors() {
+        let root = crate::scratch::test_dir("gitlines");
+        assert!(line_repos(&root).is_empty() && config(&root).is_null());
+        std::fs::create_dir_all(root.join("repo/.git")).unwrap();
+        let trees = [root.join("repo"), root.join("repo"), root.join("gone")];
+        let git = json!({"trees": trees, "authors": {"Me@Example.com": "grok cli"}});
+        let text = json!({ "git": git }).to_string();
+        std::fs::write(root.join("history.json"), text).unwrap();
+        assert_eq!(line_repos(&root), [root.join("repo")]);
+        let authors = crate::git::authors(&config(&root));
+        assert_eq!(authors["me@example.com"], "Grok");
     }
 }

@@ -1,13 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use super::*;
-use chrono::{DateTime, NaiveDate, Utc};
-use std::{
-    ffi::OsString,
-    fs::{self, OpenOptions},
-    io::Write,
-    path::PathBuf,
-    time::SystemTime,
-};
+use crate::files::replace_private;
+use crate::wrong_line;
+use chrono::NaiveDate;
+use std::{ffi::OsString, fs, path::PathBuf};
 
 const FILE: &str = "prices.json";
 
@@ -19,27 +15,8 @@ fn read(path: &Path) -> io::Result<Value> {
         }
         Ok(value)
     };
-    load().map_err(|e| crate::store::at(path, e))
+    load().map_err(|e| crate::files::at(path, e))
 }
-pub(super) fn publish(path: &Path, data: &[u8]) -> io::Result<()> {
-    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
-    let mut options = OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut f = options.open(&tmp)?;
-    let written = f.write_all(data).and_then(|_| f.sync_all());
-    drop(f);
-    let result = written.and_then(|_| fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    result
-}
-
 fn rows(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
 }
@@ -202,7 +179,7 @@ fn refresh(root: &Path, date: &str, saved: Option<&Path>, offline: bool) -> io::
         && v["date"] == date
     {
         if read(&current).ok().as_ref() != Some(&v) {
-            publish(&current, &crate::canonical::to_vec_pretty(&v)?)?
+            replace_private(&current, &crate::canonical::to_vec_pretty(&v)?)?
         }
         return Ok(v);
     }
@@ -276,57 +253,62 @@ fn refresh(root: &Path, date: &str, saved: Option<&Path>, offline: bool) -> io::
         v["standard_price_per_task"] = index["P_std"].clone();
         v["basket"] = index;
     }
-    fs::create_dir_all(history)?;
     let data = crate::canonical::to_vec_pretty(&v)?;
-    publish(&archive, &data)?;
-    publish(&current, &data)?;
+    replace_private(&archive, &data)?;
+    replace_private(&current, &data)?;
     Ok(v)
 }
 
 pub fn execute(args: Vec<OsString>) -> io::Result<String> {
-    let bad = || {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected market refresh [--saved DIR] [--offline] [--date YYYY-MM-DD] or market show|basket --json, optional --root DIR",
-        )
-    };
     let mut args = args.into_iter();
-    let action = args.next().ok_or_else(bad)?;
+    let action = args.next().ok_or_else(wrong_line)?;
     let mut root = crate::store::market_dir(crate::store::root()?);
     let mut saved = None;
     let mut offline = false;
     let mut json = false;
-    let mut date = DateTime::<Utc>::from(SystemTime::now()).date_naive();
+    let mut date = crate::clock::now().date_naive();
     while let Some(arg) = args.next() {
         match arg.to_str() {
-            Some("--root") => root = args.next().ok_or_else(bad)?.into(),
+            Some("--root") => root = args.next().ok_or_else(wrong_line)?.into(),
             Some("--saved") if action == "refresh" => {
-                saved = Some(PathBuf::from(args.next().ok_or_else(bad)?))
+                saved = Some(PathBuf::from(args.next().ok_or_else(wrong_line)?))
             }
             Some("--offline") if action == "refresh" => offline = true,
             Some("--date") if action == "refresh" => {
                 date = args
                     .next()
-                    .ok_or_else(bad)?
+                    .ok_or_else(wrong_line)?
                     .to_str()
-                    .ok_or_else(bad)?
+                    .ok_or_else(wrong_line)?
                     .parse::<NaiveDate>()
-                    .map_err(|_| bad())?
+                    .map_err(|_| wrong_line())?
             }
             Some("--json") if action == "show" || action == "basket" => json = true,
-            _ => return Err(bad()),
+            _ => return Err(wrong_line()),
         }
     }
+    let stored = || {
+        read(&root.join(FILE)).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => io::Error::new(
+                e.kind(),
+                format!(
+                    "no market prices are stored yet ({}): `aeon market refresh` fetches them",
+                    root.join(FILE).display()
+                ),
+            ),
+            _ => e,
+        })
+    };
     let v = match action.to_str() {
-        Some("basket") if json => read(&root.join(FILE))?
+        Some("basket") if json => stored()?
             .get("basket")
             .cloned()
             .ok_or_else(|| io::Error::other("basket not available for this refresh"))?,
-        Some("show") if json => read(&root.join(FILE))?,
+        Some("show") if json => stored()?,
         Some("refresh") if !offline || saved.is_some() => {
             refresh(&root, &date.to_string(), saved.as_deref(), offline)?
         }
-        _ => return Err(bad()),
+        _ => return Err(wrong_line()),
     };
     Ok(crate::canonical::to_string_pretty(&v)?)
 }
@@ -334,21 +316,12 @@ pub fn execute(args: Vec<OsString>) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-
-    struct TempDir(PathBuf);
+    struct TempDir(crate::scratch::Scratch);
 
     impl TempDir {
         fn new(name: &str) -> Self {
-            let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!(
-                "aeon-storage-test-{}-{name}-{n}",
-                std::process::id()
-            ));
-            fs::create_dir_all(&dir).unwrap();
-            Self(dir)
+            Self(crate::scratch::test_dir(&format!("storage-test-{name}")))
         }
 
         fn path(&self) -> &Path {
@@ -356,25 +329,10 @@ mod tests {
         }
     }
 
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
     fn write(dir: &TempDir, name: &str, content: &str) -> PathBuf {
         let path = dir.path().join(name);
         fs::write(&path, content).unwrap();
         path
-    }
-
-    fn assert_no_tmp(dir: &TempDir) {
-        let leftovers: Vec<_> = fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .filter(|name| name.to_string_lossy().ends_with(".tmp"))
-            .collect();
-        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
     }
 
     #[test]
@@ -415,24 +373,17 @@ mod tests {
     }
 
     #[test]
-    fn publish_writes_bytes() {
-        let dir = TempDir::new("publish-write");
-        let path = dir.path().join(FILE);
-        let data: &[u8] = br#"{"schema":1,"source":"aeon","date":"2026-12-17"}"#;
-        publish(&path, data).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), data);
-        assert_no_tmp(&dir);
+    fn prices_not_fetched_yet_say_how_to_get_them() {
+        let dir = TempDir::new("none-yet");
+        for action in ["show", "basket"] {
+            let words = [action, "--json", "--root"].map(OsString::from);
+            let words = words.into_iter().chain([dir.path().into()]).collect();
+            let e = super::super::execute(words).unwrap_err();
+            assert!(e.to_string().contains("aeon market refresh"), "{e}");
+            assert!(e.to_string().contains(FILE), "{e}");
+        }
     }
 
-    #[test]
-    fn publish_replaces_existing_content() {
-        let dir = TempDir::new("publish-replace");
-        let path = write(&dir, FILE, "old content");
-        let data: &[u8] = b"new content";
-        publish(&path, data).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), data);
-        assert_no_tmp(&dir);
-    }
     #[test]
     fn saved_refresh_retains_dated_prices_and_replaces_daily_report() {
         let dir = TempDir::new("daily");
@@ -573,7 +524,7 @@ mod tests {
         assert_eq!(second["members"][0]["p_i"], 4.);
         fs::write(&file, original.replacen("0.000008", "0.000300", 1)).unwrap();
         let jump = run("2026-01-30");
-        assert_eq!(jump["dropped"][0], "openai/gpt-4.1");
+        assert_eq!(jump["held_price"], json!(["openai/gpt-4.1"]));
         let next = run("2026-02-01");
         assert_eq!(next["review_date"], "2026-02-01");
         assert_eq!(next["members"][0]["model"], "openai/gpt-4o");

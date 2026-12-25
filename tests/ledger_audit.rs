@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! `ledger audit` (planning's test_survival_audit.py cases, ported) and
+//! `ledger audit` and
 //! `ledger nightly` on temp dirs and temp git repos only.
 use aeon::ledger::audit::{self, Nightly};
 use chrono::NaiveDate;
@@ -10,11 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-fn tmp(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("aeon-audit-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    d
+fn tmp(name: &str) -> aeon::scratch::Scratch {
+    aeon::scratch::test_dir(&format!("audit-{name}"))
 }
 
 fn make(path: &Path, landings: &[(&str, &str)], survival: &[(&str, &str, i64, i64)]) -> PathBuf {
@@ -159,21 +156,24 @@ fn missing_prev_ok_and_cli_result_line() {
         .map(OsString::from)
         .chain([d.join("none.db").into(), "--out".into(), out.clone().into()])
         .collect();
-    assert_eq!(audit::cli(&args), ("RESULT: OK\n".into(), 0));
+    assert_eq!(audit::cli(&args).unwrap(), ("RESULT: OK\n".into(), 0));
     assert_eq!(fs::read_to_string(out).unwrap(), "RESULT: OK\n");
     // Flags are counted on the RESULT line.
     make(&aeon::store::ledger_db(&d), &[("r2", "zz")], &[]);
     let args: Vec<OsString> = vec!["audit".into(), "--root".into(), d.clone().into()];
-    assert_eq!(audit::cli(&args), ("pending: 1\nRESULT: OK\n".into(), 0));
+    assert_eq!(
+        audit::cli(&args).unwrap(),
+        ("pending: 1\nRESULT: OK\n".into(), 0)
+    );
     attempt(&aeon::store::ledger_db(&d), "zz");
     assert_eq!(
-        audit::cli(&args),
+        audit::cli(&args).unwrap(),
         ("unresolved: r2 commit zz\nRESULT: FLAGS 1\n".into(), 0)
     );
 }
 
 #[test]
-fn nightly_defaults_to_the_t602_budget() {
+fn nightly_has_twenty_minutes_when_nothing_is_said() {
     let n = audit::parse_nightly(&[]).unwrap();
     assert_eq!(n.budget, Some(Duration::from_secs(1200)));
     assert_eq!((n.root, n.older_than), (aeon::store::default_root(), 14));
@@ -237,7 +237,7 @@ fn nightly_builds_carries_audits_and_archives() {
     fs::create_dir_all(aeon::store::ledger_dir(&root)).unwrap();
     // No repo in the record: found through --repos-under's index.
     let rec = format!(
-        "{{\"event\":\"outcome\",\"run_id\":\"r1\",\"result\":\"landed\",\"commit\":\"{c}\"}}\n"
+        "{{\"event\":\"outcome\",\"agent\":\"Codex\",\"run_id\":\"r1\",\"result\":\"landed\",\"commit\":\"{c}\"}}\n"
     );
     fs::write(
         aeon::store::ledger_dir(&root).join("2020-01-02.jsonl"),
@@ -324,7 +324,7 @@ fn nightly_flags_against_prev() {
     assert!(out.ends_with("RESULT: FLAGS 1\n"), "{out}");
 }
 
-/// T604: a budget-stopped run leaves landings pending (RESULT OK, `pending: N`);
+/// A budget-stopped run leaves landings pending (RESULT OK, `pending: N`);
 /// a full run flags only the commit that truly cannot be found.
 #[test]
 fn nightly_budget_stop_is_pending_not_unresolved() {
@@ -340,8 +340,8 @@ fn nightly_budget_stop_is_pending_not_unresolved() {
     let gone = "0123456789abcdef0123456789abcdef01234567";
     fs::create_dir_all(aeon::store::ledger_dir(&root)).unwrap();
     let rec = format!(
-        "{{\"event\":\"outcome\",\"run_id\":\"r1\",\"result\":\"landed\",\"commit\":\"{c}\"}}\n\
-         {{\"event\":\"outcome\",\"run_id\":\"r2\",\"result\":\"landed\",\"commit\":\"{gone}\"}}\n"
+        "{{\"event\":\"outcome\",\"agent\":\"Codex\",\"run_id\":\"r1\",\"result\":\"landed\",\"commit\":\"{c}\"}}\n\
+         {{\"event\":\"outcome\",\"agent\":\"Codex\",\"run_id\":\"r2\",\"result\":\"landed\",\"commit\":\"{gone}\"}}\n"
     );
     fs::write(
         aeon::store::ledger_dir(&root).join("2020-01-02.jsonl"),

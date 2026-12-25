@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-PROFILE: one profile per agent·model from three separate layers:
-//! (1) published benchmark results from the planning cache, (2) our A1-BENCH
-//! runs, (3) our real work from the ledger. Layers are never mixed; each keeps
-//! its own n and date. Nothing here touches the network.
+//! One profile per agent and model from separate layers: published benchmark
+//! results from the saved copies, and real work from the ledger. Layers are
+//! never mixed; each keeps its own count and date. Nothing here touches the
+//! network.
 
-use crate::bounded::{JSONL_MAX, STATE_MAX, read_text};
+use crate::bounded::{STATE_MAX, read_text};
 use crate::market;
+use crate::names::agent_name;
+use crate::report::Of;
+use crate::strike::{self, Left, Strikes};
+use crate::wrong_line;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -13,6 +17,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod runs;
 #[cfg(test)]
 mod tests;
 
@@ -21,6 +26,8 @@ type Tagged = Vec<(Run, BTreeSet<String>)>;
 
 /// Cells with fewer runs than this say "too few runs" and never rank.
 pub const MIN_N: u32 = 5;
+/// What an agent whose every run was struck shows, never 0 %.
+const NOT_MEASURED: &str = "not measured";
 
 /// Skill tags from free text (a brief, a branch name) and changed file paths.
 pub fn tag_skills(text: &str, paths: &[&str]) -> BTreeSet<String> {
@@ -70,24 +77,26 @@ pub fn tag_skills(text: &str, paths: &[&str]) -> BTreeSet<String> {
     tags
 }
 
-/// Wilson 95% interval for k successes out of n.
-pub fn wilson(k: u32, n: u32) -> (f64, f64) {
+/// Wilson 95% interval for k successes out of n; the rate is always inside it.
+pub fn wilson(k: u64, n: u64) -> (f64, f64) {
     if n == 0 {
         return (0.0, 1.0);
     }
-    let (k, n, z) = (f64::from(k), f64::from(n), 1.96_f64);
+    let (k, n, z) = (k as f64, n as f64, 1.959963984540054);
     let p = k / n;
     let d = 1.0 + z * z / n;
     let c = (p + z * z / (2.0 * n)) / d;
     let h = z * ((p * (1.0 - p) + z * z / (4.0 * n)) / n).sqrt() / d;
-    ((c - h).max(0.0), (c + h).min(1.0))
+    ((c - h).clamp(0.0, p), (c + h).clamp(p, 1.0))
 }
 
-fn role_name(raw: Option<&str>) -> &'static str {
-    match raw {
-        Some("test") | Some("tester") => "tester",
-        Some("review") | Some("audit") | Some("auditor") => "auditor",
-        Some("docs") | Some("ui") | Some("ui-docs") => "ui-docs",
+/// The role a profile prints: a reviewer is an auditor here, and every other
+/// word counts as a coder.
+pub(crate) fn role_name(raw: Option<&str>) -> &'static str {
+    match runs::role(raw.unwrap_or_default()) {
+        "tester" => "tester",
+        "reviewer" => "auditor",
+        "ui-docs" => "ui-docs",
         _ => "coder",
     }
 }
@@ -96,14 +105,13 @@ fn role_name(raw: Option<&str>) -> &'static str {
 struct Run {
     agent: String,
     model: String,
-    task: String,
     branch: String,
     /// The task's title as recorded with the run (`record event`).
     title: String,
     role: &'static str,
-    finished: bool,
     landed: bool,
-    wall_s: f64,
+    /// None when no record says how long it took.
+    seconds: Option<f64>,
     tokens_out: f64,
     rework: u32,
     undo_missed: bool,
@@ -128,10 +136,13 @@ impl Tally {
         self.landed += u32::from(landed);
     }
     fn to_json(&self) -> Value {
+        if self.n == 0 {
+            return json!({"n": 0, "landed": 0, "score": null, "note": NOT_MEASURED});
+        }
         if self.n < MIN_N {
             return json!({"n": self.n, "landed": self.landed, "score": null, "note": "too few runs"});
         }
-        let (lo, hi) = wilson(self.landed, self.n);
+        let (lo, hi) = wilson(self.landed.into(), self.n.into());
         json!({
             "n": self.n,
             "landed": self.landed,
@@ -143,26 +154,6 @@ impl Tally {
 
 fn round(x: f64) -> f64 {
     (x * 1000.0).round() / 1000.0
-}
-
-fn read_jsonl(dir: &Path) -> io::Result<Vec<Value>> {
-    let mut out = Vec::new();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Ok(out);
-    };
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
-        .collect();
-    files.sort();
-    for f in files {
-        for line in read_text(&f, JSONL_MAX)?.lines() {
-            if let Ok(v) = serde_json::from_str::<Value>(line) {
-                out.push(v);
-            }
-        }
-    }
-    Ok(out)
 }
 
 fn s(v: &Value, k: &str) -> Option<String> {
@@ -177,7 +168,7 @@ impl Run {
             match word {
                 "quiet" | "stall" | "stalls" | "stalled" | "timeout" | "rm9" => self.stalled = true,
                 "loop" | "loops" | "looping" => self.loops = true,
-                // RM1 is the reasoning loop that exits 5 without an edit.
+                // Older records call a reasoning loop without an edit so.
                 "rm1" => {
                     self.loops = true;
                     self.empty = true;
@@ -196,8 +187,9 @@ impl Run {
     }
 }
 
-/// Join ledger events by run_id into runs (start, end, verdict, outcome, notes).
-fn runs(events: &[Value]) -> Vec<Run> {
+/// The finished runs of these records, with what went wrong in each.
+fn finished(events: &[Value]) -> Vec<Run> {
+    let joined = runs::join(events);
     let mut by: BTreeMap<String, Run> = BTreeMap::new();
     for e in events {
         let Some(id) = s(e, "run_id") else { continue };
@@ -226,55 +218,30 @@ fn runs(events: &[Value]) -> Vec<Run> {
                 || e["undo_survived"] == true
                 || e["undo_survived"].as_u64().is_some_and(|n| n > 0);
         }
-        match ev.as_str() {
-            "start" | "end" => {
-                for (k, slot) in [
-                    ("agent", &mut r.agent),
-                    ("model", &mut r.model),
-                    ("task", &mut r.task),
-                    ("branch", &mut r.branch),
-                    ("title", &mut r.title),
-                ] {
-                    if let Some(x) = s(e, k) {
-                        *slot = x;
-                    }
-                }
-                if e.get("role").is_some_and(|x| !x.is_null()) || ev == "start" {
-                    r.role = role_name(e.get("role").and_then(Value::as_str));
-                }
-                if ev == "end" {
-                    r.finished = true;
-                    r.exit = e.get("exit").and_then(Value::as_i64);
-                    r.ts = s(e, "ts").unwrap_or_default();
-                    r.wall_s = e.get("wall_s").and_then(Value::as_f64).unwrap_or(0.0);
-                    r.tokens_out = e
-                        .pointer("/tokens/out")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0);
-                    r.empty |= r.exit == Some(5);
-                }
-            }
-            "verdict" => {
-                r.empty |= e["outcome"] == "no-op";
-                r.rework = r
-                    .rework
-                    .max(e.get("rework_rounds").and_then(Value::as_u64).unwrap_or(0) as u32);
-            }
-            "outcome" => {
-                r.landed |= s(e, "result").as_deref() == Some("landed");
-                r.rework = r
-                    .rework
-                    .max(e.get("rework_rounds").and_then(Value::as_u64).unwrap_or(0) as u32);
-            }
-            _ => {}
+        if matches!(ev.as_str(), "verdict" | "outcome") {
+            r.empty |= ev == "verdict" && e["outcome"] == "no-op";
+            r.landed |= ev == "outcome" && e["result"] == "landed";
+            r.rework = r
+                .rework
+                .max(e["rework_rounds"].as_u64().unwrap_or(0) as u32);
         }
     }
-    by.into_values()
-        .map(|mut r| {
-            r.agent = crate::report::hourly::agent_name(&r.agent);
-            r
+    by.into_iter()
+        .filter_map(|(id, mut r)| {
+            let run = joined.get(&id).filter(|run| run.finished)?;
+            r.agent = run.agent();
+            r.model = run.text("model").to_owned();
+            r.branch = run.text("branch").to_owned();
+            r.title = run.text("title").to_owned();
+            r.role = role_name(run.field("role").as_str());
+            r.exit = run.field("exit").as_i64();
+            r.empty |= r.exit == Some(5);
+            r.ts = run.ended.clone();
+            r.seconds = run.seconds;
+            r.tokens_out = run.field("tokens")["out"].as_f64().unwrap_or(0.0);
+            Some(r)
         })
-        .filter(|r| r.finished && !r.agent.is_empty())
+        .filter(|r| !r.agent.is_empty())
         .collect()
 }
 
@@ -323,13 +290,11 @@ fn skill_name(tag: &str) -> &str {
     }
 }
 
-fn layer3(events: &[Value], agent: Option<&str>) -> BTreeMap<(String, String), Value> {
-    let all = runs(events);
+pub(crate) fn layer3(events: &[Value], agent: Option<&str>) -> BTreeMap<(String, String), Value> {
+    let all = finished(events);
     let mut groups: BTreeMap<(String, String), Tagged> = BTreeMap::new();
     for r in all {
-        if agent
-            .is_some_and(|a| !crate::report::hourly::agent_name(a).eq_ignore_ascii_case(&r.agent))
-        {
+        if agent.is_some_and(|a| !agent_name(a).eq_ignore_ascii_case(&r.agent)) {
             continue;
         }
         // Skills come from what the run itself recorded; Aeon reads no briefs.
@@ -340,19 +305,31 @@ fn layer3(events: &[Value], agent: Option<&str>) -> BTreeMap<(String, String), V
             .or_default()
             .push((r, tags));
     }
+    for e in events.iter().filter(|e| e["event"] == strike::LEFT) {
+        if let Some(name) = s(e, "agent").map(|a| agent_name(&a))
+            && agent.is_none_or(|a| agent_name(a).eq_ignore_ascii_case(&name))
+        {
+            let model = s(e, "model").unwrap_or_default();
+            groups.entry((name, model)).or_default();
+        }
+    }
     let mut out = BTreeMap::new();
     for (key, rs) in groups {
         let mut all = Tally::default();
         let mut skills: BTreeMap<String, Tally> = BTreeMap::new();
         let mut roles: BTreeMap<&str, Tally> = BTreeMap::new();
-        let (mut wall, mut tok, mut rework) = (0.0, 0.0, 0u32);
+        let (mut timed, mut tok, mut rework) = ((0.0, 0u32), 0.0, 0u32);
         for (r, tags) in &rs {
             all.add(r.landed);
             roles.entry(r.role).or_default().add(r.landed);
             for t in tags {
                 skills.entry(t.clone()).or_default().add(r.landed);
             }
-            wall += r.wall_s;
+            // A run without a time says nothing about how long one takes.
+            if let Some(s) = r.seconds {
+                timed.0 += s;
+                timed.1 += u32::from(r.landed);
+            }
             tok += r.tokens_out;
             rework += r.rework;
         }
@@ -373,7 +350,7 @@ fn layer3(events: &[Value], agent: Option<&str>) -> BTreeMap<(String, String), V
         };
         let refs: Vec<&Run> = rs.iter().map(|(r, _)| r).collect();
         let (counts, modes) = failure_modes(&refs);
-        let per_landed = |x: f64| (all.landed > 0).then(|| round(x / f64::from(all.landed)));
+        let per = |x: f64, landed: u32| (landed > 0).then(|| round(x / f64::from(landed)));
         out.insert(
             key,
             json!({
@@ -385,8 +362,8 @@ fn layer3(events: &[Value], agent: Option<&str>) -> BTreeMap<(String, String), V
                 "failure_counts": counts,
                 "failure_modes": modes,
                 "rework_rounds": rework,
-                "minutes_per_landed": per_landed(wall / 60.0),
-                "tokens_out_per_landed": per_landed(tok),
+                "minutes_per_landed": per(timed.0 / 60.0, timed.1),
+                "tokens_out_per_landed": per(tok, all.landed),
                 "usd_per_landed": null,
                 "recent": crate::prompt::tiers::measure(&refs.iter().map(|r| (r.ts.as_str(), r.landed, r.exit == Some(5))).collect::<Vec<_>>()).to_json(),
             }),
@@ -489,10 +466,6 @@ fn layer1(dir: &Path, model: &str, map: &Value) -> Value {
             out.insert(name.into(), metric);
         }
     }
-    if let Some((date, v)) = latest(&dir.join("swebench")) {
-        let hit = v.get("rates").and_then(|r| r.get(&id)).cloned();
-        out.insert("swebench_verified".into(), cell(date, hit));
-    }
     Value::Object(out)
 }
 
@@ -503,62 +476,32 @@ fn cell(date: String, v: Option<Value>) -> Value {
     }
 }
 
-/// Layer 2: A1-BENCH result lines {agent, model, skills, size, pass}.
-fn layer2(events: &[Value], agent: &str, model: &str) -> Value {
-    let mut skills: BTreeMap<String, Tally> = BTreeMap::new();
-    for e in events {
-        if s(e, "agent")
-            .map(|a| crate::report::hourly::agent_name(&a))
-            .as_deref()
-            != Some(agent)
-            || s(e, "model").as_deref() != Some(model)
-        {
-            continue;
-        }
-        let pass = e.get("pass").and_then(Value::as_bool).unwrap_or(false);
-        for t in e
-            .get("skills")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(t) = t.as_str() {
-                skills.entry(t.to_owned()).or_default().add(pass);
-            }
-        }
-    }
-    if skills.is_empty() {
-        return json!({"note": "no data yet"});
-    }
-    json!({"skills": skills.iter().map(|(k, t)| (k.clone(), t.to_json())).collect::<serde_json::Map<_, _>>()})
-}
-
 pub struct Inputs {
     pub ledger: PathBuf,
     pub benchmarks: PathBuf,
-    pub bench: PathBuf,
 }
 
 /// Every profile, the routing suggestions and the brief's heat table.
 pub fn build(inp: &Inputs, agent: Option<&str>) -> io::Result<Value> {
-    build_with(inp, agent, crate::report::hourly::RETIRED)
+    build_with(inp, agent, &crate::agents::retired())
 }
 
-/// [`build`] against a given retired roster: with no agent named, retired
+/// [`build`] with these agents retired: with no agent named, retired
 /// agents leave the profiles, routing and heat table; naming one still reads
 /// its history.
 pub fn build_with(inp: &Inputs, agent: Option<&str>, retired: &[&str]) -> io::Result<Value> {
-    let events = read_jsonl(&inp.ledger)?;
-    let bench = read_jsonl(&inp.bench)?;
+    let strikes = inp.ledger.parent().map(Strikes::load).transpose()?;
+    let strikes = strikes.unwrap_or_default();
+    let events = strikes.keep(runs::records(&inp.ledger)?);
     let mut l3 = layer3(&events, agent);
     if agent.is_none() {
         l3.retain(|(a, _), _| !crate::report::hourly::is_retired(a, retired));
     }
-    // T624: each agent's calibration, probation and gains (tuning-state.json).
+    // Each agent's calibration, probation and gains (tuning-state.json).
     let tune = inp
         .ledger
         .parent()
-        .map_or_else(|| json!({"rows": []}), crate::prompt::tune::summary);
+        .map_or_else(|| Ok(json!({"rows": []})), crate::prompt::tune::summary)?;
     let tune_of = |a: &str, m: &str| {
         tune["rows"]
             .as_array()
@@ -577,7 +520,7 @@ pub fn build_with(inp: &Inputs, agent: Option<&str>, retired: &[&str]) -> io::Re
     let mut profiles = Vec::new();
     for ((a, m), work) in &l3 {
         let recent = &work["recent"];
-        profiles.push(json!({
+        let mut profile = json!({
             "agent": a,
             "model": m,
             "tier": recent["tier"],
@@ -586,31 +529,56 @@ pub fn build_with(inp: &Inputs, agent: Option<&str>, retired: &[&str]) -> io::Re
             "n": recent["n"],
             "tune": tune_of(a, m),
             "published": layer1(&inp.benchmarks, m,&coding),
-            "bench": layer2(&bench, a, m),
             "work": work,
-        }));
+        });
+        let for_unit = |r: &Value| {
+            s(r, "agent").is_some_and(|agent| agent_name(&agent) == *a)
+                && s(r, "model").unwrap_or_default() == *m
+        };
+        Left::when(&events, for_unit).note(&mut profile);
+        profiles.push(profile);
     }
     let mut brief = heat(&l3);
     brief["tune"] = tune["rows"].clone();
     // Per configuration (agent·model·effort·temperature) and task type,
     // calibration and real work apart; routing by cost per pass.
     let mut outcomes = ledger_outcomes(&events);
+    let shown = |name: &str| {
+        agent.map_or_else(
+            || !crate::report::hourly::is_retired(name, retired),
+            |a| agent_name(a).eq_ignore_ascii_case(name),
+        )
+    };
+    let by = |e: &Value| shown(&agent_name(e["agent"].as_str().unwrap_or_default()));
+    let mut left = Left::when(&events, by);
     if let Some(root) = inp.ledger.parent() {
-        outcomes.extend(calibration_outcomes(&crate::store::calibration(root)));
+        let (more, out) = calibration_judged(&crate::store::calibration(root), &strikes);
+        outcomes.extend(more);
+        left.merge(&out);
     }
+    let problems: Vec<Value> = strikes.problems().into_iter().filter(by).collect();
     let configs = config_profile(&outcomes);
     let config_routing = config_routing(&configs, crate::prompt::pid::DEFAULT_SETPOINT);
-    Ok(json!({
+    left.note(&mut brief);
+    if !problems.is_empty() {
+        brief["setup_problems"] = json!(problems);
+    }
+    let mut doc = json!({
         "profiles": profiles,
         "routing": routing(&l3),
         "configs": configs,
         "config_routing": config_routing,
         "brief": brief,
-    }))
+    });
+    left.note(&mut doc);
+    if !problems.is_empty() {
+        doc["setup_problems"] = json!(problems);
+    }
+    Ok(doc)
 }
 
 /// Per skill, agents with n >= MIN_N ranked by the interval's lower bound.
-/// Suggestions only: `approved` stays false until the owner sets it.
+/// Suggestions only: `approved` stays false until the user sets it.
 pub fn routing(l3: &BTreeMap<(String, String), Value>) -> Value {
     let mut by: BTreeMap<String, Vec<(f64, String)>> = BTreeMap::new();
     for ((a, m), w) in l3 {
@@ -633,26 +601,12 @@ pub fn routing(l3: &BTreeMap<(String, String), Value>) -> Value {
         .collect();
     json!({
         "approved": false,
-        "note": "suggested preferences; take effect only after the owner approves them, after a full role-rotation cycle",
+        "note": "suggested preferences; take effect only after the user approves them, after a full role-rotation cycle",
         "prefer": prefer,
     })
 }
 
-/// Read a skill's effective order from routing.json. Missing or malformed
-/// approval leaves the scheduler's default order untouched.
-pub fn approved_preferences<'a>(routing: &'a Value, skill: &str) -> Vec<&'a str> {
-    if routing["approved"] != true {
-        return Vec::new();
-    }
-    routing["prefer"][skill]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect()
-}
-
-/// The Profiles slide: skill × agent; cells with n < MIN_N say "too few runs".
+/// The heat map: skill × agent; cells with n < MIN_N say "too few runs".
 pub fn heat(l3: &BTreeMap<(String, String), Value>) -> Value {
     let agents: Vec<String> = l3.keys().map(|(a, m)| format!("{a}·{m}")).collect();
     let skills: BTreeSet<String> = l3
@@ -671,6 +625,7 @@ pub fn heat(l3: &BTreeMap<(String, String), Value>) -> Value {
             let cells: Vec<Value> = l3
                 .values()
                 .map(|w| match w["skills"].get(sk) {
+                    _ if w["overall"]["n"] == 0 => json!({"n": 0, "text": NOT_MEASURED}),
                     Some(t) if !t["score"].is_null() => json!({"score": t["score"], "n": t["n"]}),
                     Some(t) => json!({"n": t["n"], "text": "too few runs"}),
                     None => json!({"n": 0, "text": "too few runs"}),
@@ -682,53 +637,67 @@ pub fn heat(l3: &BTreeMap<(String, String), Value>) -> Value {
     json!({"title": "Profiles", "agents": agents, "rows": rows})
 }
 
-/// `aeon profile [--agent X] [--root DIR] [--routing FILE] [--brief FILE] --json`
+/// `aeon profile [--agent X] [--root DIR] [--host ID|--by-host] [--routing FILE] [--brief FILE] --json`
 pub fn execute(args: Vec<OsString>) -> io::Result<String> {
-    let bad = || {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected profile [--agent X] [--root DIR] [--routing FILE] [--brief FILE] --json",
-        )
-    };
     let mut args = args.into_iter();
     let (mut agent, mut root, mut json_flag) = (None, crate::store::default_root(), false);
     let (mut routing_out, mut brief_out) = (None, None);
+    let mut of = Of::All;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--json") => json_flag = true,
             Some("--agent") => {
-                agent = Some(args.next().ok_or_else(bad)?.to_string_lossy().into_owned())
+                agent = Some(
+                    args.next()
+                        .ok_or_else(wrong_line)?
+                        .to_string_lossy()
+                        .into_owned(),
+                )
             }
-            Some("--root") => root = args.next().ok_or_else(bad)?.into(),
-            Some("--routing") => routing_out = Some(PathBuf::from(args.next().ok_or_else(bad)?)),
-            Some("--brief") => brief_out = Some(PathBuf::from(args.next().ok_or_else(bad)?)),
-            _ => return Err(bad()),
+            Some("--root") => root = args.next().ok_or_else(wrong_line)?.into(),
+            Some("--host") if of == Of::All => {
+                let host = args.next().ok_or_else(wrong_line)?;
+                of = Of::Host(host.to_str().ok_or_else(wrong_line)?.to_owned())
+            }
+            Some("--by-host") if of == Of::All => of = Of::Each,
+            Some("--routing") => {
+                routing_out = Some(PathBuf::from(args.next().ok_or_else(wrong_line)?))
+            }
+            Some("--brief") => brief_out = Some(PathBuf::from(args.next().ok_or_else(wrong_line)?)),
+            _ => return Err(wrong_line()),
         }
     }
-    if !json_flag {
-        return Err(bad());
+    // One file holds one profile.
+    if !json_flag || of == Of::Each && (routing_out.is_some() || brief_out.is_some()) {
+        return Err(wrong_line());
     }
     let inp = Inputs {
         ledger: crate::store::ledger_dir(&root),
         benchmarks: crate::store::benchmarks(&root),
-        bench: crate::store::bench(&root),
     };
-    let v = build(&inp, agent.as_deref())?;
-    if let Some(p) = routing_out {
-        fs::write(p, crate::canonical::to_vec_pretty(&v["routing"])?)?;
-    }
-    if let Some(p) = brief_out {
-        fs::write(p, crate::canonical::to_vec_pretty(&v["brief"])?)?;
-    }
-    Ok(crate::canonical::to_string_pretty(&v)?)
+    let one = || -> io::Result<String> {
+        let mut v = build(&inp, agent.as_deref())?;
+        crate::chain::note(&root, &mut v);
+        crate::host::note(&root, &mut v);
+        if let Some(p) = &routing_out {
+            fs::write(p, crate::canonical::to_vec_pretty(&v["routing"])?)?;
+        }
+        if let Some(p) = &brief_out {
+            fs::write(p, crate::canonical::to_vec_pretty(&v["brief"])?)?;
+        }
+        Ok(crate::canonical::to_string_pretty(&v)?)
+    };
+    let all = crate::report::by_host(&root, &of, true, || one().map_err(|e| e.to_string()));
+    all.map(|text| text.trim_end().to_owned())
+        .map_err(io::Error::other)
 }
 
-/// Per-configuration profile (owner, 2026-12-18): the unit is
-/// agent·model·effort (·temperature where set); per task type (the T805
-/// tags: language, area, size) and per layer (`calibration` or `real`, kept
-/// apart with their own n and newest date): pass rate with its Wilson
-/// interval, cost per pass, minutes per pass and failure modes. Cells under
-/// `MIN_N` say "too few runs" and are never filled in or ranked.
+/// Per-configuration profile: the unit is agent·model·effort (·temperature
+/// where set); per task type (skill tags) and per layer (`calibration` or
+/// `real`, kept apart with their own n and newest date): pass rate with its
+/// Wilson interval, cost per pass, minutes per pass and failure modes. Cells
+/// under `MIN_N` say "too few runs" and are never filled in or ranked; one
+/// run of unknown cost leaves the cost per pass unknown.
 ///
 /// Each outcome: `{agent, model, effort, temperature, layer, task_type,
 /// pass, usd, minutes, failure, ts}`.
@@ -738,8 +707,11 @@ pub fn config_profile(outcomes: &[Value]) -> Vec<Value> {
     struct Cell {
         n: u32,
         k: u32,
-        usd: f64,
+        /// None once a run's cost is not known.
+        usd: Option<f64>,
+        /// Minutes and passes of the runs whose time is known.
         minutes: f64,
+        timed: u32,
         failures: BTreeMap<String, u32>,
         newest: String,
     }
@@ -759,11 +731,17 @@ pub fn config_profile(outcomes: &[Value]) -> Vec<Value> {
             o["task_type"].as_str().unwrap_or("untagged").to_owned(),
             config,
         );
-        let c = cells.entry(key).or_default();
+        let c = cells.entry(key).or_insert_with(|| Cell {
+            usd: Some(0.0),
+            ..Cell::default()
+        });
         c.n += 1;
         c.k += u32::from(o["pass"] == true);
-        c.usd += o["usd"].as_f64().unwrap_or(0.0);
-        c.minutes += o["minutes"].as_f64().unwrap_or(0.0);
+        c.usd = c.usd.zip(o["usd"].as_f64()).map(|(a, b)| a + b);
+        if let Some(m) = o["minutes"].as_f64() {
+            c.minutes += m;
+            c.timed += u32::from(o["pass"] == true);
+        }
         if o["pass"] != true {
             let f = o["failure"].as_str().unwrap_or("failed").to_owned();
             *c.failures.entry(f).or_insert(0) += 1;
@@ -783,13 +761,13 @@ pub fn config_profile(outcomes: &[Value]) -> Vec<Value> {
                 v["note"] = json!("too few runs");
                 return v;
             }
-            let (lo, hi) = wilson(c.k, c.n);
+            let (lo, hi) = wilson(c.k.into(), c.n.into());
             let mut v = base;
             v["passed"] = json!(c.k);
             v["pass_rate"] = json!(f64::from(c.k) / f64::from(c.n));
             v["ci95"] = json!([lo, hi]);
-            v["cost_per_pass"] = json!((c.k > 0).then(|| c.usd / f64::from(c.k)));
-            v["minutes_per_pass"] = json!((c.k > 0).then(|| c.minutes / f64::from(c.k)));
+            v["cost_per_pass"] = json!(c.usd.filter(|_| c.k > 0).map(|x| x / f64::from(c.k)));
+            v["minutes_per_pass"] = json!((c.timed > 0).then(|| c.minutes / f64::from(c.timed)));
             v["failures"] = json!(c.failures);
             v
         })
@@ -797,9 +775,9 @@ pub fn config_profile(outcomes: &[Value]) -> Vec<Value> {
 }
 
 /// Routing by task type: configurations whose low end meets the setpoint
-/// less the tier margin, cheapest per pass first; the real layer decides
-/// where it has such a cell, else calibration. Not approved until the
-/// owner says so (routing.json `approved`).
+/// less the tier margin, cheapest per pass first and those of unknown cost
+/// last; the real layer decides where it has such a cell, else calibration.
+/// Not approved until the user says so (routing.json `approved`).
 pub fn config_routing(cells: &[Value], setpoint: f64) -> Value {
     let mut prefer = serde_json::Map::new();
     let types: BTreeSet<&str> = cells
@@ -816,14 +794,17 @@ pub fn config_routing(cells: &[Value], setpoint: f64) -> Value {
                         .as_f64()
                         .is_some_and(|lo| lo >= setpoint - crate::prompt::tune::MARGIN)
                 })
-                .filter(|c| c["cost_per_pass"].is_number())
                 .collect();
             if ok.is_empty() {
                 continue;
             }
+            // An unknown cost says nothing against a good result: those come
+            // after the known ones, the surest first.
             ok.sort_by(|a, b| {
-                let c = |v: &Value| v["cost_per_pass"].as_f64().unwrap_or(f64::INFINITY);
-                c(a).total_cmp(&c(b))
+                let cost = |v: &Value| v["cost_per_pass"].as_f64().unwrap_or(f64::INFINITY);
+                let low = |v: &Value| v["ci95"][0].as_f64().unwrap_or(0.0);
+                let by_cost = cost(a).total_cmp(&cost(b));
+                by_cost.then(low(b).total_cmp(&low(a)))
             });
             prefer.insert(
                 t.to_owned(),
@@ -835,85 +816,58 @@ pub fn config_routing(cells: &[Value], setpoint: f64) -> Value {
     json!({"approved": false, "setpoint": setpoint, "prefer": prefer})
 }
 
-/// Real-work outcomes for [`config_profile`] from the ledger: each run's
-/// start/end (agent, model, effort, temperature, duration, usd, branch,
-/// task) joined with its final outcome; one outcome per T805 skill tag of
-/// the run (branch and task text), `untagged` when none.
+/// Real-work outcomes for [`config_profile`] from the ledger: one per skill
+/// tag of each judged run (branch and task text), `untagged` when none.
 pub fn ledger_outcomes(events: &[Value]) -> Vec<Value> {
-    let mut runs: BTreeMap<String, Value> = BTreeMap::new();
-    for e in events {
-        let Some(id) = e["run_id"].as_str() else {
-            continue;
-        };
-        let r = runs.entry(id.to_owned()).or_insert_with(|| json!({}));
-        match e["event"].as_str() {
-            Some("start" | "end") if e["calibration"] != true => {
-                for k in [
-                    "agent",
-                    "model",
-                    "effort",
-                    "temperature",
-                    "branch",
-                    "task",
-                    "ts",
-                    "usd",
-                    "duration_s",
-                ] {
-                    if !e[k].is_null() {
-                        r[k] = e[k].clone();
-                    }
-                }
-                if e["event"] == "end" {
-                    r["reason"] = e["reason"].clone();
-                }
-            }
-            Some("outcome") => r["result"] = e["result"].clone(),
-            _ => {}
-        }
-    }
     let mut out = vec![];
-    for r in runs.values() {
-        let (Some(result), Some(_)) = (r["result"].as_str(), r["agent"].as_str()) else {
+    for r in runs::join(events).values() {
+        let Some(result) = r.result.as_deref() else {
             continue;
         };
-        if matches!(result, "held" | "pending") {
+        if r.text("agent").is_empty()
+            || *r.field("calibration") == true
+            || matches!(result, "held" | "pending")
+        {
             continue;
         }
-        let text = format!(
-            "{} {}",
-            r["branch"].as_str().unwrap_or(""),
-            r["task"].as_str().unwrap_or("")
-        );
+        let text = format!("{} {}", r.text("branch"), r.text("task"));
         let mut tags: Vec<String> = tag_skills(&text, &[]).into_iter().collect();
         if tags.is_empty() {
             tags.push("untagged".into());
         }
         for t in tags {
-            out.push(json!({"agent": crate::report::hourly::agent_name(r["agent"].as_str().unwrap_or("")),
-                "model": r["model"], "effort": r["effort"], "temperature": r["temperature"],
+            out.push(json!({"agent": r.agent(), "model": r.field("model"),
+                "effort": r.field("effort"), "temperature": r.field("temperature"),
                 "layer": "real", "task_type": t, "pass": result == "landed",
-                "usd": r["usd"], "minutes": r["duration_s"].as_f64().map(|s| s / 60.0),
-                "failure": (result != "landed").then(|| result.to_owned()), "ts": r["ts"]}));
+                "usd": r.usd, "minutes": r.seconds.map(|s| s / 60.0),
+                "failure": (result != "landed").then_some(result), "ts": r.field("ts")}));
         }
     }
     out
 }
 
 /// Calibration outcomes for [`config_profile`]: judged attempts of every
-/// bench result under `dir` (data/calibration), tagged like real work.
-pub fn calibration_outcomes(dir: &Path) -> Vec<Value> {
+/// result under `dir`, tagged like real work.
+pub(crate) fn calibration_judged(dir: &Path, strikes: &Strikes) -> (Vec<Value>, Left) {
     let mut out = vec![];
+    let mut left = Left::default();
     let Ok(entries) = fs::read_dir(dir) else {
-        return out;
+        return (out, left);
     };
     // Void results never count. Per agent·model·suite only the newest harness
     // fingerprint is used (older harnesses measured something else), each
     // attempt once (a resumed pass repeats its judged attempts).
     let mut docs: Vec<Value> = entries
         .flatten()
-        .filter_map(|e| read_text(&e.path().join("result.json"), STATE_MAX).ok())
-        .filter_map(|t| serde_json::from_str::<Value>(&t).ok())
-        .filter(|d| d["void"].is_null() || d["void"] == false)
+        .filter_map(|e| {
+            let text = read_text(&e.path().join("result.json"), STATE_MAX).ok()?;
+            let mut d = serde_json::from_str::<Value>(&text).ok()?;
+            if d["void"].is_null() || d["void"] == false {
+                left.merge(&strikes.mark(&e.path(), &mut d));
+                return Some(d);
+            }
+            None
+        })
         .collect();
     docs.sort_by_key(|d| d["timestamp"].as_u64().unwrap_or(0));
     let mut newest: std::collections::HashMap<String, String> = Default::default();
@@ -978,5 +932,5 @@ pub fn calibration_outcomes(dir: &Path) -> Vec<Value> {
             }
         }
     }
-    out
+    (out, left)
 }

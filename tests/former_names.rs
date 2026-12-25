@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! T1761: no file of this repository, by its text or its name, holds a name
+//! No file of this repository, by its text or its name, holds a name
 //! the program had before it was Aeon. The names are put together from
 //! pieces here, so this file passes its own check.
 use std::fs;
@@ -81,6 +81,77 @@ fn no_file_holds_a_former_name() {
         }
     }
     assert!(found.is_empty(), "former names in:\n{}", found.join("\n"));
+}
+
+/// Whether a line of a comment or of a page speaks of a task or a decision by
+/// its number, which says nothing to a reader of this repository. In a page
+/// one in brackets does; others are examples of what a user calls a task.
+fn names_a_number(line: &str, page: bool) -> bool {
+    let number = |word: &str| {
+        let digits = word.strip_prefix(['T', 'D']).unwrap_or("");
+        // A second try has a letter behind the number.
+        let digits = digits.trim_end_matches(char::is_lowercase);
+        let long = if word.starts_with('T') { 3..=4 } else { 1..=3 };
+        long.contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+    };
+    if page {
+        let inside = line.split('(').skip(1);
+        let mut inside = inside.filter_map(|s| s.split(')').next());
+        return inside.any(|s| s.split(", ").all(number));
+    }
+    let comment = line.trim_start().strip_prefix("//");
+    let mut words = comment
+        .into_iter()
+        .flat_map(|c| c.split(|c: char| !c.is_alphanumeric()));
+    words.any(number)
+}
+
+#[test]
+fn no_text_names_an_internal_number() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut found = Vec::new();
+    let mut looked = 0;
+    for file in files(root) {
+        let name = file.to_string_lossy().replace('\\', "/");
+        let code = name == "build.rs" || name.starts_with("src/");
+        let page = [
+            "README.md",
+            "CHANGELOG.md",
+            "DESIGN.md",
+            "docs/ACTIONS.md",
+            "docs/SUPERVISE.md",
+            "docs/LIVE-FEED.md",
+            "docs/RECOGNITION.md",
+        ]
+        .contains(&&*name)
+            || name.starts_with("docs/manual/");
+        if !code && !page {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(root.join(&file)) else {
+            continue;
+        };
+        looked += 1;
+        let lines = text.lines().enumerate();
+        let bad = lines.filter(|(_, line)| names_a_number(line, page));
+        found.extend(bad.map(|(i, _)| format!("{name}:{}", i + 1)));
+    }
+    assert!(looked > 150, "{looked}");
+    assert!(
+        found.is_empty(),
+        "internal numbers in:\n{}",
+        found.join("\n")
+    );
+    let id = ["T", "1234"].concat();
+    assert!(names_a_number(
+        &format!("    /// Paused ({id}): no clock"),
+        false
+    ));
+    assert!(names_a_number(&format!("// {}3: kept", "D"), false));
+    assert!(names_a_number(&format!("# Feed ({id})"), true));
+    assert!(names_a_number(&format!("- Fixed ({id}, {id}r)."), true));
+    assert!(!names_a_number(&format!("let id = \"{id}\";"), false));
+    assert!(!names_a_number(&format!("aeon pause --task {id}"), true));
 }
 
 #[test]

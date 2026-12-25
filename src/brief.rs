@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! T185 snapshots use complete Pacific calendar days, unlike UTC history.
-mod publish;
-
+//! A snapshot uses complete Pacific calendar days, unlike the reports, which use UTC.
 use crate::{
     git::{Counts, Lines},
     history::{amount, ratio, storage},
@@ -13,7 +11,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     path::Path,
-    time::SystemTime,
 };
 
 type Time = DateTime<Utc>;
@@ -22,7 +19,7 @@ type Time = DateTime<Utc>;
 const VALID_SECONDS: u64 = 6 * 3600;
 
 // America/Los_Angeles under the US rules in effect since 2007.
-pub(crate) fn pacific(t: Time) -> NaiveDate {
+fn pacific(t: Time) -> NaiveDate {
     let sunday = |m, n, h| {
         NaiveDate::from_weekday_of_month_opt(t.year(), m, Weekday::Sun, n)
             .unwrap()
@@ -47,9 +44,16 @@ fn time(v: &Value) -> Option<Time> {
     v.as_str()?.parse().ok()
 }
 
+fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if bytes.len() > 1024 * 1024 {
+        return Err(io::Error::other("brief exceeds 1 MiB"));
+    }
+    crate::files::replace_private(path, bytes)
+}
+
 /// `aeon export`: reads the state dir and writes only `path`.
 pub fn execute(state: &Path, path: &Path, day: Option<NaiveDate>) -> io::Result<()> {
-    export(state, path, day, Time::from(SystemTime::now()))
+    export(state, path, day, crate::clock::now())
 }
 
 fn export(state: &Path, path: &Path, day: Option<NaiveDate>, now: Time) -> io::Result<()> {
@@ -66,10 +70,10 @@ fn export(state: &Path, path: &Path, day: Option<NaiveDate>, now: Time) -> io::R
         date - Days::new(14),
         date - Days::new(1),
     )?;
-    let brief = crate::store::market_dir(state);
-    let market = match storage::optional(&brief.join(format!("archive/{date}.json")))? {
+    let archive = crate::store::market_archive(state).join(format!("{date}.json"));
+    let market = match storage::optional(&archive)? {
         Some(v) => v,
-        None => storage::optional(&brief.join("prices.json"))?.unwrap_or_default(),
+        None => storage::optional(&crate::store::market_prices(state))?.unwrap_or_default(),
     };
     let data = Sources {
         ledger: &ledger,
@@ -78,7 +82,7 @@ fn export(state: &Path, path: &Path, day: Option<NaiveDate>, now: Time) -> io::R
         rates: &config["agents"],
         market: &market,
     };
-    publish::write(path, &data.snapshot(date, now)?)
+    publish(path, &data.snapshot(date, now)?)
 }
 
 struct Sources<'a> {
@@ -122,7 +126,7 @@ impl Sources<'_> {
                 }
             }
         }
-        // Planning assigns manual weekly observations to a known enclosing week.
+        // What somebody noted by hand counts to the week that encloses it.
         let mut resets = BTreeMap::<&str, BTreeSet<Time>>::new();
         for pool in self.ledger.probes.keys() {
             if pool.window == "weekly"
@@ -363,7 +367,7 @@ impl Sources<'_> {
             if *window == "weekly" {
                 weeks.push(points)
             }
-            let mut entry = json!({"window":window,"resets_at":reset.map(|t|t.to_rfc3339_opts(chrono::SecondsFormat::AutoSi,true)),"used_pct":valid.then_some(last),"points":points,"reasons":{}});
+            let mut entry = json!({"window":window,"resets_at":reset.map(crate::clock::exact),"used_pct":valid.then_some(last),"points":points,"reasons":{}});
             explain(&mut entry, "resets_at", "missing reset");
             explain(&mut entry, "used_pct", "invalid percentage");
             explain(
@@ -378,7 +382,7 @@ impl Sources<'_> {
         } else {
             weeks.into_iter().sum::<Option<f64>>()
         };
-        let rate = crate::agent_rate(self.rates, name);
+        let rate = crate::names::rate(self.rates, name);
         let (cost, cost_reason) = if rate["billing"] == "plan" {
             let price = amount(&rate["monthly_usd"]);
             (
@@ -459,12 +463,7 @@ impl Stats<'_> {
             .iter()
             .map(|r| {
                 let e = r.end?;
-                amount(if e["wall_s"].is_null() {
-                    &e["duration_s"]
-                } else {
-                    &e["wall_s"]
-                })
-                .filter(|v| *v < 2f64.powi(63))
+                amount(crate::profile::runs::seconds_field(e)).filter(|v| *v < 2f64.powi(63))
             })
             .collect::<Option<Vec<_>>>()
             .filter(|v| !v.is_empty())

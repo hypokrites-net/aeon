@@ -1,78 +1,23 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Read-only source for the baseline collector. No job or debug privileges.
+use super::list::living;
 use super::{
-    Filetime, GetProcessTimes, OpenProcess, Owned, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_VM_READ, command_line, current_directory, filetime, image_name, memory, process_briefs,
-    window_title,
+    OpenProcess, Owned, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, boot_ms, command_line,
+    current_directory, filetime, image_name, times, window_title,
 };
-use crate::windows::{
-    Endpoint, OwnerRow, Process, ProcessTimes, SystemTimes, Table, WindowsSource, collect,
+use crate::run::condition::{Machine, Proc};
+use crate::windows::{Endpoint, OwnerRow, Process, SystemTimes, Table, WindowsSource, collect};
+use std::collections::BTreeMap;
+use std::{io, time::Duration};
+use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, FILETIME};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    GetExtendedTcpTable, GetExtendedUdpTable, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
 };
-use std::{ffi::c_void, io, time::Duration};
-
-#[link(name = "iphlpapi")]
-unsafe extern "system" {
-    fn GetExtendedTcpTable(
-        buf: *mut c_void,
-        bytes: *mut u32,
-        sort: i32,
-        family: u32,
-        class: u32,
-        reserved: u32,
-    ) -> u32;
-    fn GetExtendedUdpTable(
-        buf: *mut c_void,
-        bytes: *mut u32,
-        sort: i32,
-        family: u32,
-        class: u32,
-        reserved: u32,
-    ) -> u32;
-}
-unsafe extern "system" {
-    fn GetProcessHandleCount(handle: *mut c_void, count: *mut u32) -> i32;
-    fn GetSystemTimes(idle: *mut Filetime, kernel: *mut Filetime, user: *mut Filetime) -> i32;
-    fn GetActiveProcessorCount(group: u16) -> u32;
-}
-#[link(name = "ntdll")]
-unsafe extern "system" {
-    fn NtQuerySystemInformation(class: u32, buf: *mut c_void, len: u32, ret: *mut u32) -> i32;
-}
-
-// SYSTEM_PROCESS_INFORMATION / SYSTEM_THREAD_INFORMATION on 64-bit Windows.
-const PROCESS_PID: usize = 0x50;
-const PROCESS_THREADS: usize = 0x100;
-const THREAD_SIZE: usize = 0x50;
-const THREAD_STATE: usize = 0x44;
-
-/// Per pid, whether a thread is Ready (1), Running (2), Standby (3) or
-/// DeferredReady (7), from a SystemProcessInformation buffer.
-fn thread_states(buf: &[u8]) -> io::Result<std::collections::BTreeMap<u32, (bool, u64)>> {
-    let bad = || io::Error::from(io::ErrorKind::InvalidData);
-    let word = |at: usize, n: usize| -> io::Result<u64> {
-        let b = buf.get(at..at + n).ok_or_else(bad)?;
-        let mut a = [0u8; 8];
-        a[..n].copy_from_slice(b);
-        Ok(u64::from_le_bytes(a))
-    };
-    let mut out = std::collections::BTreeMap::new();
-    let mut at = 0usize;
-    loop {
-        let next = word(at, 4)? as usize;
-        let threads = word(at + 4, 4)? as usize;
-        let pid = u32::try_from(word(at + PROCESS_PID, 8)?).map_err(|_| bad())?;
-        let mut runnable = false;
-        for i in 0..threads {
-            let state = word(at + PROCESS_THREADS + i * THREAD_SIZE + THREAD_STATE, 4)?;
-            runnable |= matches!(state, 1 | 2 | 3 | 7);
-        }
-        out.insert(pid, (runnable, threads as u64));
-        if next == 0 {
-            return Ok(out);
-        }
-        at = at.checked_add(next).ok_or_else(bad)?;
-    }
-}
+use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows_sys::Win32::System::Threading::{
+    ALL_PROCESSOR_GROUPS, GetActiveProcessorCount, GetSystemTimes,
+};
 
 // MIB_*ROW_OWNER_PID records consist of DWORDs, with network-order address bytes.
 fn decode(table: Table, words: &[u32]) -> io::Result<Vec<OwnerRow>> {
@@ -127,12 +72,7 @@ fn command(pid: u32, image: &str) -> Option<crate::Command> {
     crate::candidate(image).then(|| read_command(pid, image))?
 }
 
-/// A shell's image and arguments.
-fn shell(pid: u32, image: &str) -> Option<crate::Command> {
-    crate::recognition::shell(image).then(|| read_command(pid, image))?
-}
-
-fn read_command(pid: u32, image: &str) -> Option<crate::Command> {
+pub(crate) fn read_command(pid: u32, image: &str) -> Option<crate::Command> {
     let h = Owned::new(unsafe {
         OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, 0, pid)
     })
@@ -142,10 +82,11 @@ fn read_command(pid: u32, image: &str) -> Option<crate::Command> {
     if argv.is_empty() {
         return None;
     }
-    argv.remove(0);
+    let argv0 = argv.remove(0);
+    // The full path tells a desktop app's own processes from its CLI.
+    let image = image_name(h.raw()).unwrap_or_else(|| image.to_owned());
     Some(crate::Command {
-        // The full path tells a desktop app's own processes from its CLI.
-        image: image_name(h.raw()).unwrap_or_else(|| image.to_owned()),
+        image: crate::recognition::known_as(image, &argv0),
         argv,
         cwd: current_directory(h.raw()),
         title: window_title(h.raw()).filter(|t| !t.is_empty()),
@@ -156,7 +97,7 @@ fn read_command(pid: u32, image: &str) -> Option<crate::Command> {
 /// Toolhelp names it), argv, cwd and title. None once the process left.
 pub(crate) fn observed(pid: u32, parent: u32) -> Option<crate::Observed> {
     let path = image_name(open(pid).ok()?.raw())?;
-    let image = path.rsplit(['\\', '/']).next().unwrap_or(&path).to_owned();
+    let image = crate::words::file_name(&path).to_owned();
     let c = command(pid, &image)?;
     Some(crate::Observed {
         pid,
@@ -172,114 +113,136 @@ fn open(pid: u32) -> io::Result<Owned> {
     Owned::new(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })
 }
 
-// Accept only ordinary quoted or bare paths. Stop before any prompt arguments.
-fn launcher_args(mut cmd: &str) -> Vec<String> {
-    let mut args = Vec::new();
-    for index in 0..3 {
-        cmd = cmd.trim_start();
-        let word;
-        if let Some(rest) = cmd.strip_prefix('"') {
-            let Some((path, tail)) = rest.split_once('"') else {
-                break;
-            };
-            if path.ends_with('\\') || (!tail.is_empty() && !tail.starts_with(char::is_whitespace))
-            {
-                break;
-            }
-            (word, cmd) = (path, tail);
-        } else {
-            (word, cmd) = cmd.split_once(char::is_whitespace).unwrap_or((cmd, ""));
-            if word.is_empty() || word.contains('"') {
-                break;
-            }
-        }
-        if index > 0 {
-            args.push(word.to_owned());
-            if word != "--" {
-                break;
-            }
-        }
-    }
-    args
+/// FILETIME ticks (100 ns since 1601) as milliseconds since 1970.
+fn unix_ms(ticks: u64) -> u64 {
+    (ticks / 10_000).saturating_sub(11_644_473_600_000)
 }
 
-struct Source;
-impl WindowsSource for Source {
-    #[cfg(target_pointer_width = "64")]
-    fn runnable(&self) -> io::Result<std::collections::BTreeMap<u32, (bool, u64)>> {
-        // SystemProcessInformation; grow on STATUS_INFO_LENGTH_MISMATCH.
-        let mut buf = vec![0u64; 1 << 16];
-        for _ in 0..4 {
-            let mut need = 0u32;
-            let len = u32::try_from(buf.len() * 8).map_err(io::Error::other)?;
-            let code =
-                unsafe { NtQuerySystemInformation(5, buf.as_mut_ptr().cast(), len, &mut need) };
-            match code {
-                0 => {
-                    let bytes: Vec<u8> = buf.iter().flat_map(|w| w.to_le_bytes()).collect();
-                    return thread_states(&bytes[..(need as usize).min(bytes.len())]);
-                }
-                // STATUS_INFO_LENGTH_MISMATCH
-                -1073741820 if need <= 64 << 20 => {
-                    buf.resize((need as usize + 65536).div_ceil(8), 0)
-                }
-                _ => return Err(io::Error::other(format!("NTSTATUS {code:#x}"))),
-            }
+/// The processes of this machine now.
+pub(crate) fn machine() -> io::Result<Machine> {
+    let told = |(pid, p): (u32, super::list::Listed)| {
+        let wrapper = p.name.eq_ignore_ascii_case("aeon.exe")
+            && read_command(pid, &p.name)
+                .is_some_and(|c| crate::recognition::is_aeon_run(&c.image, &c.argv));
+        let proc = Proc {
+            parent: p.parent,
+            start: p.start,
+            began: unix_ms(p.start),
+            name: p.name,
+            bytes: p.memory,
+            wrapper,
+            stopped: p.suspended,
+        };
+        (pid, proc)
+    };
+    Ok(Machine {
+        now: crate::run::condition::clock(),
+        boot: boot_ms(),
+        id: String::new(),
+        own: std::process::id(),
+        procs: living()?.into_iter().map(told).collect(),
+    })
+}
+
+/// How long a command read before stands for its process.
+const COMMAND: Duration = Duration::from_secs(10);
+
+/// The commands of the processes read before, for a view that lists them
+/// again and again. Arguments never change, folder and title seldom.
+#[derive(Default)]
+pub(crate) struct Commands(std::cell::RefCell<std::collections::HashMap<u32, Read>>);
+
+struct Read {
+    start: u64,
+    at: std::time::Instant,
+    command: Option<crate::Command>,
+    seen: bool,
+}
+
+impl Commands {
+    /// The command of `pid` by `read`, unless one of the same process stands.
+    fn get(
+        &self,
+        pid: u32,
+        start: u64,
+        now: std::time::Instant,
+        read: impl FnOnce() -> Option<crate::Command>,
+    ) -> Option<crate::Command> {
+        let mut all = self.0.borrow_mut();
+        if let Some(old) = all.get_mut(&pid)
+            && old.start == start
+            && now.duration_since(old.at) < COMMAND
+        {
+            old.seen = true;
+            return old.command.clone();
         }
-        Err(io::ErrorKind::WouldBlock.into())
+        let command = read();
+        // One that could not be read now may be next time.
+        if command.is_some() {
+            let new = Read {
+                start,
+                at: now,
+                command: command.clone(),
+                seen: true,
+            };
+            all.insert(pid, new);
+        }
+        command
     }
+
+    /// Forget the processes this list did not have.
+    fn sweep(&self) {
+        let mut all = self.0.borrow_mut();
+        all.retain(|_, read| std::mem::take(&mut read.seen));
+    }
+
+    pub fn sample(&self, elapsed: Duration) -> io::Result<crate::Snapshot> {
+        let sample = sampled(&Source(Some(self)), elapsed);
+        self.sweep();
+        sample
+    }
+}
+
+struct Source<'a>(Option<&'a Commands>);
+
+impl Source<'_> {
+    fn command(&self, pid: u32, start: u64, image: &str) -> Option<crate::Command> {
+        let read = || read_command(pid, image);
+        match self.0 {
+            Some(kept) => kept.get(pid, start, std::time::Instant::now(), read),
+            None => read(),
+        }
+    }
+}
+
+impl WindowsSource for Source<'_> {
     fn processes(&self) -> io::Result<Vec<Process>> {
-        Ok(process_briefs()?
-            .into_iter()
-            .map(|(pid, p)| Process {
+        let told = |(pid, p): (u32, super::list::Listed)| {
+            let command = |wanted: bool| wanted.then(|| self.command(pid, p.start, &p.name))?;
+            Process {
                 pid,
-                command: command(pid, &p.exe),
-                shell: shell(pid, &p.exe),
                 parent: p.parent,
-                args: if p.exe.eq_ignore_ascii_case("node.exe") {
-                    open(pid)
-                        .ok()
-                        .and_then(|h| command_line(h.raw()))
-                        .map(|cmd| launcher_args(&cmd))
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                },
-                image: p.exe,
-            })
+                command: command(crate::candidate(&p.name)),
+                shell: command(crate::recognition::shell(&p.name)),
+                image: p.name,
+                start: p.start,
+                cpu: p.cpu,
+                memory: p.memory,
+                handles: p.handles,
+                threads: p.threads,
+                runnable: p.runnable,
+            }
+        };
+        Ok(living()?.into_iter().map(told).collect())
+    }
+    fn starts(&self) -> io::Result<BTreeMap<u32, u64>> {
+        Ok(living()?
+            .into_iter()
+            .map(|(pid, p)| (pid, p.start))
             .collect())
     }
-    fn times(&self, pid: u32) -> io::Result<ProcessTimes> {
-        let h = open(pid)?;
-        let mut t = [const { Filetime { low: 0, high: 0 } }; 4];
-        let [create, exit, kernel, user] = &mut t;
-        if unsafe { GetProcessTimes(h.raw(), create, exit, kernel, user) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let [create, _, kernel, user] = t;
-        Ok(ProcessTimes {
-            creation: filetime(create),
-            cpu: Some(crate::CpuTicks {
-                user: filetime(user),
-                system: filetime(kernel),
-            }),
-        })
-    }
-    fn working_set_bytes(&self, pid: u32) -> io::Result<u64> {
-        memory(open(pid)?.raw())
-            .map(|m| m.0)
-            .ok_or_else(io::Error::last_os_error)
-    }
-    fn handle_count(&self, pid: u32) -> io::Result<u32> {
-        let h = open(pid)?;
-        let mut count = 0;
-        if unsafe { GetProcessHandleCount(h.raw(), &mut count) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(count)
-    }
     fn system_times(&self) -> io::Result<SystemTimes> {
-        let mut t = [const { Filetime { low: 0, high: 0 } }; 3];
+        let mut t = [FILETIME::default(); 3];
         let [idle, kernel, user] = &mut t;
         if unsafe { GetSystemTimes(idle, kernel, user) } == 0 {
             return Err(io::Error::last_os_error());
@@ -293,26 +256,28 @@ impl WindowsSource for Source {
     }
     fn owners(&self, table: Table) -> io::Result<Vec<OwnerRow>> {
         let family = if matches!(table, Table::Tcp4 | Table::Udp4) {
-            2
+            AF_INET
         } else {
-            23
+            AF_INET6
         };
+        let family = family.into();
         let mut buf = vec![0u32; 1024];
         for _ in 0..3 {
             let mut bytes = (buf.len() * 4) as u32;
             let ptr = buf.as_mut_ptr().cast();
-            // TCP_TABLE_OWNER_PID_ALL / UDP_TABLE_OWNER_PID
             let code = unsafe {
                 match table {
                     Table::Tcp4 | Table::Tcp6 => {
-                        GetExtendedTcpTable(ptr, &mut bytes, 0, family, 5, 0)
+                        GetExtendedTcpTable(ptr, &mut bytes, 0, family, TCP_TABLE_OWNER_PID_ALL, 0)
                     }
-                    _ => GetExtendedUdpTable(ptr, &mut bytes, 0, family, 1, 0),
+                    _ => GetExtendedUdpTable(ptr, &mut bytes, 0, family, UDP_TABLE_OWNER_PID, 0),
                 }
             };
             match code {
                 0 => return decode(table, &buf),
-                122 if bytes <= 16 << 20 => buf.resize(bytes.div_ceil(4) as usize, 0),
+                ERROR_INSUFFICIENT_BUFFER if bytes <= 16 << 20 => {
+                    buf.resize(bytes.div_ceil(4) as usize, 0)
+                }
                 _ => return Err(io::Error::from_raw_os_error(code as i32)),
             }
         }
@@ -321,10 +286,47 @@ impl WindowsSource for Source {
 }
 
 pub(crate) fn sample_agents(elapsed: Duration) -> io::Result<crate::Snapshot> {
-    Ok(collect(&Source, 0, elapsed, unsafe {
-        GetActiveProcessorCount(u16::MAX)
-    })?
-    .snapshot)
+    sampled(&Source(None), elapsed)
+}
+
+fn sampled(source: &Source, elapsed: Duration) -> io::Result<crate::Snapshot> {
+    let cpus = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+    collect(source, 0, elapsed, cpus)
+}
+
+/// The live view's quick figures: no list of all processes is made.
+pub(crate) struct Os;
+
+/// The physical memory in use, and all of it.
+pub(crate) fn physical() -> Option<(u64, u64)> {
+    let mut m = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    let read = unsafe { GlobalMemoryStatusEx(&mut m) } != 0 && m.ullTotalPhys > 0;
+    let used = m.ullTotalPhys.saturating_sub(m.ullAvailPhys);
+    read.then_some((used, m.ullTotalPhys))
+}
+
+impl crate::live::Machine for Os {
+    fn host(&self) -> crate::HostSample {
+        let cpus = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+        crate::windows::host(Source(None).system_times().ok(), cpus)
+    }
+    fn memory(&self) -> Option<f64> {
+        physical().map(|(used, total)| used as f64 / total as f64)
+    }
+    fn times(&self, pid: u32) -> io::Result<(u64, Option<crate::CpuTicks>)> {
+        let gone = |e: io::Error| match super::gone(&e) {
+            true => io::ErrorKind::NotFound.into(),
+            false => e,
+        };
+        let (start, cpu) = times(open(pid).map_err(gone)?.raw())?;
+        Ok((start, Some(cpu)))
+    }
+    fn hz(&self) -> u64 {
+        10_000_000
+    }
 }
 
 #[cfg(test)]
@@ -341,56 +343,56 @@ mod tests {
     }
 
     #[test]
-    fn thread_states_mark_ready_running_and_standby() {
-        // Two made-up processes: pid 40 with a waiting (5) and a ready (1)
-        // thread, pid 41 with one waiting thread.
-        let first = PROCESS_THREADS + 2 * THREAD_SIZE;
-        let mut buf = vec![0u8; first + PROCESS_THREADS + THREAD_SIZE];
-        let put = |b: &mut [u8], at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
-        put(&mut buf, 0, &(first as u32).to_le_bytes());
-        put(&mut buf, 4, &2u32.to_le_bytes());
-        put(&mut buf, PROCESS_PID, &40u64.to_le_bytes());
-        put(
-            &mut buf,
-            PROCESS_THREADS + THREAD_STATE,
-            &5u32.to_le_bytes(),
+    fn the_machine_has_this_process_and_started_before_it() {
+        let m = machine().unwrap();
+        let p = &m.procs[&m.own];
+        assert!(!p.wrapper && !p.stopped);
+        assert!(
+            m.boot < p.began && p.began <= m.now + 1000,
+            "{} {}",
+            m.boot,
+            p.began
         );
-        let t1 = PROCESS_THREADS + THREAD_SIZE + THREAD_STATE;
-        put(&mut buf, t1, &1u32.to_le_bytes());
-        put(&mut buf, first + 4, &1u32.to_le_bytes());
-        put(&mut buf, first + PROCESS_PID, &41u64.to_le_bytes());
-        let t2 = first + PROCESS_THREADS + THREAD_STATE;
-        put(&mut buf, t2, &5u32.to_le_bytes());
-        let states = thread_states(&buf).unwrap();
-        assert_eq!(states[&40], (true, 2));
-        assert_eq!(states[&41], (false, 1));
-        for running in [2u32, 3, 7] {
-            put(&mut buf, t2, &running.to_le_bytes());
-            assert!(thread_states(&buf).unwrap()[&41].0);
+        assert_eq!(unix_ms(116_444_736_000_010_000), 1);
+        // Its parent started no later.
+        if let Some(parent) = m.procs.get(&p.parent) {
+            assert!(parent.start <= p.start || parent.name.is_empty());
         }
-        assert!(thread_states(&buf[..first + 8]).is_err());
     }
 
     #[test]
-    fn node_script_position() {
-        assert_eq!(
-            launcher_args(r#""Program Files\node.exe" -- "agent dir\cli.js" prompt"#),
-            ["--", "agent dir\\cli.js"]
-        );
-        assert_eq!(launcher_args("node.exe --eval something"), ["--eval"]);
-        assert!(launcher_args("node.exe \"unfinished").is_empty());
-    }
-
-    #[test]
-    fn launcher_args_stops_at_first_non_separator_argument() {
-        assert_eq!(
-            launcher_args("node.exe   --inspect=9229 app.js"),
-            ["--inspect=9229"]
-        );
-        assert_eq!(launcher_args("node.exe -- app.js prompt"), ["--", "app.js"]);
-        assert!(launcher_args("node.exe \"path with space\"bad").is_empty());
-        assert!(launcher_args("node.exe \"folder\\\"").is_empty());
-        assert!(launcher_args("   ").is_empty());
+    fn a_command_is_read_again_after_ten_seconds_or_for_another_process() {
+        let kept = Commands::default();
+        let t0 = std::time::Instant::now();
+        let get = |start, after, name: &str| {
+            let image = name.to_owned();
+            let new = || {
+                Some(crate::Command {
+                    image,
+                    ..Default::default()
+                })
+            };
+            kept.get(7, start, t0 + after, new).unwrap().image
+        };
+        let second = Duration::from_secs(1);
+        assert_eq!(get(1, Duration::ZERO, "a"), "a");
+        assert_eq!(get(1, second * 9, "b"), "a");
+        assert_eq!(get(1, COMMAND, "c"), "c");
+        // Another process of this number.
+        assert_eq!(get(2, COMMAND, "d"), "d");
+        // Not in the next list: forgotten.
+        kept.sweep();
+        assert_eq!(get(2, COMMAND, "f"), "d");
+        kept.sweep();
+        kept.sweep();
+        assert_eq!(get(2, COMMAND, "g"), "g");
+        // The real thing says the same with and without.
+        let own = std::process::id();
+        let (kept, zero) = (Commands::default(), Duration::ZERO);
+        kept.sample(zero).unwrap();
+        let (again, plain) = (kept.sample(zero).unwrap(), sample_agents(zero).unwrap());
+        assert_eq!(again.processes[&own].command, plain.processes[&own].command);
+        assert_eq!(again.processes[&own].start, plain.processes[&own].start);
     }
 
     #[test]

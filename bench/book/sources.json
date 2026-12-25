@@ -337,7 +337,7 @@
       "licence": "LICENSE",
       "licence_sha256": null,
       "files": {
-        "items.jsonl": null
+        "ClassEval_data.json": null
       },
       "roles": [
         "coder"
@@ -376,7 +376,7 @@
       "scope": "task-scope-grading v1 section 2",
       "date_field": "item_date",
       "contaminated_before": "2026-06-30",
-      "bundled": true,
+      "bundled": false,
       "conditional": false
     },
     {
@@ -740,6 +740,50 @@
       "contaminated_before": "2026-06-30",
       "bundled": true,
       "conditional": true
+    },
+    {
+      "id": "natural-plan",
+      "version": "2026-12-21",
+      "spdx": "CC-BY-4.0",
+      "attribution": "Natural Plan, Google DeepMind (https://github.com/google-deepmind/natural-plan). Data adapted for offline evaluation under CC-BY-4.0. Code Apache-2.0.",
+      "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+      "files": {
+        "trip_planning.json": "15c4755daec9433115f3a9f0dfdca5edafd4a10a7f51b742315eee65c6281e08",
+        "meeting_planning.json": "cabd5537667e97d15faf0c3f0187b8eefc720abf0e03fedf8e52dd01c596d53a",
+        "calendar_scheduling.json": "3f34ff275b22202e16f750560f39805860378ba30f4e15cd80cf37986bcd484d"
+      },
+      "roles": [
+        "orchestrator"
+      ],
+      "types": [
+        "planning"
+      ],
+      "answer_check": {
+        "orchestrator": "natural-plan"
+      },
+      "public_by": "2026-12-21",
+      "bundled": false
+    },
+    {
+      "id": "accessibility-fix",
+      "version": "2026-12-21",
+      "spdx": "CC-BY-4.0",
+      "attribution": "Accessibility Fix dataset contributors. Data adapted for offline evaluation under CC-BY-4.0.",
+      "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+      "files": {
+        "tasks.jsonl": "20d9f94a23dfa0d137e1235d84e3981b358ec54b0dd9d48ad4bba052cd207cc8"
+      },
+      "roles": [
+        "ui-docs"
+      ],
+      "types": [
+        "docs-ui"
+      ],
+      "answer_check": {
+        "ui-docs": "accessibility-fix"
+      },
+      "public_by": "2026-12-21",
+      "bundled": false
     }
   ]
 }

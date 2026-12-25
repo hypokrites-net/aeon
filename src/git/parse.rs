@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-use super::Lines;
+use super::{Authors, Lines, credit};
 use std::{
     collections::BTreeSet,
     io::{self, ErrorKind::InvalidData},
@@ -12,54 +12,24 @@ fn fields(raw: &[u8]) -> io::Result<impl Iterator<Item = &[u8]>> {
     Ok(raw.split(|b| *b == 0))
 }
 
-pub(super) fn oid(s: &str) -> bool {
+fn oid(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-pub(super) fn status(raw: &[u8]) -> io::Result<(String, Option<String>, bool)> {
-    let mut rows = fields(raw)?;
-    let mut head = None;
-    let mut branch = None;
-    let mut untracked = false;
-    while let Some(row) = rows.next() {
-        if let Some(value) = row.strip_prefix(b"# branch.oid ") {
-            let value = std::str::from_utf8(value).map_err(|_| InvalidData)?;
-            head = Some(match value {
-                "(initial)" => None,
-                s if oid(s) => Some(s.to_owned()),
-                _ => return Err(InvalidData.into()),
-            });
-        } else if let Some(name) = row.strip_prefix(b"# branch.head ") {
-            if name.is_empty() {
-                return Err(InvalidData.into());
-            }
-            branch = Some(
-                std::str::from_utf8(name)
-                    .map_err(|_| InvalidData)?
-                    .to_owned(),
-            );
-        } else if row.starts_with(b"? ") {
-            untracked = true
-        } else if row.starts_with(b"2 ") {
-            rows.next().filter(|p| !p.is_empty()).ok_or(InvalidData)?;
-        } else if !row.is_empty() && !matches!(row.first(), Some(b'#' | b'1' | b'!')) {
-            return Err(InvalidData.into());
-        }
-    }
-    Ok((
-        branch.ok_or(InvalidData)?,
-        head.ok_or(InvalidData)?,
-        untracked,
-    ))
+/// What of a repository's own is no source, by the start of its path.
+const NO_SOURCE: [&str; 4] = ["logs/", "ledger/", "brief/", "target/"];
+
+/// Whether a file is source, by its path alone.
+pub(crate) fn source(path: &str) -> bool {
+    classify(path.as_bytes()).is_some()
 }
 
-fn classify(path: &[u8], planning: bool) -> Option<bool> {
+/// Whether a file is a test; None for one that is no source. Which files are
+/// counted depends on their path alone, never on the repository or the
+/// current folder.
+fn classify(path: &[u8]) -> Option<bool> {
     let path = String::from_utf8_lossy(path).replace('\\', "/");
-    if planning
-        && ["logs/", "ledger/", "brief/"]
-            .iter()
-            .any(|s| path.starts_with(s))
-    {
+    if NO_SOURCE.iter().any(|s| path.starts_with(s)) {
         return None;
     }
     let mut parts = path.split('/');
@@ -105,11 +75,7 @@ fn number(raw: &[u8], limit: usize) -> io::Result<u64> {
     Ok(raw.iter().fold(0, |n, b| n * 10 + u64::from(b - b'0')))
 }
 
-fn file<'a>(
-    row: &[u8],
-    rows: &mut impl Iterator<Item = &'a [u8]>,
-    planning: bool,
-) -> io::Result<Lines> {
+fn file<'a>(row: &[u8], rows: &mut impl Iterator<Item = &'a [u8]>) -> io::Result<Lines> {
     let mut parts = row.splitn(3, |b| *b == b'\t');
     let a = parts.next().ok_or(InvalidData)?;
     let d = parts.next().ok_or(InvalidData)?;
@@ -123,7 +89,7 @@ fn file<'a>(
     }
     let added = number(a, 18)? as u128;
     let removed = number(d, 18)? as u128;
-    Ok(match classify(path, planning) {
+    Ok(match classify(path) {
         None => Lines::default(),
         Some(test) => Lines {
             added,
@@ -133,29 +99,16 @@ fn file<'a>(
     })
 }
 
-pub(super) fn live(raw: &[u8], planning: bool) -> io::Result<Lines> {
-    let mut rows = fields(raw)?;
-    let mut lines = Lines::default();
-    while let Some(row) = rows.next() {
-        if !row.is_empty() {
-            lines.include(file(row, &mut rows, planning)?);
-        }
-    }
-    Ok(lines)
-}
-
 pub(super) struct Commit {
-    pub id: String,
     pub time: u64,
-    pub agent: String,
-    pub defaulted: bool,
-    pub conflict: bool,
+    /// None: nobody's.
+    pub agent: Option<String>,
     pub lines: Lines,
 }
 
 // -z terminates the body and each path. Only a record boundary can
 // introduce a header, even when a rename destination begins with '@'.
-pub(super) fn history(raw: &[u8], planning: bool) -> io::Result<Vec<Commit>> {
+pub(super) fn history(raw: &[u8], authors: &Authors) -> io::Result<Vec<Commit>> {
     let mut rows = fields(raw)?.peekable();
     let mut seen = BTreeSet::new();
     let mut commits = Vec::new();
@@ -163,46 +116,20 @@ pub(super) fn history(raw: &[u8], planning: bool) -> io::Result<Vec<Commit>> {
         if header.is_empty() {
             continue;
         }
-        let header = std::str::from_utf8(header).map_err(|_| InvalidData)?;
-        let (id, time) = header
-            .strip_prefix('@')
-            .and_then(|s| s.split_once(' '))
-            .ok_or(InvalidData)?;
-        if !oid(id) {
-            return Err(InvalidData.into());
-        }
-        let time = number(time.as_bytes(), 12)?;
+        let header = String::from_utf8_lossy(header);
+        let mut words = header.strip_prefix('@').ok_or(InvalidData)?.splitn(3, ' ');
+        let id = words.next().filter(|id| oid(id)).ok_or(InvalidData)?;
+        let time = number(words.next().ok_or(InvalidData)?.as_bytes(), 12)?;
         let body = String::from_utf8_lossy(rows.next().ok_or(InvalidData)?);
-        let mut credit = None;
-        let mut conflict = false;
-        for line in body.lines() {
-            if let Some((key, value)) = line.split_once(':')
-                && key.eq_ignore_ascii_case("Coded-By")
-                && let Some(name) = crate::agent_name(value.trim()).split_whitespace().next()
-            {
-                conflict |= credit.is_some_and(|old| old != name);
-                credit = Some(name);
-            }
-        }
+        let (agent, _) = credit(&body, words.next().unwrap_or(""), authors);
         let mut lines = Lines::default();
         while let Some(row) = rows.next_if(|r| !r.starts_with(b"@")) {
             if !row.is_empty() {
-                lines.include(file(
-                    row.strip_prefix(b"\n").unwrap_or(row),
-                    &mut rows,
-                    planning,
-                )?);
+                lines.include(file(row.strip_prefix(b"\n").unwrap_or(row), &mut rows)?);
             }
         }
-        if seen.insert(id) {
-            commits.push(Commit {
-                id: id.to_owned(),
-                time,
-                agent: credit.unwrap_or("Claude").to_owned(),
-                defaulted: credit.is_none(),
-                conflict,
-                lines,
-            });
+        if seen.insert(id.to_owned()) {
+            commits.push(Commit { time, agent, lines });
         }
     }
     Ok(commits)
@@ -297,11 +224,11 @@ mod tests {
     }
 
     #[test]
-    fn classify_ignores_planning_directories_only_when_planning() {
-        for path in ["logs/a.md", "ledger/x.jsonl", "brief/n.md"] {
-            assert_eq!(classify(path.as_bytes(), true), None, "{path}");
-            assert_eq!(classify(path.as_bytes(), false), Some(false), "{path}");
+    fn classify_ignores_what_is_no_source_in_every_repository() {
+        for path in ["logs/a.md", "ledger/x.jsonl", "brief/n.md", "target/x.rs"] {
+            assert_eq!(classify(path.as_bytes()), None, "{path}");
         }
+        assert_eq!(classify(b"src/logs/a.rs"), Some(false));
     }
 
     #[test]
@@ -315,7 +242,7 @@ mod tests {
             "a/node_modules/b.js",
             "third-party/c.c",
         ] {
-            assert_eq!(classify(path.as_bytes(), false), None, "{path}");
+            assert_eq!(classify(path.as_bytes()), None, "{path}");
         }
     }
 
@@ -329,14 +256,14 @@ mod tests {
             "test_value.py",
             "src\\tests\\a.rs",
         ] {
-            assert_eq!(classify(path.as_bytes(), false), Some(true), "{path}");
+            assert_eq!(classify(path.as_bytes()), Some(true), "{path}");
         }
     }
 
     #[test]
     fn classify_does_not_mark_non_test_files() {
         for path in ["test_", "src/main.rs", "attest/x.rs"] {
-            assert_eq!(classify(path.as_bytes(), false), Some(false), "{path}");
+            assert_eq!(classify(path.as_bytes()), Some(false), "{path}");
         }
     }
 }

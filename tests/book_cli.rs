@@ -30,7 +30,7 @@ fn book_catalogue_and_default_targets() {
         serde_json::from_str(include_str!("../bench/book/rejected.json")).unwrap();
     let plan: Value = serde_json::from_str(include_str!("../bench/book/plan.json")).unwrap();
     let sources = registry["sources"].as_array().unwrap();
-    assert_eq!(sources.len(), 27);
+    assert_eq!(sources.len(), 29);
     for s in sources {
         assert!(rejected.get(s["id"].as_str().unwrap()).is_none());
         for role in s["roles"].as_array().unwrap() {
@@ -38,8 +38,10 @@ fn book_catalogue_and_default_targets() {
             assert!(check.is_string() && check != "judge");
         }
     }
+    assert_eq!(plan["cells"]["orchestrator/planning/S1"], 60);
     assert_eq!(plan["cells"]["tester/tests/S4"], 31);
     assert_eq!(plan["cells"]["coder/conform/S1"], 120);
     assert_eq!(plan["cells"]["ui-docs/docs-ui/S3"], 60);
-    assert_eq!(plan["cells"].as_object().unwrap().len(), 21);
+    assert_eq!(plan["cells"]["coder/conform/S3"], 40);
+    assert_eq!(plan["cells"].as_object().unwrap().len(), 25);
 }

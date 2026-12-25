@@ -34,7 +34,7 @@ fn within_pace(item: &Value) -> bool {
 }
 
 /// Plan from one roster row per enrolled agent and bench report rows at Unix
-/// time `now` (seconds). The heartbeat supplies `pace_ok` for the full batch.
+/// time `now` (seconds). The caller supplies `pace_ok` for the full batch.
 /// Optional paid-tier `quota: {projected, pace}` compares weekly use including
 /// the batch to the current pace line in matching unsigned units (e.g. cents).
 /// Blocked jobs stay due. The caller owns reservations, dispatch and waiting
@@ -67,7 +67,9 @@ pub fn plan(roster: &Value, history: &Value, now: u64, stopped: bool) -> io::Res
             .position(|tier| *tier == item["tier"])
             .ok_or_else(invalid)?;
         let mut runs = history.iter().filter(|r| {
-            r["agent"] == item["agent"]
+            // A row with nothing but struck attempts is no measurement.
+            r["measured"] != false
+                && r["agent"] == item["agent"]
                 && r["suite"] == policy["suite"]
                 && r["trials"] == policy["trials"]
         });

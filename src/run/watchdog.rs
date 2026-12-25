@@ -2,7 +2,7 @@
 //! All live times are monotonic milliseconds since launch. Replay uses the same
 //! thresholds with UTC milliseconds reconstructed from the run log.
 use serde_json::json;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::{fs, io, path::Path, time::Duration};
 
 #[derive(Clone, Copy, Debug)]
@@ -22,7 +22,8 @@ const AIDER_LIMIT: u64 = 300 * 1024;
 #[derive(Default)]
 pub(super) struct LogWindow {
     partial: [Vec<u8>; 2],
-    lines: VecDeque<String>,
+    /// As they came; compared by their words only when a loop is looked for.
+    lines: VecDeque<Vec<u8>>,
     bytes: u64,
     edited: bool,
 }
@@ -37,31 +38,35 @@ impl LogWindow {
             if !part.ends_with(b"\n") {
                 continue;
             }
-            let line = if pending.len() > MAX_LINE {
-                String::new()
-            } else {
-                String::from_utf8_lossy(pending)
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            };
-            pending.clear();
-            self.edited |= edit_marker(&line);
-            if self.lines.len() == WINDOW {
-                self.lines.pop_front();
+            if pending.len() > MAX_LINE {
+                pending.clear();
             }
+            // An edit is told by the first word of a line; few start so.
+            let first = pending.trim_ascii_start().first();
+            if !self.edited && first.is_some_and(|b| b"cC[<d-@".contains(b) || *b >= 0x80) {
+                self.edited = edit_marker(&words(pending));
+            }
+            // The oldest line lends its memory to the newest.
+            let mut line = match self.lines.len() {
+                WINDOW => self.lines.pop_front().unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            line.clear();
+            line.shrink_to(4096);
+            line.extend_from_slice(pending);
+            pending.clear();
             self.lines.push_back(line);
         }
     }
 
     fn looping(&self, agent: &str) -> Option<String> {
         let mut counts = HashMap::new();
-        for line in self.lines.iter().filter(|s| !s.is_empty()) {
+        let lines: Vec<String> = self.lines.iter().map(|l| words(l)).collect();
+        for line in lines.iter().filter(|s| !s.is_empty()) {
             *counts.entry(line.as_str()).or_insert(0usize) += 1;
         }
         // Prefer the earliest line in a tie.
-        let (line, count) = self
-            .lines
+        let (line, count) = lines
             .iter()
             .rev()
             .filter_map(|s| counts.get(s.as_str()).map(|&n| (s.as_str(), n)))
@@ -75,6 +80,12 @@ impl LogWindow {
         let preview: String = line.chars().take(200).filter(|c| !c.is_control()).collect();
         Some(format!("looping: {preview} x{count}"))
     }
+}
+
+/// A line without what only its spacing differs in.
+fn words(line: &[u8]) -> String {
+    let line = String::from_utf8_lossy(line);
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn edit_marker(line: &str) -> bool {
@@ -190,7 +201,7 @@ pub(super) struct Watchdog {
     pub previous: Progress,
     pub last: u64,
     pub state: State,
-    /// Time the run spent paused (T1483): not counted by any clock.
+    /// Time the run spent paused: not counted by any clock.
     pub paused: u64,
 }
 impl Watchdog {
@@ -251,7 +262,7 @@ impl Watchdog {
         if !matches!(self.state, State::Stalled(_)) {
             return Ok(false);
         }
-        stop_after(tree, elapsed, pause, Duration::from_secs(30))?;
+        stop(tree, elapsed, pause)?;
         Ok(true)
     }
     pub fn end(&self, exit: i32, elapsed: u64) -> serde_json::Value {
@@ -268,27 +279,23 @@ pub(super) trait ProcessTree {
     fn graceful(&mut self);
     fn done(&mut self) -> io::Result<bool>;
     fn force(&mut self) -> io::Result<()>;
-}
-pub(super) fn stop(
-    tree: &mut impl ProcessTree,
-    elapsed: impl FnMut() -> Duration,
-    pause: impl FnMut(),
-) -> io::Result<()> {
-    stop_after(tree, elapsed, pause, super::GRACE)
+    /// How long it may take to end by itself, asked again at each look.
+    fn grace(&self) -> Duration {
+        super::GRACE
+    }
 }
 
-fn stop_after(
+pub(super) fn stop(
     tree: &mut impl ProcessTree,
     mut elapsed: impl FnMut() -> Duration,
     mut pause: impl FnMut(),
-    grace: Duration,
 ) -> io::Result<()> {
     tree.graceful();
     loop {
         if tree.done()? {
             return Ok(());
         }
-        if elapsed() >= grace {
+        if elapsed() >= tree.grace() {
             return tree.force();
         }
         pause();
@@ -298,9 +305,35 @@ fn stop_after(
 // Hash file metadata without following symlinks or counting the wrapper's
 // own writes. Bound the walk and keep the previous sample on an incomplete scan.
 pub(super) fn fingerprint(root: &Path, logs: &Path) -> Option<u64> {
+    let mut result = 0;
+    walk(root, logs, |_, _, state| result ^= state)?;
+    Some(result)
+}
+
+/// Every file by the hash of its path, with the hash of its state; None when
+/// the walk was cut short. What a build or a test leaves behind is no file
+/// here: it says nothing about what was changed.
+pub(crate) fn files(root: &Path, logs: &Path) -> Option<BTreeMap<u64, u64>> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut found = BTreeMap::new();
+    walk(root, logs, |path, name, state| {
+        let made = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .iter()
+            .any(|part| crate::bench::by_product(&part.to_string_lossy()));
+        if !made && !crate::bench::by_product(name) {
+            let mut hash = DefaultHasher::new();
+            path.hash(&mut hash);
+            found.insert(hash.finish(), state);
+        }
+    })?;
+    Some(found)
+}
+
+fn walk(root: &Path, logs: &Path, mut found: impl FnMut(&Path, &str, u64)) -> Option<()> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut stack = vec![root.to_owned()];
-    let mut result = 0;
     let mut remaining = 100_000usize;
     while let Some(dir) = stack.pop() {
         for item in fs::read_dir(dir).ok()? {
@@ -323,6 +356,7 @@ pub(super) fn fingerprint(root: &Path, logs: &Path) -> Option<u64> {
                                 | "ledger.jsonl"
                                 | "flags.jsonl"
                                 | "tokens.json"
+                                | super::record::FILE
                         )
                     )
                 {
@@ -333,11 +367,11 @@ pub(super) fn fingerprint(root: &Path, logs: &Path) -> Option<u64> {
                 path.hash(&mut hash);
                 meta.len().hash(&mut hash);
                 meta.modified().ok()?.hash(&mut hash);
-                result ^= hash.finish();
+                found(&path, &item.file_name().to_string_lossy(), hash.finish());
             }
         }
     }
-    Some(result)
+    Some(())
 }
 pub(super) fn tokens(dir: &Path) -> Option<[u64; 2]> {
     use std::io::Read;
@@ -355,7 +389,7 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
-    /// Study test 7 (D4): a pause longer than the stall limit, then a
+    /// A pause longer than the stall limit, then a
     /// resume, is no stall; nor does the pause count against the hard cap.
     #[test]
     fn a_pause_is_not_a_stall() {
@@ -537,11 +571,7 @@ mod tests {
         assert_eq!(end["exit"], -1);
         assert_eq!(end["reason"], "looping: retry 7 x121");
 
-        let dir = std::env::temp_dir().join(format!(
-            "aeon-loop-{}",
-            super::super::supervise::generation()
-        ));
-        fs::create_dir(&dir).unwrap();
+        let dir = crate::scratch::test_dir("loop");
         end["run_id"] = "r".into();
         fs::write(dir.join("ledger.jsonl"), format!("{end}\n")).unwrap();
         fs::write(
@@ -637,10 +667,7 @@ mod tests {
 
     #[test]
     fn worktree_excludes_supervisor_writes_and_reads_counters() {
-        let dir = std::env::temp_dir().join(format!(
-            "aeon-tree-{}",
-            super::super::supervise::generation()
-        ));
+        let dir = crate::scratch::test_dir("tree");
         let logs = dir.join("logs");
         fs::create_dir_all(&logs).unwrap();
         let before = fingerprint(&dir, &logs).unwrap();

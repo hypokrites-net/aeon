@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The hourly report's committed-dollar value (A1-REPORTS, T601), ported
-//! from planning tools/value.py and brief.py `value_facts`: each plan agent's
+//! The hourly report's committed-dollar value: each plan agent's
 //! committed $ in the 24 hours (subscriptions price/30 a day used or not,
 //! deposits metered + expiring, free 0) and its coded lines, for monitoring.
-//! No ranking (owner 2026-12-20): no z, value %, σ or podium; ranking agents
-//! against each other lives in the brief (planning tools/brief.py).
+//! It ranks no agent.
 //! Market prices come from the market/prices.json cache only; the
 //! report never fetches.
 
+use crate::names::agent_name;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use super::hourly::{agent_name, parse_time};
+use super::hourly::parse_time;
 
 type Time = DateTime<Utc>;
 
@@ -22,11 +21,10 @@ type Time = DateTime<Utc>;
 pub struct Plan {
     pub price: Option<f64>,
     pub period: String,
-    pub approx: bool,
     pub shared: bool,
 }
 
-/// value.py `_base`: 'Gemini-GPT' -> 'Gemini-AG', 'Grok CLI' -> 'Grok'.
+/// The agent whose plan pays: 'Gemini-GPT' -> 'Gemini-AG', 'Grok CLI' -> 'Grok'.
 pub fn base(name: &str) -> String {
     let mut n = name.trim_end();
     if n.ends_with(')')
@@ -51,7 +49,7 @@ fn cells(line: &str) -> Vec<String> {
         .collect()
 }
 
-/// value.py `read_plans`, in table order.
+/// The rows of plans.md, in table order.
 pub fn read_plans(text: &str) -> Vec<(String, Plan)> {
     let mut out: Vec<(String, Plan)> = Vec::new();
     for line in table(text).lines() {
@@ -67,9 +65,8 @@ pub fn read_plans(text: &str) -> Vec<(String, Plan)> {
         let shared = c[2].starts_with('(');
         let price = dollars(&c[2]);
         let plan = Plan {
-            price: if shared { None } else { price.map(|p| p.1) },
+            price: if shared { None } else { price },
             period: c[3].to_lowercase(),
-            approx: price.is_some_and(|p| p.0),
             shared,
         };
         let name = base(&c[0]);
@@ -81,8 +78,8 @@ pub fn read_plans(text: &str) -> Vec<(String, Plan)> {
     out
 }
 
-/// `(~?)\$([0-9]+(?:\.[0-9]+)?)`: (approx, amount) of the first match.
-fn dollars(s: &str) -> Option<(bool, f64)> {
+/// The first amount after a `$`.
+fn dollars(s: &str) -> Option<f64> {
     let b = s.as_bytes();
     for (i, _) in s.match_indices('$') {
         let mut j = i + 1;
@@ -98,12 +95,12 @@ fn dollars(s: &str) -> Option<(bool, f64)> {
                 j += 1;
             }
         }
-        return Some((i > 0 && b[i - 1] == b'~', s[i + 1..j].parse().ok()?));
+        return s[i + 1..j].parse().ok();
     }
     None
 }
 
-/// brief.py `dropped_agents`: rows whose last cell starts "dropped".
+/// The agents of rows whose last cell starts "dropped".
 pub fn dropped(text: &str) -> BTreeSet<String> {
     table(text)
         .lines()
@@ -114,7 +111,7 @@ pub fn dropped(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// value.py `kind`.
+/// How a plan is paid.
 pub fn kind(p: &Plan) -> &'static str {
     if p.shared {
         "shared"
@@ -140,7 +137,7 @@ fn time(r: &Value, k: &str) -> Option<Time> {
     parse_time(text(r, k)?)
 }
 
-/// value.py `committed_usd` for since < ts <= until.
+/// Dollars committed per agent for since < ts <= until.
 pub fn committed_usd(
     records: &[Value],
     plans: &[(String, Plan)],
@@ -148,6 +145,7 @@ pub fn committed_usd(
     until: Time,
 ) -> Vec<(String, Option<f64>)> {
     let days = (until - since).num_microseconds().unwrap_or(0) as f64 / 86_400e6;
+    let charges = super::records::charges(records);
     let mut out = Vec::new();
     for (agent, p) in plans {
         let usd = match kind(p) {
@@ -155,18 +153,12 @@ pub fn committed_usd(
             "free" => Some(0.0),
             "subscription" => p.price.map(|x| x / 30.0 * days),
             _ => {
-                let (mut usd, mut expiring) = (0.0, None);
+                let mut expiring = None;
                 for r in records {
                     if text(r, "agent").map(base).as_deref() != Some(agent.as_str()) {
                         continue;
                     }
                     let t = time(r, "ts");
-                    if let (Some(t), Some(c)) = (t, number(r.get("cost_usd")))
-                        && since < t
-                        && t <= until
-                    {
-                        usd += c;
-                    }
                     let x = (text(r, "event") == Some("balance"))
                         .then(|| time(r, "expires_at"))
                         .flatten();
@@ -178,7 +170,10 @@ pub fn committed_usd(
                         expiring = Some(left);
                     }
                 }
-                Some(usd + expiring.unwrap_or(0.0))
+                let spent = charges.iter().filter(|c| {
+                    since < c.at && c.at <= until && c.agent.is_some_and(|a| base(a) == *agent)
+                });
+                Some(spent.map(|c| c.usd).sum::<f64>() + expiring.unwrap_or(0.0))
             }
         };
         out.push((agent.clone(), usd));
@@ -186,7 +181,7 @@ pub fn committed_usd(
     out
 }
 
-/// value.py `daily_budget`: monthly prices / days in the month.
+/// Dollars a day: monthly prices / days in the month.
 pub fn daily_budget(plans: &[(String, Plan)], day: NaiveDate) -> f64 {
     let next = if day.month() == 12 {
         NaiveDate::from_ymd_opt(day.year() + 1, 1, 1)
@@ -203,9 +198,9 @@ pub fn daily_budget(plans: &[(String, Plan)], day: NaiveDate) -> f64 {
         / days
 }
 
-/// value.py `tokens_per_line`: (fresh in, out, runs, cached in). Cached
+/// Tokens per landed line: (fresh in, out, runs, cached in). Cached
 /// reads (`in` - `fresh_in`) are kept apart so they are priced at the
-/// cache-read rate, as ledger/cost.rs prices runs (T618).
+/// cache-read rate, as ledger/cost.rs prices runs.
 pub fn tokens_per_line(records: &[Value]) -> (Option<f64>, Option<f64>, u64, f64) {
     let mut lines: BTreeMap<&str, f64> = BTreeMap::new();
     for r in records {
@@ -243,14 +238,6 @@ pub fn tokens_per_line(records: &[Value]) -> (Option<f64>, Option<f64>, u64, f64
         (Some(tin / total), Some(tout / total), n, cached / total)
     } else {
         (None, None, 0, 0.0)
-    }
-}
-
-/// value.py `value_ratio`: lines x market $ per line / committed $.
-pub fn value_ratio(lines: f64, usd: Option<f64>, mpl: Option<f64>) -> Option<f64> {
-    match (usd, mpl) {
-        (Some(u), Some(m)) if lines != 0.0 && u > 0.0 && m != 0.0 => Some(lines * m / u),
-        _ => None,
     }
 }
 
@@ -393,19 +380,16 @@ fn accepted_cost(records: &[Value], since: Time, until: Time) -> Value {
         .collect()
 }
 
-/// brief.py `value_facts`' value figures. `coded` = the 24 hours' Coded-By
-/// lines per agent, `day_coded` = 14 days of them per Pacific day, `landed`
-/// = tasks landed in the 24 hours, `ledger` = the ledger figures (shown
-/// beside, never used for value).
-#[allow(clippy::too_many_arguments)]
+/// The figures of `value.committed`. `coded` = the 24 hours' Coded-By
+/// lines per agent, `landed` = tasks landed in the 24 hours, `ledger` = the
+/// ledger figures (shown beside, never used for value).
 pub fn facts(
     root: &Path,
     records: &[Value],
-    since: Time,
-    until: Time,
+    day: NaiveDate,
+    (since, until): (Time, Time),
     landed: u64,
     coded: &BTreeMap<String, u64>,
-    day_coded: &BTreeMap<(NaiveDate, String), u64>,
     ledger: Option<&Value>,
 ) -> Value {
     let text = crate::bounded::read_text(
@@ -429,9 +413,8 @@ pub fn facts(
     let known: Vec<f64> = used.iter().filter_map(|x| x.1).collect();
     let total = (!known.is_empty()).then(|| known.iter().sum::<f64>());
     let mkt = market(root);
-    // The log's tokens per line (fresh input, value.py), never records.db's:
-    // brief.py keeps value on the log figures (T598) and shows the ledger's
-    // only as its own line (`ledger_tokens_per_line`, `ledger_market_per_line`).
+    // The log's tokens per line (fresh input), never records.db's, which are
+    // shown only beside it (`ledger_tokens_per_line`, `ledger_market_per_line`).
     let tpl = tokens_per_line(records);
     let mpl = match (&mkt, tpl) {
         (Some(m), (Some(i), Some(o), _, c)) => {
@@ -454,9 +437,6 @@ pub fn facts(
         .and_then(|l| l.get("market_per_line"))
         .cloned()
         .unwrap_or(Value::Null);
-    // Monitoring only (owner 2026-12-20): no z, value %, sigma or podium here;
-    // ranking agents against each other lives in the brief (tools/brief.py).
-    let _ = day_coded;
     let mut agents = Map::new();
     for (a, usd, exact) in &used {
         let lines = coded.get(a).copied().unwrap_or(0);
@@ -467,7 +447,7 @@ pub fn facts(
     }
     json!({
         "used": total, "partial": used.iter().any(|x| x.1.is_none()),
-        "budget": daily_budget(&plans, crate::brief::pacific(until)),
+        "budget": daily_budget(&plans, day),
         "accepted_cost": accepted_cost(records, since, until),
         "per_task": match total { Some(t) if t != 0.0 && landed > 0 => Some(t / landed as f64), _ => None },
         "agents": agents, "market_per_line": mpl,
@@ -496,28 +476,19 @@ mod tests {
         Plan {
             price,
             period: period.to_string(),
-            approx: false,
             shared,
         }
     }
 
-    struct Dir(std::path::PathBuf);
+    struct Dir(crate::scratch::Scratch);
     impl Dir {
         fn new(tag: &str) -> Dir {
-            let d = std::env::temp_dir().join(format!("aeon-value-{}-{tag}", std::process::id()));
-            let _ = fs::remove_dir_all(&d);
-            fs::create_dir_all(&d).unwrap();
-            Dir(d)
+            Dir(crate::scratch::test_dir(&format!("value-{tag}")))
         }
         fn put(&self, rel: &str, body: &str) {
             let p = self.0.join(rel);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(p, body).unwrap();
-        }
-    }
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -546,7 +517,6 @@ mod tests {
         assert_eq!(names, ["Codex", "Grok", "Qwen-OR", "Gemini-AG"]);
         assert_eq!(p[0].1, plan(Some(200.0), "monthly", false));
         assert_eq!(p[1].1.price, Some(30.5));
-        assert!(p[1].1.approx);
         assert_eq!(p[1].1.period, "monthly");
         assert_eq!(p[2].1.price, Some(0.0));
         assert!(p[3].1.shared);
@@ -577,15 +547,15 @@ mod tests {
 
     #[test]
     fn dollars_finds_first_amount() {
-        assert_eq!(dollars("$5"), Some((false, 5.0)));
-        assert_eq!(dollars("~$12.25 a month"), Some((true, 12.25)));
-        assert_eq!(dollars("free, then $.5 or $7"), Some((false, 7.0)));
-        assert_eq!(dollars("$5."), Some((false, 5.0)));
+        assert_eq!(dollars("$5"), Some(5.0));
+        assert_eq!(dollars("~$12.25 a month"), Some(12.25));
+        assert_eq!(dollars("free, then $.5 or $7"), Some(7.0));
+        assert_eq!(dollars("$5."), Some(5.0));
         assert_eq!(dollars("$"), None);
         assert_eq!(dollars("no price"), None);
         assert_eq!(dollars("$abc"), None);
         assert_eq!(dollars(""), None);
-        assert_eq!(dollars("é$3"), Some((false, 3.0)));
+        assert_eq!(dollars("é$3"), Some(3.0));
     }
 
     #[test]
@@ -732,18 +702,6 @@ mod tests {
     }
 
     #[test]
-    fn value_ratio_guards() {
-        near(value_ratio(10.0, Some(5.0), Some(2.0)).unwrap(), 4.0, 1e-12);
-        near(value_ratio(3.0, Some(0.5), Some(7.0)).unwrap(), 42.0, 1e-12);
-        assert_eq!(value_ratio(0.0, Some(5.0), Some(2.0)), None);
-        assert_eq!(value_ratio(10.0, Some(0.0), Some(2.0)), None);
-        assert_eq!(value_ratio(10.0, Some(-1.0), Some(2.0)), None);
-        assert_eq!(value_ratio(10.0, Some(5.0), Some(0.0)), None);
-        assert_eq!(value_ratio(10.0, None, Some(2.0)), None);
-        assert_eq!(value_ratio(10.0, Some(5.0), None), None);
-    }
-
-    #[test]
     fn market_reads_only_non_empty_objects() {
         let none = Dir::new("market-none");
         assert!(market(&none.0).is_none());
@@ -852,10 +810,9 @@ mod tests {
         let f = facts(
             root,
             &[],
-            t("2026-12-01T00:00:00Z"),
-            t("2026-12-02T00:00:00Z"),
+            "2026-12-01".parse().unwrap(),
+            (t("2026-12-01T00:00:00Z"), t("2026-12-02T00:00:00Z")),
             3,
-            &BTreeMap::new(),
             &BTreeMap::new(),
             None,
         );
@@ -881,10 +838,9 @@ mod tests {
         let f = facts(
             &d.0,
             &[],
-            t("2026-12-02T00:00:00Z"),
-            t("2026-12-03T00:00:00Z"),
+            "2026-12-02".parse().unwrap(),
+            (t("2026-12-02T00:00:00Z"), t("2026-12-03T00:00:00Z")),
             4,
-            &BTreeMap::new(),
             &BTreeMap::new(),
             Some(&json!({"tokens_per_line": 12, "market_per_line": 0.5})),
         );

@@ -9,15 +9,20 @@ usage into zero. Examples are independent fixtures.
 ## runs
 
 ```json
-[{"schema":1,"agent":"Codex","task":"T1","run_id":"r1","state":"running","elapsed_ms":1200,"process_count":1,"cpu_ms":45,"peak_memory":4096,"exit_code":null,"flags":[],"last_progress":"2026-01-01T00:00:01.000Z"}]
+[{"schema":1,"agent":"Codex","task":"T1","run_id":"r1","state":"running","elapsed_ms":1200,"process_count":1,"cpu_ms":45,"peak_memory":4096,"exit_code":null,"flags":[],"flag_details":[],"last_progress":"2026-01-01T00:00:01.000Z"}]
 ```
 
 Array of retained runs. Join by unique `run_id` across attempts at a `task`
-by an `agent`. `state` is running, quiet, stalled, finished-unreviewed or
-closed. `last_progress` is UTC. `elapsed_ms` measures wall time,
+by an `agent`. `state` is running, quiet, paused, stalled, stopped,
+finished-unreviewed, closed or lost (no process carries it and nobody saw its end: neither landed
+nor failed). A run that needs a look also has `zombie`: `condition` (lost,
+orphan, leftover or stalled), `why`, `age_ms`, `resident_bytes` and
+`processes`; runs the event log knows outside the root are added when they
+have one. `last_progress` is UTC. `elapsed_ms` measures wall time,
 `process_count` counts distinct observed start PIDs, `cpu_ms` measures
 tree CPU time and `peak_memory` is bytes. `exit_code` can be null while
-active or on spawn failure. `flags` lists detected problems.
+active or on spawn failure. `flags` lists detected problems, `flag_details`
+what shows each.
 
 ## watch
 
@@ -25,7 +30,7 @@ active or on spawn failure. `flags` lists detected problems.
 {"schema":1,"agent":"Codex","task":"T1","run_id":"r1","state":"quiet","elapsed_ms":601000,"process_count":1,"cpu_ms":45,"peak_memory":4096,"exit_code":null,"flags":["no_output"],"last_progress":"2026-01-01T00:00:01.000Z"}
 ```
 
-One runs row per line. Update the matching attempt on each transition.
+One runs row per line, without `flag_details`. Update the matching attempt on each transition.
 
 ## live
 
@@ -64,7 +69,7 @@ Recorded writes beyond the launch directory can flag `outside_worktree`.
 
 In `actions.jsonl`, `ts` is UTC and `type` selects the payload. Start
 identifies the command and containment. Process starts and exits track
-PIDs, samples track progress and resources records totals. The end records
+PIDs with their `started`, samples track progress and resources records totals. The end records
 status, actual runtime, timeout and stop indicators, plus `spawn_error`
 on launch failure. Collector extensions can add file, net and model events.
 
@@ -97,8 +102,9 @@ times or `probes`. Summary-only sessions lack a turn breakdown.
 ## records.db
 
 `aeon ledger build` writes no JSON. Its SQLite tables: dispatch, run,
-output, review, orchestration, landing, survival, price,
-task_cost, skip (file, line, reason for every record not imported) and src
+output, review, flag, orchestration, landing, survival, price,
+task_cost, quota, quota_dispatch, quota_error, own_run (the runs of
+events.jsonl), skip (file, line, reason for every record not imported) and src
 (file, line of every record that became a row; `ledger archive` checks a
 file against src + skip before archiving it). Build reads
 records/archive/*.jsonl.gz members as well as live records/*.jsonl.
@@ -106,13 +112,35 @@ records/archive/*.jsonl.gz members as well as live records/*.jsonl.
 sha256, archived_at, db_rows}]}`; `logs/archive/<day>.index.json`: `{day,
 archive, archived_at, files: [{path, size, sha256}]}`.
 `run.usd_source` is `exact` (the end record's `usd` or `cost_usd`; the record's own
-`usd_source` when it names one, e.g. `openrouter:generation`, T619; a record with
+`usd_source` when it names one, e.g. `openrouter:generation`; a record with
 `usd_source` `unknown` carries no exact cost whatever its `usd`),
 `estimated:plan` (tokens × the agent's per-token price in
 config/plans.md), `estimated:market` (tokens × the daily market average in
-market/prices.json) or `unknown` (usd NULL). Input is priced in two parts (T618): fresh input (`tokens.fresh_in`) at the full input rate and cached reads (`tokens.in` - `fresh_in`) at the cache-read rate, which is the `cache_read` $ per token in market/prices.json when given, else 0.1 × the input rate (`cost::CACHE_READ_FRACTION`); a run with no `fresh_in` counts all input as fresh. The ledger report and the hourly value price market $ per line the same way, so both sides of value are counted alike. Agent names go through one alias table (`report::hourly::agent_name`: case ignored, `Grok CLI` = `Grok`, `DeepSeek` = `DeepSeek-OR`) in ledger cost (plan lookup), the ledger report, profile and the reports. `price` holds each plan
+market/prices.json) or `unknown` (usd NULL). Input is priced in two parts: fresh input (`tokens.fresh_in`) at the full input rate and cached reads (`tokens.in` - `fresh_in`) at the cache-read rate, which is the `cache_read` $ per token in market/prices.json when given, else 0.1 × the input rate (`cost::CACHE_READ_FRACTION`); a run with no `fresh_in` counts all input as fresh. The ledger report and the hourly value price market $ per line the same way, so both sides of value are counted alike. Agent names go through one alias table (`names::agent_name`: case ignored, `Grok CLI` = `Grok`, `DeepSeek` = `DeepSeek-OR`) in ledger cost (plan lookup), the ledger report, profile and the reports. `price` holds each plan
 (agent, date, monthly `plan_usd`) and rows with agent `market`
 (`market_avg` = $ per 1M in + 1M out, by date).
+
+## ledger verify
+
+`{state, records, head, method, chain, since, sealed: {files, bytes}, first,
+faults, more_faults, breaks, forks, outside: {lines, unsealed, file, line, why, sealed, sealed_files, sealed_since, sealed_last, waiting, doubtful, unsealed_file, unsealed_line, unsealed_why},
+halves, unknown_method, unread, index, no_agent, no_host, signatures, anchors}`. `signatures` is null until somebody signs, else
+`{identities, signed, unsigned, keys: [{fingerprint, name, kind, host, keyring, records, first, last}], recovered, refused}`; `name` is null for a key that no identity here has, or the one of an attached file, which `keyring` names then. `state` is `whole`, `none` (nothing
+recorded yet), `forked` (until the next record), `outside`, `unchecked` or `broken`; each of `forks`
+names the second record with a number, and the record that joined the two;
+`first` is the first fault
+(its kind, number, file, line and text) or null; `index` says how records.db
+differs, else null; `outside` counts the `lines` that were not written through the chain: `sealed` by a record since (in `sealed_files` files, from `sealed_since` to `sealed_last`; no fault), `unsealed`, and `waiting`, those of the unsealed that nothing shows to be older than a minute, and `doubtful`, those of a seal that does not fit or cannot be checked, as many as it names (`state` is `broken` or `unchecked` then). `state` is `outside` only when some are unsealed and not waiting; `file`, `line` and `why` are of the first of all, `unsealed_file`, `unsealed_line` and `unsealed_why` of the first to look at; `no_agent` counts the runs whose records name no agent,
+`no_host` the records that do not name their computer; neither is a fault. `anchors` is `{text, newest: {name, number, hash, time,
+age_s}, places: [{name, given, notes, others, newer_form, no_note, newest,
+wrong, error, failed}], error}`: the outside notes, how old the newest one is
+that fits, and what is wrong with a place. A note that does not fit is a fault
+(`cut off`, `rewritten` or `replaced`). With `aeon ledger head --json`: `{number, hash, method,
+chain, state}`.
+
+A report, rating, profile, history or cost document whose records are not a
+whole chain has `chain: {state, text}` beside its figures; say so when you
+quote them.
 
 ## ledger cost
 
@@ -145,9 +173,9 @@ neither usd nor tokens were recorded; figures are rounded to 6 decimals.
  "pacing":{"since":"2026-12-10T18:00:00Z","until":"2026-12-17T18:00:00Z","agents":{"Claude":{"agent":"Claude","ts":"2026-12-17T07:00:00Z","pct":43,"t":2.6,"target":37.1,"gap":5.9}},
    "chart":{"lines":["Codex 38.5% used · target 71.4 (t=5.0) · -32.9 behind · next: behind: pull briefs forward"],"resets":"Resets (UTC): Codex 12-19 16:00.",
      "series":{"Codex":[[5.0,38.5,"2026-12-17T16:00:00+00:00"]]},"starts":{"Codex":"2026-12-12T16:00:00+00:00"},"models":{"Codex":"gpt-6.3-astra"}},"stale_since":null},
- "git":{"source_paths_only":true,"last_24h":{"commits":4,"by_repo":{"repo":4},"added":47,"removed":10,"git_agents":{"Codex":[1,11,10]},"coded_lines":{"Codex":21}},"last_7d":{},"day_coded":[["2026-12-17","Codex",24]],"repos":["example/repo"],"stale_since":null},
+ "git":{"source_paths_only":true,"last_24h":{"commits":4,"by_repo":{"repo":4},"added":47,"removed":10,"untagged":[3,36,0],"git_agents":{"Codex":[1,11,10]},"coded_lines":{"Codex":21}},"last_7d":{},"day_coded":[["2026-12-17","Codex",24]],"repos":["example/repo"],"stale_since":null},
  "ledger":{"figures":null,"report":null,"stale_since":"2026-12-17T18:00:00Z","missing":"records.db"},
- "needs_you":{"items":[{"code":"D92","repo":"aeon","item":"decide the cadence"}],"stale_since":null},
+ "needs_you":{"items":[{"code":"A1","repo":"website","item":"decide the cadence"}],"stale_since":null},
  "prompt_levels":{"rows":[{"agent":"Codex","model":"gpt-6.3-astra","level":6,"tier":"T2","level_tier":"T2","frozen":false,"last_change":null}]},
  "not_ported":[]}
 ```
@@ -160,12 +188,12 @@ separated). Git figures (cover/weekly `commits`, `lines_added`,
 `coded_lines`; section `git`) are null, never 0, when no repo was read: repos
 are the `git.trees` of ROOT/history.json. Commits and
 lines count every ref, no merges, each sha once, by the last `Coded-By:`
-trailer (none = Claude when the author is ours: pcxmac, noreply@anthropic.com
-or @example.com; an untagged commit by anyone else is upstream work and
-counts for nobody: in `commits` and `by_repo`, never an agent's), and only
+trailer, else by the agent that `git.authors` in history.json gives for the
+author's address. A commit of nobody counts in `commits` and `by_repo`, never
+for an agent; `untagged` has them as [commits, added, removed]. Only
 source paths (`git.source_paths_only`: no logs/, brief/, ledger/, target/,
 vendored trees, lock files, *.log, *.jsonl, *.db, or files over 1 MB at the
-commit);
+commit) count;
 `coded_lines` = Coded-By-tagged lines only. `value.committed` is the
 committed $ per plan agent (config/plans.md: subscriptions price/30 a day,
 deposits metered + expiring, free 0, dropped rows left out) and its coded
@@ -184,7 +212,7 @@ failed counts outcome `failed`/`dropped`, task-end `failed` and verdict
 outcome `failed`; rating = mean verdict score (done 10, partial 5,
 not_done 0) excluding provider-blocked runs (counted in `blocked`);
 `agent_s` = wall_s (else duration_s) of ended runs, not exit -1;
-`usd` = Σ cost_usd; `balance_usd` = the latest balance before the hour.
+`usd` = Σ cost of the runs that ended, each once: a correction, else the end's cost, else the balance's; `balance_usd` = the latest balance before the hour.
 `cover.flags` lists supervision flags first detected in the 24-hour window, ordered by time. Each run records each flag once in `logs/.../flags.jsonl` with its timestamp, run ID, task and agent.
 `cover.unreviewed` lists runs that ended with exit 0 in the last week and have no verdict or outcome two hours after their end (the watchdog's finished-unreviewed state), oldest first: `ts`, `agent`, `task`, `run_id`, `hours` since the end.
 `report ledger json` prints the `ledger report` document below.
@@ -198,20 +226,22 @@ not_done 0) excluding provider-blocked runs (counted in `blocked`);
 
 `probe_failed_at`: a later probe failed, so the figure stands but is not a
 fresh one. `unavailable_since`: the window ended, so the row is only the last
-good reading. Both are absent for a current reading.
+good reading. Both are absent for a current reading. A weekly row has `target`
+while one holds (`aeon target`): `ends`, `use`, `by`, `why` and `ends_effective`,
+the earlier of its end and the reset.
 
 ## report weekly
 
 ```json
 {"schema_version":1,"report":"weekly","date":"2026-12-15",
- "week":{"iso_week":"2026-W51","since":"2026-12-14T08:00:00Z","until":"2026-12-16T08:00:00Z","landed":1,"failed":0,"lines":100.0,"usd":2.0,"usd_per_task":2.0,"usd_per_line":0.02,"stale_since":null},
+ "week":{"iso_week":"2026-W51","since":"2026-12-14T00:00:00Z","until":"2026-12-16T00:00:00Z","landed":1,"failed":0,"lines":100.0,"usd":2.0,"usd_per_task":2.0,"usd_per_line":0.02,"stale_since":null},
  "by_agent":{"rows":[{"agent":"Codex","landed":1,"failed":0,"lines":100.0,"usd":2.0,"usd_per_task":2.0,"usd_per_line":0.02}],"stale_since":null},
- "value":{"market_per_line":null,"stale_since":"2026-12-16T08:00:00Z","missing":"records.db"},
+ "value":{"market_per_line":null,"stale_since":"2026-12-16T00:00:00Z","missing":"records.db"},
  "pacing":{"rows":[{"agent":"Codex","ts":"2026-12-14T12:00:00Z","resets_at":"2026-12-18T00:00:00Z","pct":30.0,"t":3.5,"even":50.0,"gap":-20.0}],"stale_since":null}}
 ```
 
 `report` names the document and `schema_version` versions its format.
-`week` covers Monday through `date` in Pacific time. UTC bounds include
+`week` covers Monday through `date`, UTC days. The bounds include
 `since` and exclude `until`. `iso_week` identifies the ISO year and week.
 `week` and `by_agent.rows` give landed and failed counts, landed additions
 plus removals (`lines`), spend (`usd`) and cost per landing and per line.
@@ -228,7 +258,7 @@ in percentage points.
 ## report agent
 
 ```json
-{"schema_version":1,"report":"agent","agent":"Codex","date":"2026-12-15","week_start":"2026-12-14","until":"2026-12-16T08:00:00Z",
+{"schema_version":1,"report":"agent","agent":"Codex","date":"2026-12-15","week_start":"2026-12-14","until":"2026-12-16T00:00:00Z",
  "runs":[{"run_id":"r1","task":"T1","model":"m1","role":"coder","start":"2026-12-14T09:00:00Z","end":"2026-12-14T10:00:00Z","exit":0,"wall_s":3600,"verdict":null,"outcome":"landed","rework_rounds":0,"stalled":false,"lines":100.0,"usd":2.0}],
  "totals":{"runs":1,"landed":1,"failed":0,"landed_rate":1.0,"rework_rounds":0,"stalls":0,"verdicts":{},"lines":100.0,"usd":2.0,"usd_per_task":2.0,"usd_per_line":0.02},
  "day":{"runs":[],"totals":{"runs":0,"landed":0,"failed":0,"landed_rate":null,"rework_rounds":0,"stalls":0,"verdicts":{},"lines":null,"usd":null,"usd_per_task":null,"usd_per_line":null}},
@@ -238,8 +268,8 @@ in percentage points.
 
 For the selected `agent`, `runs` and `totals` span Monday (`week_start`)
 through `date`. `day` repeats both for that date alone. Runs group by
-Pacific start date (first observation if absent) and include evidence
-before `until`, the next Pacific midnight expressed in UTC.
+the UTC date of their start (first observation if absent) and include
+evidence before `until`, the midnight that ends `date`.
 
 Each `run_id` links task, model and role to start and end times, exit
 code, wall seconds, review `verdict` and recorded `outcome`. The row
@@ -252,6 +282,24 @@ landings divided by runs. Unit costs use landings and lines as above.
 `overall` and `roles` show sample size, landings and score or a note
 explaining a missing score. `strongest` and `weakest` identify ranked
 roles when available. `failure_modes` lists observed failure patterns.
+
+## report usage
+
+```json
+{"schema_version":1,"report":"usage","generated_for":"2026-12-24T13:00:00Z",
+ "accounts":[{"agent":"Codex","account":"plus-main","unit":"percent","since":"2026-12-21T00:00:00Z","until":"2026-12-28T00:00:00Z","read_at":"2026-12-24T13:00:00Z","used":25.0,"outside_aeon":13.0,"estimate":true,"newer":0,
+  "people":[{"name":"Ana","used":12.0,"estimate":true,"runs":3,"minutes":150.0}],
+  "orchestrators":[{"name":"sly","used":12.0,"estimate":true,"runs":3,"minutes":150.0}],
+  "os_accounts":[{"name":"a-3fa9c1","used":12.0,"estimate":true,"runs":3,"minutes":150.0}]}]}
+```
+
+One row for each account at a provider. `unit` is `percent` of the week for a plan
+and `usd` for the account that pays for agents on OpenRouter, whose `until` is null.
+`people`, `orchestrators` and `os_accounts` each split the same use: their `used` and
+`outside_aeon`, what was used while no run worked, add up to `used`. `estimate` is
+true where a share is split by minutes. A null `name` is not said, a null
+`account` has no nickname. `newer` counts the runs that worked after `read_at`: what they
+used since is not in it.
 
 ## ledger report
 
@@ -269,12 +317,12 @@ landings) for the landings checked that day; `l_per_10c` = lines / (usd ×
 runs with tokens,
 `cached` = cached reads per line (`tokens.in` - `fresh_in`),
 `market_per_line` = in × market $/input token + cached × cache-read rate
-(market `cache_read`, else 0.1 × input) + out × market $/output token (T618),
+(market `cache_read`, else 0.1 × input) + out × market $/output token,
 `l_per_10c` = 0.10 / market_per_line; null without market/prices.json
 or tokens. Figures rounded to 6 decimals. A landing whose run has no start
 record (no agent anywhere) is never an agent or model row: it stays in
 `tasks` and is counted in `unattributed` (landings, usd).
-T619: a task with a failed run of unknown cost (`task_cost.failed_unknown`
+A task with a failed run of unknown cost (`task_cost.failed_unknown`
 > 0) has unknown cost, so its landings count in the row's `cost_unknown` and
 the row's `usd`, its days' `usd` and `l_per_10c`/`value` are null (text:
 `$unknown`), never the failed run counted as $0; `unattributed.usd` is null
@@ -327,11 +375,74 @@ a row with invalid stored tags has `tags_error` instead. `aeon profile --json`
 profiles carry `tier`, `landed_rate`, `empty_diff_rate` (null with no runs)
 and `n` (newest 20 runs at most).
 
+## left_out
+
+The ratings, the profile and its `brief`, the reports, the costs, tuning and the benchmark reports carry `left_out` when runs were left out: `{runs, why, agents, reasons: [{reason, runs}]}`. `runs` is their number; `why` and `agents` map each reason and each agent to a number. The reasons array is most frequent first. `decided_by` maps who left them out to a number: a name with its role, or Aeon for what it read itself. Without left_out nothing was left out. The hourly report has it in `cover` and `weekly`, the weekly report in `week`, the agent report in each `totals`.
+
+## strike
+
+The preview has `count`, `sample` (first 20 IDs), and `figures` with before and after values. The saved result names the `batch`. The list groups batches in `batches`. Each proposal in `pending` has a `flag_id` for owner review. `incomplete` lists the runs whose records name no agent (`run_id`, `task`, `ts`, `why`). Accepted flags can return `similar` run IDs. A later matching explanation has `known_problem`.
+
+A strike or its undo prints `{struck, already, costs_updated}` or `{restored, not_struck, costs_updated}`, each a list of run IDs; `costs_updated` is false when `aeon ledger build` must still run. `--list --json` prints `{struck: [{run_id, from, fault, reason, by, ts, decided_by, decided_key}]}`, where `from` is `strike`, `correction`, `cause` (what the CLI itself said), `unsigned` (a result that must be signed and is not) or `host` (left out with everything of its computer). `decided_by` is a name with its role, or Aeon; `decided_key` the fingerprint of the key that signed, or null. With the first decision `identity` tells the key that was made for the person.
+
+## identity
+
+`aeon identity list --json` prints `{identities, refused, require, recovery}`; `recovery` is null or `{name, fingerprint, number}`, the administrator's recovery key. An identity is `{name, kind, admin, model, fingerprint, public_key, method, keeping, vouched_by, ts, number, recovered, retired, here, label, move_before}`; `keeping` is software, own or chip, `here` whether this account can sign with it, `label` what the computer calls the key or null, `retired` is null or `{number, reason}`, and `move_before` is the month (`2027-04`) from which Windows does not open the key any more, or null: its person has to run `aeon identity rotate NAME` before. A record that is refused is `{number, event, run_id, by, why}`.
+
+`identity create`, `rotate` and `recover` print the identity, with `said`, a list of lines for the person, when there is something to know: for example why it is a software key.
+
+`identity lookup` prints `{asked, matches, notes, no_name, keyrings}`. A match has `source`: `ledger` with what an identity has, `host` and `state` (`active`, `retired` or `replaced`), or `keyring` with `{keyring, line, name, options, note, notice, fingerprint, method}`; each has `records`, `first` and `last`, what the key signed here. `notes` are sentences about two names for one key or one name for two; `no_name` lists keys that signed and that nobody has a name for; `keyrings` names the files that changed or can't be read.
+
+With `--online` there is `online`, too: `{answers, not_asked, saved}`. An answer is `{source, kind, url, state, why, others, subkey_of, unread, key}`; `state` is `found`, `not found` or `failed`, with `why`; `others` counts keys with another fingerprint, which are dropped, `subkey_of` is the fingerprint of the main key that came for a subkey, or null, and `unread` counts lines without a key. `key` is null or `{fingerprint, method, name, line, checked}`, for an SSH key with `public_key`, or with `unusable`, why Aeon can't use it, and for a PGP key with `user_ids` and `more_user_ids`; `checked` is always false: names and user IDs are what somebody wrote there. `not_asked` is `[{source, why}]`. With `--save` there is `saved`, `{name, keyring}`, or `not_saved`, why not.
+
+`identity source list` prints `{sources: [{name, kind, url, ts}]}`, where `kind` is `ssh` or `pgp`; `add` prints one of these as `added`, `remove` the name as `removed`.
+
+`identity keyring list` prints `{keyrings: [{name, path, sha256, ts, notice, keys: [{line, name, options, note, fingerprint, method}], skipped: [{line, why}]}]}`; `attach` prints one of these as `attached`, `detach` the name as `detached`.
+
+## host
+
+`aeon host show --json` prints `{id, here, names, machine, revisions}`: `here` whether it is this computer, `names` every ID it had, `machine` the fingerprint of the key that signs for it or null. A revision is `{id, rev, ts, number, hardware, family, signed}`; `hardware` is `{system, board, bios, cpu, cores, threads, memory_gb, memory, gpus, disks, nics, os, missing}`, null where a part could not be read, with the reason in `missing`. `aeon host list --json` prints `{hosts, earlier, refused}`; `earlier` is null or `{to, by}`, the owner's word that the records up to that number are of this computer. The import prints `{brought_in, known, dropped}`.
+
+Figures of a rating, profile or report have `host` when they are of one computer, and `hosts: {results, text}` when they put several together: say so. With `--by-host` `hosts` has instead one such document for each ID, and `no host` for what names none.
+
+## tools
+
+`aeon tools --json`:
+
+```json
+{"os_account":"a-3fa9c1","tools":[{"tool":"claude","version":"2.1.286","provider":"anthropic","os_account":"a-3fa9c1","this_account":true,"one_with_this":true,"account":"team-main","account_mark":"p-1b2c3d","signed_in":"yes","since":"2026-12-24T08:00:00Z","first_seen":"2026-12-20T08:00:00Z"}]}
+```
+
+`signed_in` is `yes`, `no` or `unknown`. `account` is the nickname the owner gave and
+`account_mark` stands for the ID the tool states; both can be null. `since` is
+since when the tool is signed in to this account, or signed out. `one_with_this` is
+true for this system account and for those paired with it.
+
+## doctor
+
+`aeon doctor --json` prints `{chip, move}`. `move` lists the keys of this account that have to be moved in time, each `{name, fingerprint, move_before}` as in `aeon identity list`. `chip` is `{state, version, maker, keys, why}`; its `state` is ready, locked, absent, off, no-right, unfit, failed or no-answer; the others are null when unknown.
+
+## config
+
+`aeon config list --json` prints `{file, there, settings, wrong}`: the path of the settings file, whether there is one, and `wrong`, the lines that can't be used, each `{line, why}` with `line` null for the whole file. A setting is `{name, value, from, line, variable, about, said}`: `from` is variable, file, screen or default, `line` the one of the file, `variable` the name of the variable that goes before the file.
+
+## setup
+
+`aeon setup --check --json` prints what `aeon config list --json` does and `version`, `set` and `items`. `set` is false when an item is missing or wrong. An item is `{name, state, said, for, way}`: `state` is good, missing, wrong or note (nothing has to be done), `said` what there is, `for` what it is for, `way` the command or the act that changes it, or null.
+
+## run record
+
+`record.json` in a run's log folder, the `record` artifact of its events and its `end` record hold, each only when known: `{model_asked, model_used, effort_asked, effort_used, cli, cli_version, command, prompt, first_output_ms, output_bytes, files_changed, stdout_tail, stderr_tail, cause, cause_line}`. `cause` is ok, setup, permission, limit, provider, timeout, stopped, no change, failed or unknown.
+
+`aeon run --explain RID --json` prints `{run_id, asked, happened, cause, line, fault, next, not_kept}`, with `log` and `left_out` when there are any. `fault` is setup, provider, record, model, nobody or unknown. `not_kept` names what the record lacks. `signed_records` lists the run's signed records in the ledger: `{number, event, name, kind, host, keyring, fingerprint, say}`, with `refused` and the reason in place of the key where the signature is not good.
+
 ## bench run
 
-The runner rewrites `result.json` after every attempt. It contains `{suite, role, suite_hash, version, template, agent, model, provider, timestamp, trials, timeout_s, partial, reason, error, effort, harness, fingerprint, attempts, review?}`. On interruption, `partial` is true and both `reason` and `error` explain the stop. A completed pass clears both fields.
+The runner rewrites `result.json` after every attempt. It contains `{suite, role, suite_hash, version, template, agent, model, provider, timestamp, trials, first_trial, answer_limit, refused_commands, timeout_s, partial, reason, error, effort, harness, fingerprint, host_id, attempts, review?}`. `host_id` names the computer as `ID#REVISION`, or is null. On interruption, `partial` is true and both `reason` and `error` explain the stop. A completed pass clears both fields.
 
-Every attempt includes the role. For reviewer batches, review gives recall, precision and counts of planted defects, matches, false alarms and invalid submissions. Batch totals combine judged attempts. A missing role in historical results means coder.
+The trial count is per task. The first trial number defaults to 1. Refused commands count as losses. When usage is missing, `cost_status` says "cost not known" and `usd` is null. The answer limit is for spend-cap accounting only.
+
+Every attempt includes the role, and `cause` with the `cause_line` it was read from (see run record). An attempt lost to the setup has `harness` `permission` or `setup`. For reviewer batches, review gives recall, precision and counts of planted defects, matches, false alarms and invalid submissions. Batch totals combine judged attempts. A missing role in historical results means coder.
 
 The raw harness records `{aeon, cli, cli_version, settings, settings_hash, edit_format, line_endings, test_command, shell, bash, context, grader_version}`. The fingerprint separates `{measurement, build}`. Only the measurement must match to pool observations. The build records the Aeon version and commit. Legacy harnesses use grader version 1. A missing settings hash stays unknown.
 
@@ -347,15 +458,17 @@ Roster entries use `{agent, model, provider, tier, pace_ok}`. The plan is
 ## bench report
 
 Each group includes `{suite, role, version, agent, model, provider, trials, measurement, last_run, week, month, all}`.
+A group with nothing but attempts that do not count has `measured: false` and `note: "not measured"`.
 
 ## profile
 
-`{profiles: [{agent, model, tier, landed_rate, empty_diff_rate, n, tune, published, bench, work}], routing, configs, config_routing, brief}`. `configs` are cells per `layer` ("real" from the ledger, "calibration" from data/calibration results), `task_type` (T805 skill tags) and `config` (agent|model|effort|temperature): `{layer, task_type, config, n, newest}` plus, from 5 runs, `{passed, pass_rate, ci95, cost_per_pass, minutes_per_pass, failures}`, else `note: "too few runs"`. `config_routing` is `{approved: false, setpoint, prefer}`, where `prefer` maps each task type to `{layer, order}` (configs cheapest per pass first among cells whose low end meets the setpoint less 0.10).
-A missing score can mean too few judged runs.
+`{profiles: [{agent, model, tier, landed_rate, empty_diff_rate, n, tune, published, work}], routing, configs, config_routing, brief}`. `configs` are cells per `layer` ("real" from the ledger, "calibration" from data/calibration results), `task_type` (skill tags) and `config` (agent|model|effort|temperature): `{layer, task_type, config, n, newest}` plus, from 5 runs, `{passed, pass_rate, ci95, cost_per_pass, minutes_per_pass, failures}`, else `note: "too few runs"`. `config_routing` is `{approved: false, setpoint, prefer}`, where `prefer` maps each task type to `{layer, order}` (configs cheapest per pass first among cells whose low end meets the setpoint less 0.10).
+A missing score can mean too few judged runs. `note: "not measured"` means that none of the agent's runs counts.
+`setup_problems`, in the profile and in `brief`, is there only when runs of an agent failed by the setup at least three times in a row: `[{agent, runs, cause, line, first, last, next}]`.
 
 ## market basket
 
-The cached index includes `{members: [{model, usage, resolve_rate, tokens_per_task, standard, p_i, weight}], dropped, P_std, as_of, review_date, aider_as_of, sources}`.
+The cached index includes `{members: [{model, usage, resolve_rate, tokens_per_task, standard, p_i, weight}], dropped, held_price, P_std, as_of, review_date, aider_as_of, sources}`.
 Use the as-of dates to judge freshness.
 
 ## market
@@ -388,28 +501,28 @@ tasks. Failed and stalled counts can overlap. Retried and dead classify
 outcomes. Read token totals, median runtime, tests added and landed churn
 (added plus removed). Quota pools show latest use and points consumed.
 Token ratios use landed tasks or churn. No value ratio or z: Aeon ranks
-no agent (ranking lives in the brief). Check `reasons` for unavailable fields.
+no agent. Check `reasons` for unavailable fields.
 
-## prompt compile --json (T621)
+## prompt compile --json
 
 `{task, tier, level, template_version, prompt_class, edit_format, reasoning_budget, words, max_words, prompt}`; refused (exit 2): `{task, tier, refused: true, advice: "split"|"route-up", route_to, reason, prompt_class}`.
 
-## prompt ab --json (T622)
+## prompt ab --json
 
 `{min_n, rows: [{agent, model, templates: {ID: {n, landed_rate, landed_ci95: [lo, hi], empty_diff_rate, empty_diff_ci95, lines, usd, usd_unknown, lines_per_dime}}, tiers: {T1|T2|T3: {candidates, winner, decided, min_n}}}]}`.
 
-## prompt select --json (T622)
+## prompt select --json
 
-`{agent, model, prompt_class: "kind/scope/context/checkable"|null, tier, template_version, level, applied, prompt_file, selected: {tier, template_version, level}, refused, probation, context_advice, why: "override"|"winner"|"calibrated"|"only"|"random"}`. T660: `tier`/`template_version`/`level` are what was compiled into `prompt_file`, or `"advisory"` when nothing was (`refused` is the compiler's refusal, if any). `context_advice` is the model's `tune.context_best` pick (`{setting, pass_rate, usd_per_pass, ci95, at, applied: false}`) or null: advice only, never applied; with --env it adds the lines DISPATCH_CONTEXT_ADVICE=SETTING and DISPATCH_CONTEXT_APPLIED=0. `aeon prompt set` prints `{agent, state}` (the agent's tuning-state.json entry).
+`{agent, model, prompt_class: "kind/scope/context/checkable"|null, tier, template_version, level, applied, prompt_file, selected: {tier, template_version, level}, refused, probation, context_advice, why: "override"|"winner"|"calibrated"|"only"|"random"}`. `tier`/`template_version`/`level` are what was compiled into `prompt_file`, or `"advisory"` when nothing was (`refused` is the compiler's refusal, if any). `context_advice` is the model's `tune.context_best` pick (`{setting, pass_rate, usd_per_pass, ci95, at, applied: false}`) or null: advice only, never applied; with --env it adds the lines DISPATCH_CONTEXT_ADVICE=SETTING and DISPATCH_CONTEXT_APPLIED=0. `aeon prompt set` prints `{agent, state}` (the agent's tuning-state.json entry).
 
-## prompt tune-step --json (T623)
+## prompt tune-step --json
 
-`{dry_run, window: [20, 30], dead_band: 0.05, rows: [{agent, model, metric: "landed"|"lines_per_dime", setpoint, judged, frozen, level, action: "waiting"|"frozen"|"probation"|"held"|"changed"|"unknown", why?, window?, measured?, ci95?: [lo, hi], error?, terms?: {p, i, d}, old?, gains?, settings?: {level, tier, scope, code_included, example, edit_format, reasoning_budget, task_size}}]}`. A change also writes `{ts, event: "prompt_level", agent, model, old, new, error, p, i, d, n, ci95, metric, setpoint, measured}` to records/prompt-events.jsonl. The hourly report's `prompt_levels` is `{rows: [{agent, model, level, tier, level_tier, frozen, last_change}]}`: `tier` is the tier of the prompt last dispatched (null = advisory), `level_tier` the tier the level maps to (T660). With no data the level is 8 (T3).
+`{dry_run, window: [20, 30], dead_band: 0.05, rows: [{agent, model, metric: "landed"|"lines_per_dime", setpoint, judged, frozen, level, action: "waiting"|"frozen"|"probation"|"held"|"changed"|"unknown", why?, window?, measured?, ci95?: [lo, hi], error?, terms?: {p, i, d}, old?, gains?}]}`. A change also writes `{ts, event: "prompt_level", agent, model, old, new, error, p, i, d, n, ci95, metric, setpoint, measured}` to records/prompt-events.jsonl. The hourly report's `prompt_levels` is `{rows: [{agent, model, level, tier, level_tier, frozen, last_change}]}`: `tier` is the tier of the prompt last dispatched (null = advisory), `level_tier` the tier the level maps to. With no data the level is 8 (T3).
 
 ## bench verify --json
 
 `{suite, role, version, hash, ok, tasks: [{task, role, snapshot: {checks, example}, answer: {checks, example}}]}` for coder suites. Reviewer suites give review scores for the blank submission and reference findings.
 
-## tune --json (T624)
+## tune --json
 
-`{dry_run, setpoint, now, rows: [...], retune: [{agent, was, now}]}`; a dry run adds `plan: {setpoint, max_usd, agent, model, all_due, calibrations: [PLAN], refused: [PLAN]}`, `approval_token` (null when nothing calibrates) and `approve_with`; a real pass adds `approved`. PLAN: `{agent, model, attempts, effort_sweep_attempts, est_tokens, est_usd, max_usd, quota_used_pct, quota_share_pct, suites, refused?}`. Rows may be `refused` (`refused`, `plan`). Results rows carry `unit: "task"`, `outcome: "pass"|"fail"|"unresolved"|"no set"`, `attempts_judged`, `suite`, `hashes`; `tune` gains `stability: {old_tier, target, held}`, `last_move`, `pending_move`; With the effort sweep, `tune` gains `effort_cutoffs` keyed by model: `{low_max, high_min, held, boundaries: [{below, above, at, ci95, held, higher_effort_rate_there, fit}], seed, top_p, top_k, cheapest_overall, tasks_per_effort, at}`; cost gains `unknown_usd_attempts`, `charged_usd` (and `error` in the ledger record). Harness kinds add `provider` and `browser`. A context sweep's PLAN is `{agent, model, kind: "context_sweep", tiers: [{tier, template}], grid, settings, tasks, trials, attempts, est_tokens, est_usd_per_attempt, est_usd_priced, est_usd, max_usd, quota_used_pct, refused?}`; its row action is `would sweep context` / `context swept` (`context_best`), and `tune.context_best` (keyed by model) holds the chosen setting, its pass rate, dollars per pass, Wilson interval, the paired per-task difference to the top setting, every setting's row, the fingerprints per setting, the cost, and applied (always false). Row actions: `calibrated` / `would calibrate` (`why`: "new agent"|"model changed", `tune`), `probation` (`done`, `need`, `max`, `landed`, `tier`, `limits: {stall_minutes: 15, cross_repo: false, review: "every"}`), `graduated`, `demoted`, `stuck` (`probation_rate`, `n`, `alert`, `tune`), `recalibrated` / `would recalibrate` (`tier_changed`, `tune`), `not due` (`reset`, `calibrated_at`). `tune` is tuning-state.json `agents.X.tune`: `{model, suite, suite_version, calibrated_at, tier, template, level, rate, gains: {kp, ki, kd, scale}, results: [{tier, template, pass_rate, n, passed, ci95, harness: {KIND: count}}], cost: {tokens: {in, out}, usd, attempts, harness}, status: "probation"|"graduated"|"stuck"|"partial"|"imported", partial?, reason?, last_partial?, retune, alert?, probation: {tier, since, need, max, demotions, t3_failed, limits}|null}`. Each change is `{ts, event: "tune", action, agent, model, ...}` in records/prompt-events.jsonl. `aeon profile --json` profiles gain `tune` and `brief.tune` (rows of agent, model, tier, template, level, status, calibrated_at, rate, gains, retune, probation).
+`{dry_run, setpoint, now, rows: [...], retune: [{agent, was, now}]}`; a dry run adds `plan: {setpoint, max_usd, agent, model, all_due, calibrations: [PLAN], refused: [PLAN]}`, `approval_token` (null when nothing calibrates) and `approve_with`; a real pass adds `approved`. PLAN: `{agent, model, attempts, effort_sweep_attempts, est_tokens, est_usd, max_usd, quota_used_pct, quota_share_pct, suites, refused?}`. Rows may be `refused` (`refused`, `plan`). Results rows carry `unit: "task"`, `outcome: "pass"|"fail"|"unresolved"|"no set"`, `attempts_judged`, `suite`, `hashes`; `tune` gains `stability: {old_tier, target, held}`, `last_move`, `pending_move`; With the effort sweep, `tune` gains `effort_cutoffs` keyed by model: `{low_max, high_min, held, boundaries: [{below, above, at, ci95, held, higher_effort_rate_there, fit}], seed, top_p, top_k, cheapest_overall, tasks_per_effort, at}`; cost gains `unknown_usd_attempts`, `charged_usd` (and `error` in the ledger record). Harness kinds add `provider` and `browser`. A context sweep's PLAN is `{agent, model, kind: "context_sweep", tiers: [{tier, template}], grid, settings, tasks, trials, attempts, est_tokens, est_usd_per_attempt, est_usd_priced, est_usd, max_usd, quota_used_pct, refused?}`; its row action is `would sweep context` / `context swept` (`context_best`), and `tune.context_best` (keyed by model) holds the chosen setting, its pass rate, dollars per pass, Wilson interval, the paired per-task difference to the top setting, every setting's row, the fingerprints per setting, the cost, and applied (always false). Row actions: `calibrated` / `would calibrate` (`why`: "new agent"|"model changed", `tune`), `probation` (`done`, `need`, `max`, `landed`, `tier`, `limits: {stall_minutes: 15, cross_repo: false, review: "every"}`), `graduated`, `demoted`, `stuck` (`probation_rate`, `n`, `alert`, `tune`), `recalibrated` / `would recalibrate` (`tier_changed`, `tune`), `not due` (`reset`, `calibrated_at`). `tune` is tuning-state.json `agents.X.tune`: `{model, suite, suite_version, calibrated_at, tier, template, level, rate, results: [{tier, template, pass_rate, n, passed, ci95, harness: {KIND: count}}], cost: {tokens: {in, out}, usd, attempts, harness}, status: "probation"|"graduated"|"stuck"|"partial"|"imported", partial?, reason?, last_partial?, retune, alert?, probation: {tier, since, need, max, demotions, t3_failed, limits}|null}`. Each change is `{ts, event: "tune", action, agent, model, ...}` in records/prompt-events.jsonl. `aeon profile --json` profiles gain `tune` and `brief.tune` (rows of agent, model, tier, template, level, status, calibrated_at, rate, gains, retune, probation).

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Attempt-level diagnostics. Include spoiled and partial trials, which the
 //! pass-rate report intentionally excludes. Never score or re-run a task.
-use super::{bounded, invalid, report::wilson_bounds};
+use super::{invalid, stored};
 use crate::ledger;
+use crate::profile::wilson;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -27,15 +28,15 @@ fn label(s: &str) -> String {
 fn named_kind(raw: &str) -> Option<Kind> {
     let name = raw.trim().to_ascii_lowercase().replace(['-', ' '], "_");
     Some(match name.as_str() {
-        "cli" | "cli_error" | "launch" | "browser" | "tui" | "failed_crash" => "cli",
-        "provider" | "provider_error" | "429" | "http_429" | "rate_limit" | "blocked_provider" => {
-            "provider"
-        }
+        "cli" | "cli_error" | "launch" | "browser" | "tui" | "failed_crash" | "setup"
+        | "permission" => "cli",
+        "provider" | "provider_error" | "429" | "http_429" | "rate_limit" | "limit"
+        | "blocked_provider" => "provider",
         "timeout" | "timed_out" | "stall" | "stalled" | "failed_timeout" => "timeout",
         "edit_format" | "edit_format_error" => "edit_format",
         "grader" | "grader_failed" => "grader",
         "test_cmd" | "test_command" | "test_command_failed" | "failed_tests" => "test_cmd",
-        "empty_diff" | "diff_is_empty" | "no_op" | "failed_empty" => "empty_diff",
+        "empty_diff" | "diff_is_empty" | "no_op" | "no_change" | "failed_empty" => "empty_diff",
         "undo_survived" | "undo_check_survivor" | "undo_check_missed" | "partial_undo" => {
             "undo_survived"
         }
@@ -97,7 +98,8 @@ fn cause(rows: &[&Value]) -> Option<Kind> {
     } else if a["empty_diff"] == true || exit == Some(5) {
         Some("empty_diff")
     } else {
-        None
+        rows.iter()
+            .find_map(|row| row["cause"].as_str().and_then(named_kind))
     }
 }
 
@@ -141,6 +143,8 @@ fn ledger_failure(run: &Value) -> Option<Kind> {
         || end["harness"].is_string()
         || field(&rows, "failure_kind").is_some()
         || end["failure"].is_string()
+        // A CLI may exit with 0 and have done nothing.
+        || end["cause"].as_str().is_some_and(|c| !matches!(c, "ok" | "unknown"))
         || end["timeout"] == true
         || end["empty_diff"] == true
         || matches!(end["result"].as_str(), Some("failed" | "stopped"))
@@ -177,11 +181,7 @@ fn features(rows: &[&Value], bench: bool) -> BTreeSet<Feature> {
     let get = |key| field(rows, key);
     let mut set = BTreeSet::new();
     let role = match get("role") {
-        Some("code") => "coder",
-        Some("test") => "tester",
-        Some("review" | "audit" | "auditor") => "reviewer",
-        Some("docs" | "ui" | "ui-check") => "ui-docs",
-        Some(s) => s,
+        Some(s) => crate::profile::runs::role(s),
         None if bench => "coder",
         None => "unknown",
     };
@@ -290,6 +290,7 @@ struct Totals {
     by_feature: BTreeMap<Feature, Counts>,
     seen: BTreeSet<String>,
     unknown: Vec<Unknown>,
+    left: crate::strike::Left,
 }
 
 #[derive(Serialize)]
@@ -314,7 +315,7 @@ impl Rate {
             failures,
             attempts,
             rate: failures as f64 / attempts as f64,
-            ci95: wilson_bounds(failures, attempts),
+            ci95: wilson(failures, attempts).into(),
         }
     }
 
@@ -397,8 +398,13 @@ impl Totals {
             }
         }
         if json {
-            return json!({"attempts":self.all.attempts, "failures":failures,
+            let mut doc = json!({"attempts":self.all.attempts, "failures":failures,
                 "kinds":groups, "unknown":self.unknown});
+            self.left.note(&mut doc);
+            return doc;
+        }
+        if let Some(line) = crate::strike::line(&self.left.json()) {
+            write!(text, "\n{line}").unwrap();
         }
         for row in &self.unknown {
             write!(
@@ -413,6 +419,7 @@ impl Totals {
 }
 
 fn read_bench(root: &Path, totals: &mut Totals) -> io::Result<()> {
+    let strikes = crate::strike::Strikes::load(crate::strike::state_of(root))?;
     let mut paths = BTreeSet::new();
     for dir in [
         root.to_owned(),
@@ -436,16 +443,18 @@ fn read_bench(root: &Path, totals: &mut Totals) -> io::Result<()> {
         }
     }
     for path in paths {
-        let mut doc: Value = serde_json::from_str(&bounded(&path)?)
-            .map_err(|e| crate::store::at(&path, e.into()))?;
+        let mut doc = stored(&path)?;
         let batch = path
             .parent()
             .unwrap()
             .file_name()
             .unwrap_or_default()
             .to_string_lossy();
+        totals
+            .left
+            .merge(&strikes.mark(path.parent().unwrap(), &mut doc));
         let Some(Value::Array(attempts)) = doc.get_mut("attempts").map(Value::take) else {
-            return Err(invalid());
+            return Err(crate::files::at(&path, invalid()));
         };
         for (i, mut a) in attempts.into_iter().enumerate() {
             let id = field(&[&a], "run_id").map(String::from);
@@ -470,6 +479,9 @@ fn read_bench(root: &Path, totals: &mut Totals) -> io::Result<()> {
                     }
                 }
             }
+            if a["void"] == true {
+                continue;
+            }
             totals.observe(
                 &[&a, &doc],
                 true,
@@ -487,14 +499,30 @@ pub(super) fn read(root: &Path, ledger_path: Option<&Path>, json: bool) -> io::R
     let default = crate::store::ledger_dir(root);
     let dir = ledger_path.unwrap_or(&default);
     let mut replay = ledger::Replay::default();
+    let mut texts = vec![];
     if dir.is_file() {
-        replay.append(io::BufReader::new(fs::File::open(dir)?))?;
+        texts.push((
+            "records.jsonl".into(),
+            String::from_utf8_lossy(&fs::read(dir)?).into_owned(),
+        ));
     } else if ledger_path.is_some() || dir.try_exists()? {
-        for (_, text) in ledger::archive::sources(dir).map_err(io::Error::other)? {
-            replay.append(text.as_bytes())?;
-        }
+        let files = ledger::archive::sources(dir).map_err(io::Error::other)?;
+        texts = files;
     }
-    for (id, stages) in replay.finish().runs {
+    for (_, text) in &texts {
+        replay.append(text.as_bytes())?;
+    }
+    let mut ledger = replay.finish();
+    match ledger_path {
+        // Records from elsewhere carry their own decisions.
+        Some(_) => {
+            crate::strike::Strikes::from_events(&crate::identity::rows(&texts)).apply(&mut ledger)
+        }
+        None => crate::strike::Strikes::load(root)?.apply(&mut ledger),
+    }
+    ledger.struck.retain(|id, _| !totals.seen.contains(id));
+    totals.left.merge(&crate::strike::Left::of_ledger(&ledger));
+    for (id, stages) in ledger.runs {
         if !stages.contains_key("end") || totals.seen.contains(&id) {
             continue;
         }

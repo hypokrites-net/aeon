@@ -1,41 +1,25 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! What feeds the live view (T1452). Agent rows and pairs come from the
-//! instance store, live work from its `live` rows (OS process events),
-//! idle time from OS activity of each process tree, and what a run's
-//! events report through [`EventLog`], where T1464's event log plugs in.
+//! What feeds the live view. Agent rows come from the instance store, live
+//! work from its `live` rows (OS process events), idle time from OS activity
+//! of each process tree, and what a run's events report from [`Events`].
 //! Nothing here reads planning, a ledger or any path under the current
 //! directory. Only recognised protocol values are shown (the profile's
 //! "show only what is recognised"): see `docs/LIVE-FEED.md`.
-use super::{Time, age, label};
+use super::{Time, label};
 use crate::{
     Frame, Lifetime,
     instances::{AgentRow, LiveRow, Store},
+    words::age,
 };
-use std::collections::BTreeMap;
+use std::{cell::OnceCell, collections::BTreeMap, sync::Arc};
 
 /// Watchdog thresholds on OS idle time (owner, 2026-12-21).
 pub(super) const QUIET_S: i64 = 600;
 pub(super) const STALLED_S: i64 = 1800;
 
-/// One recorded agent with its model·effort pairs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Recorded {
-    pub row: AgentRow,
-    pub pairs: Vec<(String, String)>,
-}
-
 /// Read every recorded agent and live row from the store.
-pub(super) fn read_store(store: &Store) -> std::io::Result<(Vec<Recorded>, Vec<LiveRow>)> {
-    let mut agents = Vec::new();
-    for row in store.agents()? {
-        let pairs = store
-            .pairs(&row.name)?
-            .into_iter()
-            .map(|(m, e, _)| (m, e))
-            .collect();
-        agents.push(Recorded { row, pairs });
-    }
-    Ok((agents, store.live()?))
+pub(super) fn read_store(store: &Store) -> std::io::Result<(Vec<AgentRow>, Vec<LiveRow>)> {
+    Ok((store.agents()?, store.live()?))
 }
 
 /// A cost as the profile shows it.
@@ -64,16 +48,10 @@ pub struct Reported {
     pub project: Option<String>,
     /// The newest A2A TaskState or CDEvents type, as sent.
     pub stage: Option<String>,
-    /// `liminal.reason` of an abandoned change.
-    pub reason: Option<String>,
     /// `gen_ai.usage.input_tokens` / `gen_ai.usage.output_tokens`.
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub cost: Option<Cost>,
-    /// Context used and window.
-    pub context: Option<(u64, u64)>,
-    /// The agent's own session id, to read its local session data.
-    pub session_id: Option<String>,
     /// Paused by a control signal (`liminal.paused` on a working task).
     pub paused: bool,
 }
@@ -81,7 +59,7 @@ pub struct Reported {
 /// The state word: `paused` for a paused working run, else the stage past
 /// working, else the watchdog's word from OS idle time.
 pub(super) fn state_word(reported: Option<&Reported>, idle: Option<i64>) -> &'static str {
-    let stage = reported.and_then(|r| stage(r.stage.as_deref()?, r.reason.as_deref()));
+    let stage = reported.and_then(|r| stage(r.stage.as_deref()?));
     match (stage, idle) {
         (Some("working") | None, _) if reported.is_some_and(|r| r.paused) => "paused",
         (Some(s), _) if s != "working" => s,
@@ -91,19 +69,8 @@ pub(super) fn state_word(reported: Option<&Reported>, idle: Option<i64>) -> &'st
     }
 }
 
-/// The source of reported run data, keyed by A2A task id.
-pub trait EventLog {
-    fn reported(&self, task: &str) -> Option<Reported>;
-}
-
-impl EventLog for BTreeMap<String, Reported> {
-    fn reported(&self, task: &str) -> Option<Reported> {
-        self.get(task).cloned()
-    }
-}
-
 /// Ask the log about every live task.
-pub(super) fn collect(log: &impl EventLog, live: &[LiveRow]) -> BTreeMap<String, Reported> {
+pub(super) fn collect(log: &Events, live: &[LiveRow]) -> BTreeMap<String, Reported> {
     live.iter()
         .filter_map(|r| {
             let task = r.task.as_deref()?;
@@ -112,17 +79,9 @@ pub(super) fn collect(log: &impl EventLog, live: &[LiveRow]) -> BTreeMap<String,
         .collect()
 }
 
-/// No event log yet: every reported field is unknown.
-pub struct NoEvents;
-impl EventLog for NoEvents {
-    fn reported(&self, _: &str) -> Option<Reported> {
-        None
-    }
-}
-
 /// The display word for a recognised A2A state or CDEvents type; None for
 /// anything else (never a guess).
-pub fn stage(raw: &str, reason: Option<&str>) -> Option<&'static str> {
+pub fn stage(raw: &str) -> Option<&'static str> {
     Some(match raw {
         "TASK_STATE_SUBMITTED" => "submitted",
         "TASK_STATE_WORKING" => "working",
@@ -139,17 +98,12 @@ pub fn stage(raw: &str, reason: Option<&str>) -> Option<&'static str> {
             "reviewed"
         }
         "dev.cdevents.change.merged.0.3.0" => "landed",
-        "dev.cdevents.change.abandoned.0.3.0" => match reason? {
-            "rejected" => "rejected",
-            "superseded" => "superseded",
-            _ => return None,
-        },
         // A display word the protocol recogniser already produced.
         shown => return SHOWN.iter().copied().find(|w| *w == shown),
     })
 }
 
-const SHOWN: [&str; 12] = [
+const SHOWN: [&str; 13] = [
     "submitted",
     "working",
     "input-required",
@@ -162,9 +116,10 @@ const SHOWN: [&str; 12] = [
     "reviewed",
     "landed",
     "superseded",
+    "lost",
 ];
 
-/// The event log (T1464): `events.jsonl` in the state dir, CloudEvents
+/// The event log: `events.jsonl` in the state dir, CloudEvents
 /// recognised by `protocol::recognise`, the project from `lmproject`.
 #[derive(Default)]
 pub struct Events {
@@ -174,10 +129,8 @@ pub struct Events {
     hosts: BTreeMap<String, u32>,
     /// Every run the events tell of, as records.db folds them.
     runs: BTreeMap<String, crate::ledger::own::Run>,
+    facts: OnceCell<Arc<crate::ledger::own::Facts>>,
 }
-
-/// The header's counts for one Pacific day; None when nothing reports them.
-pub(super) use crate::ledger::own::Day;
 
 impl Events {
     pub fn from_events(events: &[serde_json::Value]) -> Self {
@@ -204,13 +157,15 @@ impl Events {
             projects,
             hosts,
             runs: crate::ledger::own::runs(events),
+            facts: OnceCell::new(),
         }
     }
 
-    /// Runs that landed or failed on `now`'s Pacific day, whether or not
-    /// their process still runs, for a state dir without current tables.
-    pub(super) fn day(&self, now: Time) -> Day {
-        crate::ledger::own::day_of(&self.runs, now)
+    /// How each run ended, whether or not its process still runs, for a
+    /// state dir without current tables.
+    pub(super) fn facts(&self) -> &Arc<crate::ledger::own::Facts> {
+        let read = || Arc::new(crate::ledger::own::facts_of(&self.runs));
+        self.facts.get_or_init(read)
     }
 
     /// Read the log at `path`; a missing log reports nothing.
@@ -230,10 +185,9 @@ impl Events {
         }
         out
     }
-}
 
-impl EventLog for Events {
-    fn reported(&self, task: &str) -> Option<Reported> {
+    /// What the events of this task say; None when there are none.
+    pub fn reported(&self, task: &str) -> Option<Reported> {
         let project = self.projects.get(task).cloned();
         let Some(row) = self.rows.get(task) else {
             return project.map(|p| Reported {
@@ -254,7 +208,6 @@ impl EventLog for Events {
             output_tokens: row.output,
             cost,
             paused: row.paused,
-            ..Default::default()
         })
     }
 }
@@ -323,10 +276,11 @@ pub(super) fn watchdog(idle: i64) -> &'static str {
     }
 }
 
-/// The provider title from the agent's client and host only.
+/// The provider title: OpenRouter for what it serves, by the host or, where
+/// the store does not know that, by the agent; else from the client.
 pub(super) fn title(client: &str, host: &str, agent: &str) -> String {
-    if host == "openrouter" {
-        return "OpenRouter".into();
+    if host == "openrouter" || crate::agents::metered(agent) {
+        return super::jobs::ROUTER.into();
     }
     match client {
         "claude" => "Claude (Anthropic)".into(),
@@ -346,6 +300,31 @@ pub(super) fn process_title(agent: crate::Agent) -> Option<&'static str> {
         crate::Agent::GeminiAg | crate::Agent::GeminiCli => "Gemini-AG (Google)",
         crate::Agent::Other => return None,
     })
+}
+
+/// The provider with this title as the settings call it.
+pub(super) fn provider(title: &str) -> &'static str {
+    let is = |agent| process_title(agent) == Some(title);
+    match title {
+        super::jobs::ROUTER => "openrouter",
+        _ if is(crate::Agent::ClaudeCode) => "claude",
+        _ if is(crate::Agent::Codex) => "codex",
+        _ if is(crate::Agent::GeminiAg) => "gemini",
+        _ if is(crate::Agent::Grok) => "grok",
+        _ => "others",
+    }
+}
+
+/// The providers whose account Aeon reads by itself, each with the setting
+/// that says how often.
+pub(super) fn minutes() -> impl Iterator<Item = (&'static str, &'static str)> {
+    [
+        (crate::Agent::Codex, "screen.minutes-codex"),
+        (crate::Agent::GeminiAg, "screen.minutes-gemini"),
+        (crate::Agent::Grok, "screen.minutes-grok"),
+    ]
+    .into_iter()
+    .filter_map(|(agent, name)| Some((process_title(agent)?, name)))
 }
 
 /// `Agent·model·effort`; what was not reported is said in words.
@@ -424,28 +403,27 @@ mod tests {
                 "data": {"status": {"state": state}}})
         };
         let merged = |task: &str, time: &str| serde_json::json!({"type": CHANGE_MERGED, "lmtask": task, "time": time, "data": {}});
-        let today = "2026-12-17T19:00:00Z";
-        // 07:59Z is still the 16th in Los Angeles.
-        let before = "2026-12-17T07:59:00Z";
+        let today = "2026-12-17T00:00:00Z";
+        // The day is that of the clock on the screen, which is UTC.
+        let before = "2026-12-16T23:59:59Z";
+        let show = |log: &[serde_json::Value]| {
+            let events = Events::from_events(log);
+            let day = events.facts().split(&Default::default()).day(now);
+            let words = day.words().into_iter().map(|(_, word)| word);
+            words.collect::<Vec<_>>().join("  ")
+        };
         let mut log = vec![
             status("T1", "TASK_STATE_FAILED", today),
             status("T2", "TASK_STATE_FAILED", before),
             status("T3", "TASK_STATE_COMPLETED", today),
         ];
-        let day = Events::from_events(&log).day(now);
-        assert_eq!(day.show(), "landed not reported  failed 1");
+        assert_eq!(show(&log), "landed not reported  failed 1");
         log.push(merged("T4", before));
-        assert_eq!(Events::from_events(&log).day(now).landed, Some(0));
+        assert_eq!(show(&log), "landed 0  failed 1");
         // No process of T3 has to run for its landing to count.
         log.push(merged("T3", today));
-        assert_eq!(
-            Events::from_events(&log).day(now).show(),
-            "landed 1  failed 1"
-        );
-        assert_eq!(
-            Events::from_events(&[]).day(now).show(),
-            "landed not reported  failed not reported"
-        );
+        assert_eq!(show(&log), "landed 1  failed 1");
+        assert_eq!(show(&[]), "landed not reported  failed not reported");
     }
 
     #[test]
@@ -479,26 +457,18 @@ mod tests {
 
     #[test]
     fn recognises_only_profile_states() {
+        assert_eq!(stage("TASK_STATE_INPUT_REQUIRED"), Some("input-required"));
+        assert_eq!(stage("TASK_STATE_CANCELED"), Some("failed"));
         assert_eq!(
-            stage("TASK_STATE_INPUT_REQUIRED", None),
-            Some("input-required")
-        );
-        assert_eq!(stage("TASK_STATE_CANCELED", None), Some("failed"));
-        assert_eq!(
-            stage("dev.cdevents.change.created.0.4.0", None),
+            stage("dev.cdevents.change.created.0.4.0"),
             Some("finished-unreviewed")
         );
-        assert_eq!(
-            stage("dev.cdevents.change.abandoned.0.3.0", Some("superseded")),
-            Some("superseded")
-        );
-        assert_eq!(
-            stage("dev.cdevents.change.abandoned.0.3.0", Some("x")),
-            None
-        );
-        assert_eq!(stage("TASK_STATE_UNSPECIFIED", None), None);
-        assert_eq!(stage("dev.cdevents.change.created.9.9.9", None), None);
-        assert_eq!(stage("finished", None), None);
+        // The protocol's reader looked at the reason already.
+        assert_eq!(stage("superseded"), Some("superseded"));
+        assert_eq!(stage("dev.cdevents.change.abandoned.0.3.0"), None);
+        assert_eq!(stage("TASK_STATE_UNSPECIFIED"), None);
+        assert_eq!(stage("dev.cdevents.change.created.9.9.9"), None);
+        assert_eq!(stage("finished"), None);
     }
 
     #[test]

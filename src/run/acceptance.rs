@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Collect evidence for the confirming agent around the supervised coder run.
 use super::{RunOutcome, RunRequest, status_code};
+use crate::secrets;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -22,8 +23,7 @@ pub(super) struct Bash;
 impl CommandRunner for Bash {
     fn run(&self, command: &str, cwd: &Path) -> io::Result<Acceptance> {
         let (reader, writer) = io::pipe()?;
-        let mut child = Command::new("bash")
-            .args(["-c", command])
+        let mut child = bash(command)
             .current_dir(cwd)
             .stdin(Stdio::null())
             .stdout(writer.try_clone()?)
@@ -36,6 +36,13 @@ impl CommandRunner for Bash {
             output: output?,
         })
     }
+}
+
+fn bash(command: &str) -> Command {
+    let mut bash = Command::new("bash");
+    crate::settings::hand(&mut bash);
+    bash.args(["-c", command]);
+    bash
 }
 
 const MAX_OUTPUT: usize = 1024 * 1024;
@@ -53,34 +60,14 @@ fn capture(mut reader: impl Read) -> io::Result<Vec<u8>> {
     Ok(output)
 }
 
-// Fix rounds reuse the run directory. Replace only the named evidence file
-// after writing it completely, without truncating any links to the old copy.
-fn replace_evidence(
-    path: &Path,
-    write: impl FnOnce(&mut File) -> io::Result<()>,
-) -> io::Result<()> {
-    let temp = path.with_extension(format!(
-        "{}.{}.tmp",
-        std::process::id(),
-        super::supervise::generation()
-    ));
-    let mut file = File::create_new(&temp)?;
-    let written = write(&mut file);
-    drop(file);
-    let result = written.and_then(|_| fs::rename(&temp, path));
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
-    }
-    result
-}
-
 fn snapshot(source: &Path, destination: &Path) -> io::Result<()> {
     let mut input = File::open(source)?;
     if destination.exists() && source.canonicalize()? == destination.canonicalize()? {
         return Ok(());
     }
-    replace_evidence(destination, |output| {
-        io::copy(&mut input, output).map(|_| ())
+    // Fix rounds reuse the folder of the run, and the old copy may have links.
+    crate::files::replace_with(destination, |output| {
+        secrets::copy(&mut input, output).map(|_| ())
     })
 }
 
@@ -104,11 +91,12 @@ pub(super) fn run(
         Err(err) => return Err(err),
     }
     if let Some(command) = &req.accept {
-        let result = runner.run(command, cwd).unwrap_or_else(|err| Acceptance {
+        let mut result = runner.run(command, cwd).unwrap_or_else(|err| Acceptance {
             exit_code: 127,
             output: format!("cannot run acceptance: {err}\n").into_bytes(),
         });
-        replace_evidence(&logs.join("acceptance.log"), |log| {
+        result.output = secrets::blank_bytes(&result.output);
+        crate::files::replace_with(&logs.join("acceptance.log"), |log| {
             writeln!(log, "exit_code={}", result.exit_code)?;
             log.write_all(&result.output)
         })?;
@@ -120,11 +108,18 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::run::{
-        supervise::{generation, request_path},
-        watchdog::Limits,
-    };
+    use crate::run::{supervise::request_path, watchdog::Limits};
     use std::cell::Cell;
+
+    #[test]
+    fn the_check_records_where_the_run_does() {
+        let dir = crate::scratch::test_dir("acceptance-ledger");
+        let _trial = crate::settings::tests::trial(&dir, "[ledger]\nfolder = ~\n");
+        let bash = bash("true");
+        let mut given = bash.get_envs();
+        let ledger = given.find(|(name, _)| *name == crate::settings::LEDGER);
+        assert_eq!(ledger.unwrap().1, Some(dir.as_os_str()));
+    }
 
     struct Stub<'a> {
         request: &'a RunRequest,
@@ -155,8 +150,7 @@ mod tests {
         report: Option<&str>,
         coder_code: i32,
     ) {
-        let cwd = std::env::temp_dir().join(format!("aeon-accept-{}-{code}", generation()));
-        fs::create_dir(&cwd).unwrap();
+        let cwd = crate::scratch::test_dir(&format!("accept-{code}"));
         check_round(&cwd, command, code, output, report, coder_code);
         fs::remove_dir_all(cwd).unwrap();
     }
@@ -237,9 +231,58 @@ mod tests {
     }
 
     #[test]
+    fn evidence_holds_no_secret() {
+        let cwd = crate::scratch::test_dir("accept-secret");
+        fs::write(cwd.join("a"), "SECRET=made-up\n").unwrap();
+        snapshot(&cwd.join("a"), &cwd.join("b")).unwrap();
+        assert_eq!(fs::read(cwd.join("b")).unwrap(), b"SECRET=[redacted]\n");
+
+        struct Tells;
+        impl CommandRunner for Tells {
+            fn run(&self, _: &str, _: &Path) -> io::Result<Acceptance> {
+                let output = b"API_KEY=made-up\n\xff".to_vec();
+                Ok(Acceptance {
+                    exit_code: 0,
+                    output,
+                })
+            }
+        }
+        let req = RunRequest {
+            agent: "coder".into(),
+            task: "task".into(),
+            run_id: "id".into(),
+            log_dir: cwd.join("run"),
+            prompt: None,
+            accept: Some("check".into()),
+            limits: Limits::lookup("code", "small").unwrap(),
+            timeout: None,
+            program: "coder".into(),
+            args: vec![],
+            error_patterns: vec![],
+            stdin: crate::run::Input::Null,
+            stop_on_tui: false,
+        };
+        let ended = RunOutcome {
+            spawn_failed: false,
+            first_output_ms: None,
+            stalled: false,
+            exit_code: 0,
+            stopped: false,
+            timed_out: false,
+            acceptance: None,
+            tui: false,
+            browser: false,
+        };
+        let outcome = run(&req, &cwd, &Tells, || Ok(ended)).unwrap();
+        let want = b"API_KEY=[redacted]\n\xff";
+        assert_eq!(outcome.acceptance.unwrap().output, want);
+        let log = fs::read(cwd.join("run/acceptance.log")).unwrap();
+        assert_eq!(log, [&b"exit_code=0\n"[..], want].concat());
+    }
+
+    #[test]
     fn second_round_replaces_evidence_in_same_run_dir() {
-        let cwd = std::env::temp_dir().join(format!("aeon-rounds-{}", generation()));
-        fs::create_dir(&cwd).unwrap();
+        let cwd = crate::scratch::test_dir("rounds");
         check_round(&cwd, Some("verify"), 1, b"failed", Some("first report"), 0);
         let logs = cwd.join("run");
         let previous = logs.join("REPORT.md.round1");

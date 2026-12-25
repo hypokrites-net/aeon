@@ -2,7 +2,7 @@
 //! `aeon run` as an A2A dispatch: the task becomes a run request (the old
 //! flags become a task first), and the run publishes its events.
 use super::a2a::{Task, TaskState};
-use super::bus::{self, EventLog, Net, Sink};
+use super::bus::{self, Net, Sink};
 use super::cdevents::{self, Detail};
 use super::cloudevent::Route;
 use super::emit::{self, Emitter, Finish, Usage};
@@ -25,6 +25,11 @@ pub struct Flags {
     pub accept: Option<String>,
     pub role: Option<String>,
     pub size: Option<String>,
+    /// The orchestrator that creates the task, and the person it is for.
+    pub orchestrator: Option<String>,
+    pub person: Option<String>,
+    /// What the run is called.
+    pub title: Option<String>,
     pub timeout: Option<Duration>,
     pub error_patterns: Vec<String>,
     pub program: Option<OsString>,
@@ -40,6 +45,9 @@ pub fn task_from_flags(flags: &Flags) -> Result<Task, String> {
         ("liminal.role", &flags.role),
         ("liminal.size", &flags.size),
         ("liminal.run", &flags.run_id),
+        ("liminal.orchestrator", &flags.orchestrator),
+        ("liminal.for", &flags.person),
+        ("liminal.title", &flags.title),
     ] {
         if let Some(v) = value {
             metadata.insert(key.into(), v.clone().into());
@@ -50,10 +58,7 @@ pub fn task_from_flags(flags: &Flags) -> Result<Task, String> {
 
 /// A run ID for a task without one: `<task>-<UTC yyyymmddThhmmss>`.
 pub fn new_run_id(task: &str) -> String {
-    format!(
-        "{task}-{}",
-        chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).format("%Y%m%dT%H%M%S")
-    )
+    format!("{task}-{}", crate::clock::now().format("%Y%m%dT%H%M%S"))
 }
 
 /// The run request for a task. The caller names the agent (`--agent` or
@@ -62,7 +67,7 @@ pub fn new_run_id(task: &str) -> String {
 pub fn request(task: &Task, flags: Flags) -> Result<RunRequest, String> {
     task.meta("liminal.project").ok_or_else(|| {
         format!(
-            "dispatch needs TASK::PROJECT (e.g. {}::Zeta): the project is missing",
+            "task {0} names no project: write it as ID::PROJECT, for example {0}::Website",
             task.id
         )
     })?;
@@ -81,6 +86,7 @@ pub fn request(task: &Task, flags: Flags) -> Result<RunRequest, String> {
     if !super::a2a::valid_id(&run_id) {
         return Err("the run ID must be letters, digits, . _ -".into());
     }
+    task.meta("liminal.title").map(title).transpose()?;
     let role = pick(&flags.role, "liminal.role").unwrap_or_else(|| "code".into());
     let size = pick(&flags.size, "liminal.size").unwrap_or_else(|| "medium".into());
     let limits = Limits::lookup(&role, &size).ok_or("invalid role or size")?;
@@ -102,7 +108,7 @@ pub fn request(task: &Task, flags: Flags) -> Result<RunRequest, String> {
         task: task.id.clone(),
         log_dir: flags
             .log
-            .unwrap_or_else(|| PathBuf::from("logs").join(&run_id)),
+            .unwrap_or_else(|| crate::settings::here().logs().join(&run_id)),
         run_id,
         prompt: flags.prompt,
         accept: flags.accept,
@@ -116,6 +122,11 @@ pub fn request(task: &Task, flags: Flags) -> Result<RunRequest, String> {
     })
 }
 
+/// The name of a run as it is kept: one line, and no secret in it.
+fn title(text: &str) -> Result<String, String> {
+    crate::strike::checked(text).map_err(|e| format!("the title: {e}"))
+}
+
 /// The routing attributes of a task's run.
 pub fn route(task: &Task, req: &RunRequest) -> Route {
     Route {
@@ -125,18 +136,22 @@ pub fn route(task: &Task, req: &RunRequest) -> Route {
         model: task.meta("liminal.model").map(str::to_owned),
         effort: task.meta("liminal.effort").map(str::to_owned),
         run: Some(req.run_id.clone()),
+        // [`request`] refused a wrong one.
+        title: task.meta("liminal.title").and_then(|t| title(t).ok()),
     }
 }
 
 /// The event log and liminal-net; a sink that cannot start is skipped
 /// with a note (the run itself never fails for it).
-pub fn sinks() -> (Vec<Box<dyn Sink>>, Vec<Value>) {
+pub fn sinks() -> Vec<Box<dyn Sink>> {
     let mut sinks: Vec<Box<dyn Sink>> = Vec::new();
-    let mut prior = Vec::new();
     match bus::log_path() {
         Ok(path) => {
-            prior = bus::read_log(&path).unwrap_or_default();
-            sinks.push(Box::new(EventLog(path)));
+            let state = path.parent().unwrap_or(Path::new("")).to_owned();
+            sinks.push(Box::new(bus::Signed {
+                keys: crate::sign::system(&state),
+                path,
+            }));
         }
         Err(e) => eprintln!("aeon: no event log ({e})"),
     }
@@ -144,7 +159,7 @@ pub fn sinks() -> (Vec<Box<dyn Sink>>, Vec<Value>) {
         Ok(net) => sinks.push(Box::new(net)),
         Err(e) => eprintln!("aeon: events not on liminal-net ({e})"),
     }
-    (sinks, prior)
+    sinks
 }
 
 fn report(emitter: &mut Emitter) {
@@ -155,7 +170,11 @@ fn report(emitter: &mut Emitter) {
 
 /// What a run's log dir holds for the final artifacts (pure but for reads).
 pub fn finish_from_logs(log_dir: &Path, task: &Task, outcome: &RunOutcome) -> Finish {
-    let read = |name: &str| std::fs::read_to_string(log_dir.join(name)).ok();
+    // A tool may write in another encoding than UTF-8.
+    let read = |name: &str| {
+        let bytes = std::fs::read(log_dir.join(name)).ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    };
     let mut usage = read("usage.json")
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .map(|v| Usage::from_value(&v))
@@ -164,7 +183,7 @@ pub fn finish_from_logs(log_dir: &Path, task: &Task, outcome: &RunOutcome) -> Fi
         usage.model = task.meta("liminal.model").map(str::to_owned);
     }
     let remarks = read("remarks.md").or_else(|| read("remarks.txt"));
-    let result = read("stdout.log").and_then(|out| emit::smf_block(&out));
+    let result = emit::last_block(&log_dir.join("stdout.log"));
     let logs = ["stdout.log", "stderr.log", "actions.jsonl"]
         .iter()
         .map(|n| log_dir.join(n))
@@ -176,11 +195,30 @@ pub fn finish_from_logs(log_dir: &Path, task: &Task, outcome: &RunOutcome) -> Fi
         remarks,
         result,
         change: None,
+        record: kept(log_dir, task),
         logs,
         input_required: outcome.tui,
         // Completed says 0 already; a command that never ran has no code.
         exit: (outcome.exit_code != 0 && !outcome.spawn_failed).then_some(outcome.exit_code.into()),
     }
+}
+
+/// The run's record, with the model and effort its task asked for where the
+/// command line does not say them.
+fn kept(log_dir: &Path, task: &Task) -> Option<Value> {
+    let mut record = crate::run::record::load(log_dir)?;
+    for (key, meta) in [
+        ("model_asked", "liminal.model"),
+        ("effort_asked", "liminal.effort"),
+    ] {
+        if record[key].is_null()
+            && let Some(value) = task.meta(meta)
+        {
+            record[key] = value.into();
+        }
+    }
+    crate::run::record::save(log_dir, &record);
+    Some(record)
 }
 
 fn media(path: &Path) -> &'static str {
@@ -217,10 +255,20 @@ pub fn execute(
     req: RunRequest,
     hooks: &mut dyn crate::run::EventCollector,
 ) -> io::Result<RunOutcome> {
-    let (sinks, prior) = sinks();
     let cwd = std::env::current_dir()?;
     let log_dir = cwd.join(&req.log_dir);
-    let mut emitter = Emitter::new(task.clone(), route(&task, &req), Box::new(emit::now), sinks);
+    let state_dir = crate::store::root().ok();
+    if let Some(dir) = &state_dir
+        && let Some(why) = created(dir, &*crate::sign::system(dir), &task, &req)
+    {
+        eprintln!("aeon: the task is not signed, so that only the person decides on it ({why})");
+    }
+    let mut emitter = Emitter::new(
+        task.clone(),
+        route(&task, &req),
+        Box::new(crate::clock::stamp),
+        sinks(),
+    );
     emit::start(
         &mut emitter,
         &[(
@@ -229,7 +277,6 @@ pub fn execute(
         )],
     );
     report(&mut emitter);
-    let state_dir = crate::store::root().ok();
     if let Some(dir) = &state_dir {
         crate::ledger::own::catch_up_in_background(dir);
     }
@@ -247,9 +294,13 @@ pub fn execute(
                 remarks: Some(e.to_string()),
                 ..Usage::default()
             };
+            if let Some(kept) = kept(&log_dir, &task) {
+                emitter.artifact("record", vec![super::a2a::data_part(kept)], false, true);
+            }
             emitter.status(TaskState::Failed, &usage);
             report(&mut emitter);
             record(state_dir.as_deref());
+            warn(state_dir.as_deref(), &emitter.route);
             return Err(e);
         }
     };
@@ -258,10 +309,38 @@ pub fn execute(
     if state == TaskState::Completed {
         done.change = emit::git_change(&cwd, task.meta("liminal.repo"));
     }
-    emit::finish(&mut emitter, state, &done, emit::is_rerun(&prior, &task.id));
+    let rerun =
+        done.change.is_some() && bus::log_path().is_ok_and(|log| emit::is_rerun(&log, &task.id));
+    emit::finish(&mut emitter, state, &done, rerun);
     report(&mut emitter);
     record(state_dir.as_deref());
+    warn(state_dir.as_deref(), &emitter.route);
     Ok(outcome)
+}
+
+/// Record who the run is from and for, before anything else of it. Why that
+/// could not be, when the task names an orchestrator.
+pub(crate) fn created(
+    state: &Path,
+    keys: &dyn crate::sign::Keys,
+    task: &Task,
+    req: &RunRequest,
+) -> Option<String> {
+    let name = task.meta("liminal.orchestrator")?;
+    let fields = serde_json::json!({"run_id": req.run_id, "task": task.id, "agent": req.agent,
+        "model": task.meta("liminal.model"), "for": task.meta("liminal.for")});
+    crate::identity::created(state, keys, name, fields).err()
+}
+
+/// Say once that the last runs of the agent all failed by its setup.
+fn warn(state_dir: Option<&Path>, route: &Route) {
+    let agent = route.agent.as_deref().unwrap_or_default();
+    if let Some(dir) = state_dir
+        && let Ok(strikes) = crate::strike::Strikes::load(dir)
+        && let Some(p) = strikes.just_now(agent)
+    {
+        eprintln!("aeon: {}", crate::strike::problem(&p));
+    }
 }
 
 /// Bring the tables of records.db up to the event just written. Another Aeon
@@ -284,6 +363,7 @@ pub struct EventRequest {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub run: Option<String>,
+    pub title: Option<String>,
     /// What the task cost, in dollars, when that is known exactly.
     pub cost_usd: Option<f64>,
     pub detail: Detail,
@@ -310,6 +390,58 @@ impl EventRequest {
         self.cost_usd = Some(usd);
         Ok(())
     }
+
+    /// `--title`: what the run is called.
+    pub fn title(&mut self, text: &str) -> Result<(), String> {
+        self.title = Some(title(text)?);
+        Ok(())
+    }
+
+    /// `--reviewer`: a name that is shown, and gives nobody a right.
+    pub fn reviewer(&mut self, name: &str) -> Result<(), String> {
+        let name = crate::strike::checked(name).map_err(|e| format!("the reviewer: {e}"))?;
+        self.detail.reviewer = Some(name);
+        Ok(())
+    }
+
+    /// `--at`: when it landed.
+    pub fn at(&mut self, time: &str) -> Result<(), String> {
+        let time = crate::store::record::time(time).map_err(|e| format!("--at: {e}"))?;
+        self.detail.at = Some(time);
+        Ok(())
+    }
+
+    /// Whether it can have landed when `--at` says: not later than now, and
+    /// not before its run ended, where the records in `state` tell that. The
+    /// end of a lost one is only when that was noticed.
+    pub fn timely(&self, state: &Path, now: crate::clock::Time) -> Result<(), String> {
+        use crate::report::hourly::parse_time;
+        use chrono::SubsecRound;
+        let Some((said, at)) = self
+            .detail
+            .at
+            .as_deref()
+            .and_then(|t| Some((t, parse_time(t)?)))
+        else {
+            return Ok(());
+        };
+        if at > now {
+            return Err(format!("--at {said} is later than now"));
+        }
+        let Some(run) = &self.run else {
+            return Ok(());
+        };
+        let strikes = crate::strike::Strikes::load(state).map_err(|e| e.0)?;
+        let run = strikes.feedback.runs.get(run);
+        let run = run.filter(|r| r["how"] != crate::ledger::own::LOST);
+        match run.and_then(|r| r["end"].as_str()) {
+            // Many a time, such as that of a commit, is told in whole seconds.
+            Some(end) if parse_time(end).is_some_and(|t| at < t.trunc_subsecs(0)) => {
+                Err(format!("--at {said} is before the run ended, at {end}"))
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// Publish one CDEvents stage event for a task to `sinks`.
@@ -327,6 +459,7 @@ pub fn event(
         model: req.model.clone(),
         effort: req.effort.clone(),
         run: req.run.clone(),
+        title: req.title.clone(),
     };
     let mut emitter = Emitter::new(task, route, clock, sinks);
     // Two `aeon event`s of one task never share an id: each has its own base.
@@ -347,7 +480,7 @@ pub fn event(
     Ok(event)
 }
 
-/// T1588: what `aeon dispatch` sends to the `aeon-dispatch` node. Aeon only
+/// What `aeon dispatch` sends to the `aeon-dispatch` node. Aeon only
 /// sends it; admitting and starting stay with the node.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SendRequest {
@@ -368,10 +501,12 @@ impl SendRequest {
                 known.join(", ")
             ));
         }
-        match task.split_once("::") {
-            Some((id, project)) if super::a2a::valid_id(id) && !project.is_empty() => {}
-            _ => return Err("the task must be ID::PROJECT".into()),
+        if !task.contains("::") {
+            return Err(format!(
+                "task {task} names no project: write it as ID::PROJECT, for example T12::Website"
+            ));
         }
+        Task::from_value(&serde_json::json!({"id": task}))?;
         if brief.is_empty() || absolute(brief) {
             return Err(format!(
                 "the brief path must be relative to the project root: {brief}"
@@ -389,7 +524,7 @@ impl SendRequest {
     }
 
     /// The request object for `aeon-dispatch` (see discover::dispatch).
-    pub fn message(&self, user: &str) -> Value {
+    pub fn message(&self) -> Value {
         serde_json::json!({
             "kind": crate::discover::dispatch::KIND,
             "task": self.task,
@@ -397,7 +532,6 @@ impl SendRequest {
             "args": [],
             "brief": self.brief,
             "base": self.base,
-            "user": user,
         })
     }
 }

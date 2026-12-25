@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Run control (T1483): what `aeon run` does with each signal it receives,
+//! Run control: what `aeon run` does with each signal it receives,
 //! from the OS (Linux handlers), from its pid node or from its run object
 //! `aeon-run-<control>` on liminal-net.
 //!
@@ -9,9 +9,11 @@
 //! (CONT). Every other signal is recorded and ignored; CHLD, PIPE, TTIN and
 //! TTOU are never even caught. Each received signal gets exactly one
 //! `signal` row naming its sender and what came of it.
+use super::{acts, condition::Machine, host, pause};
 use crate::signals::Signal;
 use serde_json::{Value, json};
 use std::io;
+use std::path::Path;
 
 /// What a signal asks of a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +51,7 @@ impl Control {
     }
 }
 
-/// The per-signal table (study 3.1).
+/// What each signal does.
 pub fn control(signal: Signal) -> Control {
     match signal.number() {
         1 | 2 | 15 => Control::Stop,
@@ -63,12 +65,10 @@ pub fn control(signal: Signal) -> Control {
     }
 }
 
-/// What the run object accepts (by Linux number): every signal with a
-/// control. The rest are refused with a reason.
-pub const ACCEPTED: [i32; 10] = [1, 2, 3, 9, 10, 12, 15, 18, 19, 20];
-
+/// What the run object accepts: every signal with a control. The rest are
+/// refused with a reason.
 pub fn accepted(signal: Signal) -> bool {
-    ACCEPTED.contains(&signal.number())
+    control(signal) != Control::Ignore
 }
 
 /// TERM, INT and HUP: sent to the object and published as the stop marker.
@@ -82,14 +82,11 @@ pub fn object_name(control: u64) -> String {
     format!("aeon-run-{control}")
 }
 
-/// An A2A cancel request is served as TERM; the task ends canceled.
-pub fn a2a_cancel() -> Signal {
-    Signal::TERM
-}
-
 /// How a signal reached the wrapper.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Via {
+    /// A local pause marker.
+    Marker,
     /// The run object `aeon-run-<control>`.
     Object,
     /// The wrapper's pid node (the node network).
@@ -104,6 +101,7 @@ impl Via {
             Via::Object => "object",
             Via::Pid => "pid",
             Via::Os => "os",
+            Via::Marker => "marker",
         }
     }
 }
@@ -150,6 +148,35 @@ pub fn admit(signal: Signal, sender: u32, inside: impl Fn(u32) -> bool) -> Resul
 
 const REFUSED_INSIDE: &str = "refused: sender inside the run's tree";
 const REFUSED_UNACCEPTED: &str = "refused: not accepted by a run";
+
+/// Whether this program was started by a run of Aeon, also by one that keeps
+/// its state elsewhere. Where the processes can't be told it counts as one.
+pub(crate) fn inside(state: &Path) -> bool {
+    let (Ok(m), Ok(board)) = (host::machine(), pause::snapshot(state)) else {
+        return true;
+    };
+    within(&m, &board.runs, &host::mates())
+}
+
+/// The same from the processes `m`, the runs of this state dir and the
+/// processes held together with this one. A program whose parent ended is
+/// still held with its run; what holds the `aeon run` as well, as a terminal
+/// does, is no run's.
+fn within(m: &Machine, runs: &[pause::Run], mates: &[u32]) -> bool {
+    if !m.procs.contains_key(&m.own) {
+        return true;
+    }
+    let mut above = acts::above(m, m.own);
+    above.push(m.own);
+    let lives = |(pid, start): (u32, u64)| m.procs.get(&pid).is_some_and(|p| p.start == start);
+    above.iter().any(|pid| m.procs[pid].wrapper)
+        || runs.iter().any(|run| {
+            let root = run.root.filter(|root| lives(*root));
+            root.is_some_and(|(pid, _)| {
+                above.contains(&pid) || mates.contains(&pid) && !mates.contains(&run.wrapper.0)
+            })
+        })
+}
 
 /// How many request ids a run remembers to drop repeats.
 const SEEN_IDS: usize = 1024;
@@ -349,7 +376,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::signals::{POSIX, by_name};
+    use crate::signals::{by_name, testing::POSIX};
 
     #[derive(Default)]
     struct Fake {
@@ -382,8 +409,54 @@ mod tests {
     }
 
     #[test]
+    fn a_program_is_inside_the_run_that_started_it() {
+        use crate::run::condition::Proc;
+        let proc = |parent, wrapper| Proc {
+            parent,
+            wrapper,
+            start: 1,
+            ..Proc::default()
+        };
+        // shell 1 > aeon run 2 > agent 3 > this 4; 5 lost its parent.
+        let procs = [(1, 0), (2, 1), (3, 2), (4, 3), (5, 99)];
+        let machine = |own, wrapper: bool| Machine {
+            own,
+            procs: procs
+                .into_iter()
+                .map(|(pid, parent)| (pid, proc(parent, wrapper && pid == 2)))
+                .collect(),
+            ..Machine::default()
+        };
+        let run = pause::Run {
+            wrapper: (2, 1),
+            root: Some((3, 1)),
+            ..Default::default()
+        };
+        // By its `aeon run` alone, as with another state dir.
+        assert!(within(&machine(4, true), &[], &[]));
+        assert!(!within(&machine(1, true), &[], &[]));
+        // By the runs that are registered here.
+        let runs = [run];
+        assert!(within(&machine(4, false), &runs, &[]));
+        assert!(!within(&machine(1, false), &runs, &[]));
+        // Its parent is gone, and what holds the run holds it.
+        assert!(!within(&machine(5, false), &runs, &[]));
+        assert!(within(&machine(5, false), &runs, &[3, 5]));
+        // The terminal's own job holds everything in it.
+        assert!(!within(&machine(1, true), &runs, &[1, 2, 3, 4]));
+        // Another process has the number of the run's now.
+        let old = [pause::Run {
+            root: Some((3, 7)),
+            ..runs[0].clone()
+        }];
+        assert!(!within(&machine(4, false), &old, &[3]));
+        // Nothing is known of itself.
+        assert!(within(&machine(6, false), &[], &[]));
+    }
+
+    #[test]
     fn a_repeated_request_id_pauses_once() {
-        // Study item 6: TSTP delivered twice with one id.
+        // TSTP delivered twice with one id.
         let mut state = State::default();
         let mut tree = Fake::default();
         let mut tstp = req("TSTP", Via::Object, Some(1));
@@ -444,17 +517,16 @@ mod tests {
             assert_eq!(control(s), expected, "{name}");
             assert_eq!(accepted(s), expected != Ignore, "{name}");
         }
-        // Never acted on: the wrapper's own housekeeping signals (D3).
+        // Never acted on: the wrapper's own housekeeping signals.
         for name in ["CHLD", "PIPE", "TTIN", "TTOU"] {
             assert_eq!(control(by_name(name).unwrap()), Ignore, "{name}");
         }
-        assert_eq!(control(a2a_cancel()), Stop);
         assert_eq!(object_name(42), "aeon-run-42");
     }
 
     #[test]
     fn every_signal_gets_one_row_with_its_sender() {
-        // D2: nothing received is dropped unrecorded.
+        // Nothing received is dropped unrecorded.
         for name in POSIX {
             let mut state = State::default();
             let mut tree = Fake::default();

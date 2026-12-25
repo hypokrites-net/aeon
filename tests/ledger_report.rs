@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-LEDGER L/10¢ report (T573): a hand-filled records.db, every figure counted by hand.
+//! L/10¢ report: a hand-filled records.db, every figure counted by hand.
 use aeon::ledger::{cost::Market, db, report};
 use rusqlite::Connection;
 use serde_json::Value;
@@ -55,7 +55,7 @@ fn row<'a>(v: &'a Value, section: &str, key: &str, name: &str) -> &'a Value {
 
 #[test]
 fn market_rate_from_tokens_per_line() {
-    let v = report::compute(&fixture(), Some(&market())).unwrap();
+    let v = report::compute(&fixture(), Some(&market()), &Default::default()).unwrap();
     let m = &v["market"];
     assert!(close(&m["tokens_per_line"]["in"], 1000.0));
     assert!(close(&m["tokens_per_line"]["out"], 100.0));
@@ -65,7 +65,7 @@ fn market_rate_from_tokens_per_line() {
 
 #[test]
 fn task_l_per_10c_and_value_by_day() {
-    let v = report::compute(&fixture(), Some(&market())).unwrap();
+    let v = report::compute(&fixture(), Some(&market()), &Default::default()).unwrap();
     let mkt = 0.10 / 0.0014;
     let t1 = row(&v, "tasks", "task", "T1");
     assert!(close(&t1["usd"], 2.0));
@@ -84,8 +84,8 @@ fn task_l_per_10c_and_value_by_day() {
 
 #[test]
 fn agents_and_models_split_task_cost_over_landings() {
-    let v = report::compute(&fixture(), Some(&market())).unwrap();
-    let g = row(&v, "agents", "agent", "Grok"); // "grok": one name (T618)
+    let v = report::compute(&fixture(), Some(&market()), &Default::default()).unwrap();
+    let g = row(&v, "agents", "agent", "Grok"); // "grok": one name
     assert!(close(&g["usd"], 4.0));
     assert!(close(&g["days"]["0"]["l_per_10c"], 3.125));
     let m = row(&v, "models", "model", "m1");
@@ -95,7 +95,7 @@ fn agents_and_models_split_task_cost_over_landings() {
 
 #[test]
 fn no_market_means_no_value() {
-    let v = report::compute(&fixture(), None).unwrap();
+    let v = report::compute(&fixture(), None, &Default::default()).unwrap();
     assert!(v["market"]["l_per_10c"].is_null());
     let t1 = row(&v, "tasks", "task", "T1");
     assert!(close(&t1["days"]["0"]["l_per_10c"], 4.5));
@@ -114,7 +114,7 @@ fn formulas() {
 
 #[test]
 fn text_lists_agents() {
-    let v = report::compute(&fixture(), Some(&market())).unwrap();
+    let v = report::compute(&fixture(), Some(&market()), &Default::default()).unwrap();
     let t = report::text(&v);
     assert!(t.starts_with("market L/10c: 71.4\n"));
     assert!(t.contains("Codex") && !t.contains("codex"));
@@ -122,18 +122,17 @@ fn text_lists_agents() {
 
 #[test]
 fn missing_db_is_an_error() {
-    let dir = std::env::temp_dir().join(format!("aeon-report-none-{}", std::process::id()));
+    let dir = aeon::scratch::test_dir("report-none");
     let _ = std::fs::create_dir_all(&dir);
     assert!(report::report(&dir).unwrap_err().contains("ledger build"));
 }
 
-/// T616: tokens per line count fresh input only (`tokens.fresh_in`, cached
-/// reads excluded), as tools/value.py does; a landing whose run has no start
+/// Tokens per line count fresh input only (`tokens.fresh_in`, cached
+/// reads excluded); a landing whose run has no start
 /// record is never listed as an agent, only under `unattributed`.
 #[test]
 fn fresh_input_and_unattributed_landings_from_the_log() {
-    let root = std::env::temp_dir().join(format!("aeon-report-fresh-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = aeon::scratch::test_dir("report-fresh");
     std::fs::create_dir_all(aeon::store::ledger_dir(&root)).unwrap();
     std::fs::write(
         aeon::store::ledger_dir(&root).join("2026-12-17.jsonl"),
@@ -147,11 +146,11 @@ fn fresh_input_and_unattributed_landings_from_the_log() {
     .unwrap();
     db::build(&root).unwrap();
     let conn = Connection::open(aeon::store::ledger_db(&root)).unwrap();
-    let v = report::compute(&conn, Some(&market())).unwrap();
+    let v = report::compute(&conn, Some(&market()), &Default::default()).unwrap();
     let m = &v["market"];
     assert!(close(&m["tokens_per_line"]["in"], 20.0), "{m}");
     assert!(close(&m["tokens_per_line"]["out"], 10.0), "{m}");
-    // T618: cached reads (98000 / 100 = 980 a line) at 0.1 × the input rate
+    // Cached reads (98000 / 100 = 980 a line) at 0.1 × the input rate
     assert!(close(&m["tokens_per_line"]["cached"], 980.0), "{m}");
     assert!(
         close(&m["market_per_line"], 20.0e-6 + 980.0 * 0.1e-6 + 40.0e-6),
@@ -174,10 +173,9 @@ fn fresh_input_and_unattributed_landings_from_the_log() {
     assert_eq!(v["unattributed"]["landings"], 1);
     assert!(report::text(&v).contains("unattributed: 1 landings"));
     drop(conn);
-    let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A records.db built before T616 has no tokens_fresh_in: the report adds the
+/// A records.db of an older build has no tokens_fresh_in: the report adds the
 /// column and falls back to tokens_in until the next rebuild.
 #[test]
 fn old_database_gains_the_fresh_column() {
@@ -196,11 +194,11 @@ fn old_database_gains_the_fresh_column() {
          INSERT INTO landing (run_id, lines_added) VALUES ('r1', 10);",
     )
     .unwrap();
-    let v = report::compute(&c, Some(&market())).unwrap();
+    let v = report::compute(&c, Some(&market()), &Default::default()).unwrap();
     assert!(close(&v["market"]["tokens_per_line"]["in"], 100.0));
 }
 
-/// T618: the market file's cache-read price beats the default fraction.
+/// The market file's cache-read price beats the default fraction.
 #[test]
 fn market_cache_read_rate() {
     let mut m = market();
@@ -214,7 +212,7 @@ fn market_cache_read_rate() {
     );
 }
 
-/// T1606: an unattributed landing of unknown cost reads `$unknown`, not $0.
+/// An unattributed landing of unknown cost reads `$unknown`, not $0.
 #[test]
 fn unattributed_landings_of_unknown_cost_are_not_free() {
     let doc = |usd: serde_json::Value| {

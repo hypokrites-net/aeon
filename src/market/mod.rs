@@ -5,6 +5,7 @@ mod litellm;
 mod openrouter;
 mod pages;
 mod storage;
+use crate::quiet;
 use chrono::NaiveDate;
 use serde_json::{Value, json};
 use std::{
@@ -12,7 +13,6 @@ use std::{
     fs::File,
     io::{self, Read},
     path::Path,
-    process::{Command, Stdio},
 };
 pub use storage::execute;
 
@@ -30,25 +30,15 @@ pub(crate) fn supported_source(value: &Value) -> bool {
 }
 
 fn download(url: &str) -> io::Result<String> {
-    let mut child = Command::new("curl")
-        .args([
-            "-q",
-            "--fail",
-            "--silent",
-            "--max-time",
-            "25",
-            "--max-filesize",
-            &LIMIT.to_string(),
-            url,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let body = bounded(child.stdout.take().unwrap());
-    if !child.wait()?.success() {
+    let most = LIMIT.to_string();
+    let args = ["-q", "--fail", "--silent", "--max-time", "25"];
+    let mut curl = quiet::command("curl");
+    curl.args(args).args(["--max-filesize", &most, url]);
+    let out = quiet::output(&mut curl, vec![], std::time::Duration::from_secs(30), LIMIT)?;
+    if !out.status.success() {
         return Err(io::Error::other("download failed"));
     }
-    body
+    String::from_utf8(out.stdout).map_err(io::Error::other)
 }
 
 // Explicit comparable set. Aliases are feed-specific, never fuzzy matches.
@@ -240,45 +230,12 @@ impl Market {
     }
 }
 
-#[derive(Debug, PartialEq)]
-pub struct BenchmarkScore {
-    pub model: String,
-    pub date: NaiveDate,
-    /// Fraction for Verified and Terminal-Bench, USD per solved task for
-    /// polyglot, or 50% horizon in human minutes for METR.
-    pub value: f64,
-}
-
-#[derive(Default, Debug)]
-pub struct BenchmarkLookup {
-    /// None means n/a, including an unmapped model.
-    pub score: Option<BenchmarkScore>,
-    pub flags: Vec<String>,
-}
-
 const LAYOUT: &str = "changed layout";
 const RANGE: &str = "out of range";
 type Parsed = Result<Option<(NaiveDate, f64)>, &'static str>;
 
-// Read only dated copies, newest first. A bad refresh never replaces a good score.
-fn saved_benchmark(
-    root: &Path,
-    day: NaiveDate,
-    source: &str,
-    model: &str,
-    parse: impl Fn(&str, &str, NaiveDate) -> Parsed,
-) -> BenchmarkLookup {
-    let (score, flags) = saved_copy(&crate::store::benchmarks(root), day, source, parse);
-    BenchmarkLookup {
-        score: score.map(|(date, value)| BenchmarkScore {
-            model: model.into(),
-            date,
-            value,
-        }),
-        flags,
-    }
-}
-
+/// The newest dated copy that reads well, on or before `day`; a bad copy is
+/// flagged and the one before it is tried.
 fn saved_copy<T: Default>(
     dir: &Path,
     day: NaiveDate,
@@ -354,43 +311,11 @@ pub mod swebench {
         }
         Ok(count as f64 / 500.)
     }
-
-    /// Look up an exact coding.json model and its pinned Verified submission.
-    pub fn lookup(root: &Path, day: NaiveDate, map: &Value, model: &str) -> BenchmarkLookup {
-        let Some(sub) = map[model]["submission"].as_str() else {
-            return BenchmarkLookup::default();
-        };
-        let url = format!("{VERIFIED}/{sub}/results/results.json");
-        saved_benchmark(root, day, "swebench", model, |actual, body, _| {
-            if !actual.starts_with(VERIFIED) || !actual.ends_with("/results/results.json") {
-                return Err(LAYOUT);
-            }
-            if actual != url {
-                return Ok(None);
-            }
-            let (stamp, _) = sub.split_once('_').ok_or(LAYOUT)?;
-            let date = NaiveDate::parse_from_str(stamp, "%Y%m%d").map_err(|_| LAYOUT)?;
-            Ok(Some((date, resolve(body)?)))
-        })
-    }
 }
 
 pub mod aider {
     use super::*;
     pub(super) const AIDER: &str = "https://raw.githubusercontent.com/Aider-AI/aider/main/aider/website/_data/polyglot_leaderboard.yml";
-
-    /// Look up an exact coding.json model and its pinned leaderboard name.
-    pub fn lookup(root: &Path, day: NaiveDate, map: &Value, model: &str) -> BenchmarkLookup {
-        let Some(key) = map[model]["aider"].as_str().filter(|k| !k.is_empty()) else {
-            return BenchmarkLookup::default();
-        };
-        saved_benchmark(root, day, "aider", model, |url, body, _| {
-            if url != AIDER {
-                return Err(LAYOUT);
-            }
-            polyglot(body, key)
-        })
-    }
 
     // Flat YAML sequence of leaderboard records. Ignore unrelated fields.
     pub(super) fn polyglot(body: &str, key: &str) -> Parsed {
@@ -481,15 +406,6 @@ pub(crate) fn overall(rows: &[BenchmarkRow]) -> Option<&BenchmarkRow> {
         .max_by(|a, b| a.value.total_cmp(&b.value))
 }
 
-fn lookup_score(model: &str, (rows, flags): Rows) -> BenchmarkLookup {
-    let score = overall(&rows).map(|r| BenchmarkScore {
-        model: model.into(),
-        date: r.date,
-        value: r.value,
-    });
-    BenchmarkLookup { score, flags }
-}
-
 fn matches_model(name: &str, key: &str) -> bool {
     name == key || name.strip_suffix("_unknown") == Some(key)
 }
@@ -543,14 +459,7 @@ pub mod terminal_bench {
     const EPOCH: &str = "https://epoch.ai/data/benchmark_data.zip#terminalbench_external.csv";
     const REPO: &str = "https://raw.githubusercontent.com/laude-institute/terminal-bench/";
 
-    /// Pin both the harness and the model. The score date is the copy day.
-    pub fn lookup(root: &Path, day: NaiveDate, map: &Value, model: &str) -> BenchmarkLookup {
-        lookup_score(
-            model,
-            rows(&crate::store::benchmarks(root), day, &map[model]),
-        )
-    }
-
+    /// The harness and the model are both pinned. The score date is the copy day.
     pub(crate) fn rows(dir: &Path, day: NaiveDate, pins: &Value) -> Rows {
         let pin = &pins["terminal_bench"];
         let (Some(key), Some(agent)) = (pin["model"].as_str(), pin["agent"].as_str()) else {
@@ -635,13 +544,6 @@ pub mod metr {
     const EPOCH: &str = "https://epoch.ai/data/benchmark_data.zip#metr_time_horizons_external.csv";
 
     /// METR via Epoch AI (CC-BY). Keep the release date, not the import date.
-    pub fn lookup(root: &Path, day: NaiveDate, map: &Value, model: &str) -> BenchmarkLookup {
-        lookup_score(
-            model,
-            rows(&crate::store::benchmarks(root), day, &map[model]),
-        )
-    }
-
     pub(crate) fn rows(dir: &Path, day: NaiveDate, pins: &Value) -> Rows {
         let Some(key) = pins["metr"].as_str().filter(|s| !s.trim().is_empty()) else {
             return Rows::default();

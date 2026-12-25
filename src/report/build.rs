@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-REPORTS build (T597): `aeon report NAME build [--root DIR] [--day D]`
+//! `aeon report NAME build [--root DIR] [--day D]`
 //! writes ROOT/reports/NAME/DATE.json and, when there is an HTML rendering,
 //! ROOT/reports/NAME/DATE.html, each through a temporary file and a rename.
 //! The report's own `html()` takes priority. Only if hourly cannot render
@@ -30,14 +30,14 @@ pub fn file(root: &Path, name: &str, date: NaiveDate, ext: &str) -> PathBuf {
 }
 
 /// The date a data document is filed under: the asked day, else the
-/// document's own date (hourly: cover.date), else today (Pacific).
+/// document's own date (hourly: cover.date), else today.
 pub fn date_of(data: &Value, day: Option<NaiveDate>) -> NaiveDate {
     day.or_else(|| {
         [&data["cover"]["date"], &data["date"]]
             .into_iter()
             .find_map(|v| v.as_str()?.parse().ok())
     })
-    .unwrap_or_else(|| crate::brief::pacific(std::time::SystemTime::now().into()))
+    .unwrap_or_else(crate::clock::today)
 }
 
 /// An HTML rendering made outside Aeon that build may copy.
@@ -56,7 +56,17 @@ pub fn html_for(
     data: &Value,
     date: NaiveDate,
 ) -> Result<Option<String>, String> {
-    if let Some(h) = report.html(data) {
+    if let Some(mut h) = report.html(data) {
+        if let Some(line) = data["chain"]["text"].as_str() {
+            let line = super::page::esc(line);
+            let at = h
+                .find("<body")
+                .and_then(|i| Some(i + h[i..].find('>')? + 1));
+            h.insert_str(
+                at.unwrap_or(0),
+                &format!("<p role=\"alert\"><strong>{line}</strong></p>"),
+            );
+        }
         return Ok(Some(h));
     }
     match external_html(root, report.name(), date) {
@@ -67,35 +77,18 @@ pub fn html_for(
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let err = |e: std::io::Error| format!("{}: {e}", path.display());
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(err)?;
-    }
-    let tmp = path.with_extension(format!(
-        "{}.tmp{}",
-        path.extension().and_then(|e| e.to_str()).unwrap_or(""),
-        std::process::id()
-    ));
-    let written = fs::write(&tmp, bytes).and_then(|_| fs::rename(&tmp, path));
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    written.map_err(err)
-}
-
 /// Build NAME for DAY (None: now) under ROOT.
 pub fn build(name: &str, root: &Path, day: Option<NaiveDate>) -> Result<Built, String> {
     let report = find(name).ok_or_else(|| unknown(name))?;
-    let data = report.data(root, day)?;
+    let data = super::data(report.as_ref(), root, day)?;
     let date = date_of(&data, day);
     let html = html_for(report.as_ref(), root, &data, date)?;
     let json_path = file(root, name, date, "json");
-    write_atomic(&json_path, format!("{data}\n").as_bytes())?;
+    crate::files::replace(&json_path, format!("{data}\n").as_bytes()).map_err(|e| e.to_string())?;
     let html_path = match html {
         Some(h) => {
             let p = file(root, name, date, "html");
-            write_atomic(&p, h.as_bytes())?;
+            crate::files::replace(&p, h.as_bytes()).map_err(|e| e.to_string())?;
             Some(p)
         }
         None => None,
@@ -130,12 +123,11 @@ mod tests {
     #[test]
     fn hourly_replaces_html_atomically_and_only_falls_back_on_render_failure() {
         let date = NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
-        let root = std::env::temp_dir().join(format!("aeon-hourly-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
+        let root = crate::scratch::test_dir("hourly");
         fs::create_dir(crate::store::reports(&root)).unwrap();
         fs::write(
             crate::store::reports(&root).join("2026-12-17.html"),
-            "old brief",
+            "old page",
         )
         .unwrap();
         let path = file(&root, "hourly", date, "html");
@@ -156,7 +148,7 @@ mod tests {
             html_for(&Hourly, &root, &Value::Null, date)
                 .unwrap()
                 .as_deref(),
-            Some("old brief")
+            Some("old page")
         );
         fs::remove_dir_all(root).unwrap();
     }

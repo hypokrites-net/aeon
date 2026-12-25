@@ -33,6 +33,26 @@ pub(crate) fn apply(action: ViewAction) {
     }
 }
 
+/// What a signal asks of the view.
+pub(super) enum Signal {
+    End,
+    /// Give the terminal back and stop.
+    Stop,
+    /// Every line again.
+    Redraw,
+}
+
+/// The next one that waits.
+pub(super) fn next() -> Option<Signal> {
+    if pending() {
+        return Some(Signal::End);
+    }
+    if take_suspend() {
+        return Some(Signal::Stop);
+    }
+    take_redraw().then_some(Signal::Redraw)
+}
+
 /// A redraw was asked for (WINCH, CONT), once.
 pub(super) fn take_redraw() -> bool {
     REDRAW.swap(false, Ordering::SeqCst)
@@ -281,7 +301,7 @@ mod tests {
         // every other one keeps its POSIX default.
         let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         take();
-        for name in signals::POSIX {
+        for name in signals::testing::POSIX {
             let s = signals::by_name(name).unwrap();
             let handled = os::SIGNALS.contains(&s.number());
             assert_eq!(

@@ -4,11 +4,16 @@
 //! any score.
 use super::feed::{self, Reported};
 use super::origin::{self, Origin};
-use super::{Time, age, label};
-use crate::{instances::LiveRow, sessions::turn::Turn};
+use super::{Time, label, worker::Worker};
+use crate::{
+    instances::LiveRow,
+    sessions::turn::Turn,
+    words::{age, folder_name},
+};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -27,6 +32,10 @@ pub(super) struct Run {
     pub task: Option<String>,
     /// The session's or subagent's own title.
     pub title: Option<String>,
+    /// The title is of the task it started with, and it may have another now.
+    pub started: bool,
+    /// Its session told it the task it has now.
+    pub handed: bool,
     /// Its own model, said on an agent's row when it is not its session's.
     pub other_model: Option<String>,
     /// How it was started, when that can be told.
@@ -35,11 +44,13 @@ pub(super) struct Run {
     pub turn: Option<Turn>,
     /// The session's own status, a recognised stage, or the watchdog's word.
     pub state: String,
+    /// `slow`, or its priority on this computer when that is not the normal
+    /// one.
+    pub pace: Option<String>,
     /// Fresh input and output tokens so far, where they were cheap to read.
     pub tokens: Option<(u64, u64)>,
     pub elapsed: Option<i64>,
     pub worktree: Option<PathBuf>,
-    pub flags: Vec<String>,
     /// The worker line of what its events report.
     pub reported: Option<String>,
 }
@@ -126,7 +137,7 @@ pub(super) fn numstat(raw: &[u8]) -> (u64, u64) {
 
 /// The repository a folder lies in (the nearest one with a `.git`), else
 /// the folder itself: a diff counts the whole of it.
-fn repository(path: &Path) -> PathBuf {
+pub(super) fn repository(path: &Path) -> PathBuf {
     let top = path.ancestors().find(|p| p.join(".git").exists());
     let text = top.unwrap_or(path).to_string_lossy().replace('\\', "/");
     let text = text.trim_end_matches('/');
@@ -162,22 +173,70 @@ pub(super) fn lines(runs: &[Run], diff: impl Fn(&Path) -> Option<Vec<u8>>) -> Li
     out
 }
 
-/// Runtime diff of a worktree against its HEAD (no window on Windows).
-pub(super) fn git_diff(tree: &Path) -> Option<Vec<u8>> {
-    let mut cmd = std::process::Command::new("git");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
+/// What `git diff` said, per repository.
+type Changes = BTreeMap<PathBuf, Option<Vec<u8>>>;
+
+/// The diffs of the jobs' repositories, on a thread of their own: one takes
+/// up to seconds, and a look does not wait for it.
+pub(super) struct Diffs {
+    /// Asked with those wanted, and of these a folder of each that is due.
+    worker: Option<Worker<(BTreeSet<PathBuf>, Changed), Changes>>,
+    asked: BTreeMap<PathBuf, Instant>,
+}
+
+/// A folder of a repository to read again.
+type Changed = Vec<(PathBuf, PathBuf)>;
+
+impl Diffs {
+    /// The least time between two diffs of one repository.
+    const EVERY: Duration = Duration::from_secs(10);
+
+    pub fn new(diff: impl Fn(&Path) -> Option<Vec<u8>> + Send + 'static) -> Self {
+        let mut all = Changes::new();
+        let read = move |(wanted, due): (BTreeSet<PathBuf>, Changed)| {
+            all.retain(|repository, _| wanted.contains(repository));
+            all.extend(due.into_iter().map(|(of, dir)| (of, diff(&dir))));
+            all.clone()
+        };
+        Self {
+            worker: Worker::new("aeon-diffs", read),
+            asked: BTreeMap::new(),
+        }
     }
-    let out = cmd
-        .current_dir(tree)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .args(["--no-pager", "diff", "--numstat", "HEAD"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
+
+    /// The newest ones; `wait` is for a print.
+    pub fn poll(&mut self, now: Instant, jobs: &[Run], wait: Duration) -> Changes {
+        let Some(worker) = &mut self.worker else {
+            return Changes::new();
+        };
+        let mut dirs = BTreeMap::new();
+        for dir in jobs.iter().filter_map(|r| r.worktree.as_ref()) {
+            if dir.is_dir() {
+                dirs.entry(repository(dir)).or_insert_with(|| dir.clone());
+            }
+        }
+        self.asked.retain(|of, _| dirs.contains_key(of));
+        let old = worker.answer();
+        let due = |of: &PathBuf| {
+            let last = self.asked.get(of);
+            last.is_none_or(|t| now.duration_since(*t) >= Self::EVERY)
+        };
+        let wanted: BTreeSet<_> = dirs.keys().cloned().collect();
+        let due: Changed = dirs.into_iter().filter(|(of, _)| due(of)).collect();
+        if due.is_empty() || !worker.idle() {
+            return old;
+        }
+        self.asked
+            .extend(due.iter().map(|(of, _)| (of.clone(), now)));
+        worker.ask((wanted, due), wait);
+        worker.answer()
+    }
+}
+
+/// Runtime diff of a worktree against its HEAD.
+pub(super) fn git_diff(tree: &Path) -> Option<Vec<u8>> {
+    let args = ["diff", "--numstat", "HEAD"];
+    let out = crate::git::run(tree, &args, crate::git::SHORT).ok()?;
     out.status.success().then_some(out.stdout)
 }
 
@@ -189,16 +248,13 @@ fn changed(run: &Run, lines: &Lines) -> Option<Change> {
 /// The folder a job works in.
 fn folder(run: &Run) -> Option<String> {
     let path = run.worktree.as_ref()?.to_str()?;
-    let path = path.trim_end_matches(['/', '\\']);
-    path.rsplit(['/', '\\'])
-        .next()
-        .filter(|f| !f.is_empty())
-        .map(|f| label(f, 64))
+    let folder = Some(folder_name(path)).filter(|f| !f.is_empty());
+    folder.map(|f| label(f, 64))
 }
 
 /// A title without the task ID the row says already, and without the signs
 /// that joined it: `Coder: T1 parser` is `Coder: parser`.
-fn without(title: &str, id: &str) -> String {
+pub(super) fn without(title: &str, id: &str) -> String {
     let part = |c: char| c.is_ascii_alphanumeric();
     let alone =
         |&at: &usize| !title[..at].ends_with(part) && !title[at + id.len()..].starts_with(part);
@@ -239,7 +295,14 @@ impl Run {
             _ => None,
         };
         let (kind, why) = match (&self.task, given, self.turn) {
-            (Some(id), ..) => return (label(id, 64), "its task ID".into()),
+            (Some(id), ..) => {
+                let why = match (self.handed, self.started) {
+                    (true, _) => "its session gave it this task",
+                    (_, true) => "the task it started with; it may have another now",
+                    _ => "its task ID",
+                };
+                return (label(id, 64), why.into());
+            }
             (_, Some(why), _) => ("TASK", why),
             (_, _, Some(Turn::Work(did))) => ("TASK", did),
             (_, _, Some(Turn::Chat)) => ("CHAT", "no command run, no file changed"),
@@ -300,13 +363,18 @@ pub(super) fn row(
         _ => run.other_model.as_ref(),
     };
     let elapsed = run.elapsed.map(|s| age(Some(s)));
+    let as_first = run.started.then_some("started as");
     let first = |who: Option<&String>| {
         joined([
+            // `started as T1 "..."`, or behind the task it has now.
+            as_first.filter(|_| !run.handed),
             Some(kind.as_str()),
+            as_first.filter(|_| run.handed && quoted.is_some()),
             quoted.as_deref(),
             who.map(String::as_str),
             run.place(),
             Some(run.state.as_str()),
+            run.pace.as_deref(),
             elapsed.as_deref(),
         ])
     };
@@ -323,10 +391,6 @@ pub(super) fn row(
     }
     if let Some(c) = changed(run, lines).filter(|c| (c.added, c.removed) != (0, 0)) {
         more.push(format!("lines {}", c.show()));
-    }
-    if !run.flags.is_empty() {
-        let flags: Vec<_> = run.flags.iter().map(|f| label(f, 24)).collect();
-        more.push(format!("flags {}", flags.join(",")));
     }
     more.extend(folder(run).filter(|f| Some(f) != name.as_ref()));
     let mut out = Vec::new();
@@ -360,14 +424,14 @@ pub(super) fn facts(run: &Run, lines: &Lines) -> Vec<String> {
     };
     let elapsed = age(run.elapsed);
     out.push(format!("State {state}  elapsed {elapsed}  {tokens}"));
+    if let Some(pace) = &run.pace {
+        out.push(format!("On this computer: {pace}"));
+    }
     if let Some(tree) = &run.worktree {
         let tree = label(&tree.display().to_string(), 120);
         out.push(format!("Worktree {tree}"));
         let lines = changed(run, lines).map_or("-".into(), Change::show);
         out.push(format!("Lines {lines}"));
-    }
-    if !run.flags.is_empty() {
-        out.push(format!("Flags {}", run.flags.join(", ")));
     }
     out.extend(run.reported.clone());
     out
@@ -516,12 +580,67 @@ mod tests {
             assert!(row.contains("lines +4/-2 shared by 2 jobs"), "{row}");
         }
         // Two folders of one repository share its diff.
-        let tree = std::env::temp_dir().join(format!("aeon-shared-{}", std::process::id()));
+        let tree = crate::scratch::test_dir("shared");
         for dir in [".git", "a", "b"] {
             std::fs::create_dir_all(tree.join(dir)).unwrap();
         }
         assert_eq!(repository(&tree.join("a")), repository(&tree.join("b")));
         std::fs::remove_dir_all(tree).unwrap();
+    }
+
+    #[test]
+    fn a_repository_is_read_every_ten_seconds_whoever_works_in_it() {
+        let root = crate::scratch::test_dir("diffs");
+        for dir in ["one/.git", "one/a", "one/b", "two/.git"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let job = |dir: &str| Run {
+            worktree: Some(root.join(dir)),
+            ..Run::default()
+        };
+        let (tell, told) = std::sync::mpsc::channel();
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let mut diffs = Diffs::new(move |dir| {
+            tell.send(dir.to_owned()).unwrap();
+            gate.recv().unwrap();
+            Some(b"1\t2\ta.rs\n".to_vec())
+        });
+        let wait = Duration::from_secs(20);
+        let t0 = Instant::now();
+        let both = [job("one/a"), job("one/b")];
+        // It is under way: a look goes on without it, and asks no second time.
+        assert!(diffs.poll(t0, &both, Duration::ZERO).is_empty());
+        assert_eq!(told.recv().unwrap(), root.join("one/a"));
+        assert!(
+            diffs
+                .poll(t0 + Diffs::EVERY * 2, &both, Duration::ZERO)
+                .is_empty()
+        );
+        go.send(()).unwrap();
+        let worker = diffs.worker.as_mut().unwrap();
+        let begun = Instant::now();
+        while !worker.idle() {
+            assert!(begun.elapsed() < wait, "no answer");
+            worker.answer();
+            std::thread::yield_now();
+        }
+        let one = repository(&root.join("one"));
+        let ten = Duration::from_secs(10);
+        for later in [Duration::ZERO, ten - Duration::from_millis(1)] {
+            let changes = diffs.poll(t0 + later, &both, wait);
+            assert_eq!(changes.keys().collect::<Vec<_>>(), [&one]);
+        }
+        assert!(told.try_recv().is_err(), "within ten seconds");
+        // A new one is read at once, and alone; one that left is forgotten.
+        go.send(()).unwrap();
+        let changes = diffs.poll(t0 + ten / 2, &[job("one/a"), job("two")], wait);
+        assert_eq!(changes.len(), 2);
+        assert_eq!(told.try_iter().collect::<Vec<_>>(), [root.join("two")]);
+        go.send(()).unwrap();
+        let changes = diffs.poll(t0 + ten, &both[..1], wait);
+        assert_eq!(changes.keys().collect::<Vec<_>>(), [&one]);
+        assert_eq!(told.try_iter().collect::<Vec<_>>(), [root.join("one/a")]);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -1,16 +1,9 @@
 use super::tags::{Scope, Tags, infer};
 use super::tiers::{Tier, measure, tier_of};
 use super::*;
-use std::sync::atomic::{AtomicU32, Ordering};
 
-fn tmp() -> PathBuf {
-    static N: AtomicU32 = AtomicU32::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "aeon-prompt-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = fs::remove_dir_all(&d);
+fn tmp() -> crate::scratch::Scratch {
+    let d = crate::scratch::test_dir("prompt");
     fs::create_dir_all(crate::store::ledger_dir(&d)).unwrap();
     fs::create_dir_all(crate::store::tasks(&d)).unwrap();
     d
@@ -112,7 +105,6 @@ fn profile_json_carries_tier_from_ledger_only() {
     let inp = crate::profile::Inputs {
         ledger: crate::store::ledger_dir(&d),
         benchmarks: crate::store::benchmarks(&d),
-        bench: crate::store::bench(&d),
     };
     let v = crate::profile::build(&inp, None).unwrap();
     let get = |a: &str| {
@@ -233,9 +225,9 @@ fn tier_scope_limits() {
     assert_eq!(Tier::T1.max_scope(), Scope::CrossRepo);
 }
 
-// ---- T621: the compiler ----
+// ---- the compiler ----
 
-fn compile_fixture(scope: &str, brief: &str, with_test: bool) -> PathBuf {
+fn compile_fixture(scope: &str, brief: &str, with_test: bool) -> crate::scratch::Scratch {
     let d = tmp();
     fs::create_dir_all(d.join("repo/src")).unwrap();
     fs::write(
@@ -289,7 +281,7 @@ fn t1_is_the_brief_unchanged() {
 }
 
 #[test]
-fn t2_and_t3_inline_file_and_test_within_word_limits_without_rules() {
+fn t2_and_t3_inline_file_and_test_within_word_limits() {
     let d = compile_fixture("function", BRIEF, true);
     for (tier, limit, fmt, reasoning) in [
         ("T2", 300, "search-replace", "medium"),
@@ -302,8 +294,8 @@ fn t2_and_t3_inline_file_and_test_within_word_limits_without_rules() {
         assert!(p.contains("assert_eq!(add(2, 2), 4)"), "test inlined");
         assert!(p.contains("Make add return the sum"));
         assert!(
-            !p.contains("SMF") && !p.contains("undo"),
-            "rules stay out: {p}"
+            p.contains("End with an SMF/1 block."),
+            "all of the brief: {p}"
         );
         let w = doc["words"].as_u64().unwrap() as usize;
         assert_eq!(w, compile::prose_words(p));
@@ -379,7 +371,7 @@ fn prose_words_skip_fences() {
     assert_eq!(compile::prose_words("a b\n```\nx y z\n```\nc"), 3);
 }
 
-// ---- T622: recording and A/B ----
+// ---- recording and A/B ----
 
 /// `n` finished runs of agent·model on `tpl`: the first `landed` land with 10
 /// lines each, the next `empty` end with exit 5; each costs $0.01.
@@ -400,6 +392,10 @@ fn ab_runs(agent: &str, model: &str, tpl: &str, landed: usize, empty: usize, n: 
         );
     }
     s
+}
+
+fn read_lines(text: &str) -> Vec<Value> {
+    crate::profile::runs::parse(text).collect()
 }
 
 fn two(t: Tier) -> Vec<String> {
@@ -502,7 +498,7 @@ fn ab_counts_only_judged_runs() {
         l += line;
         l += "\n";
     }
-    let arm = &ab::stats(&ab::read_ledger_from(&l))[&("A".to_owned(), "m".to_owned())]["T3-v1"];
+    let arm = &ab::stats(&read_lines(&l))[&("A".to_owned(), "m".to_owned())]["T3-v1"];
     assert_eq!(
         (arm.n, arm.landed),
         (10, 10),
@@ -513,8 +509,7 @@ fn ab_counts_only_judged_runs() {
 #[test]
 fn selection_draws_arms_from_the_run_id_and_keeps_calibration_apart() {
     let state = json!({"agents": {}});
-    let st = ab::Stats::new();
-    let pick = |s: &Value, id: &str| ab::choose_with(s, &st, "A", "m", Tier::T3, id, &two);
+    let pick = |s: &Value, id: &str| ab::choose_with(s, "A", "m", Tier::T3, id, &two);
     // Stable per run id, and both arms drawn about equally.
     assert_eq!(pick(&state, "run-1"), pick(&state, "run-1"));
     assert_eq!(pick(&state, "run-1").1, "random");
@@ -533,7 +528,7 @@ fn selection_draws_arms_from_the_run_id_and_keeps_calibration_apart() {
                                      "overrides": {"m": {"template": "T3-v2"}}}}});
     assert_eq!(pick(&ov, "x"), ("T3-v2".into(), "override"));
     assert_eq!(
-        ab::choose_with(&ov, &st, "A", "other", Tier::T3, "x", &two).0,
+        ab::choose_with(&ov, "A", "other", Tier::T3, "x", &two).0,
         "T3-v1"
     );
 }
@@ -541,30 +536,29 @@ fn selection_draws_arms_from_the_run_id_and_keeps_calibration_apart() {
 #[test]
 fn owner_override_is_honoured_logged_and_clearable() {
     let d = tmp();
-    assert!(ab::set(&d, "A", Some("T9-v1"), None, false, "t0").is_err());
+    assert!(ab::set_for(&d, "A", None, Some("T9-v1"), None, false, "t0").is_err());
     assert!(!d.join(ab::STATE).exists());
-    ab::set(&d, "A", Some("T2-v1"), None, false, "t1").unwrap();
+    ab::set_for(&d, "A", None, Some("T2-v1"), None, false, "t1").unwrap();
     let state = ab::load_state(&d).unwrap();
     assert_eq!(state["agents"]["A"]["override"]["template"], "T2-v1");
     assert_eq!(
         state["agents"]["A"]["history"][0]["event"],
         "prompt_override"
     );
-    let st = ab::Stats::new();
     assert_eq!(
-        ab::choose(&state, &st, "A", "m", Tier::T2, "r"),
+        ab::choose(&state, "A", "m", Tier::T2, "r"),
         ("T2-v1".into(), "override")
     );
     // select takes the override's tier over the measured one.
-    let (tier, tpl, why) = ab::select(&d, "A", "m", Tier::T3, "t2").unwrap();
+    let (tier, tpl, why) = ab::select_run(&d, "A", "m", Tier::T3, "t2", "r").unwrap();
     assert_eq!((tier, tpl.as_str(), why), (Tier::T2, "T2-v1", "override"));
     let ev = fs::read_to_string(d.join(ab::EVENTS)).unwrap();
     assert!(ev.contains("\"template\":\"T2-v1\""));
-    ab::set(&d, "A", None, None, true, "t3").unwrap();
+    ab::set_for(&d, "A", None, None, None, true, "t3").unwrap();
     let state = ab::load_state(&d).unwrap();
     assert!(state["agents"]["A"]["override"].is_null());
     assert_eq!(
-        ab::select(&d, "A", "m", Tier::T3, "t4").unwrap().0,
+        ab::select_run(&d, "A", "m", Tier::T3, "t4", "r").unwrap().0,
         Tier::T3
     );
     assert_eq!(
@@ -732,7 +726,7 @@ fn zero_data_level_and_tier_agree_with_the_spec_t3() {
     assert_eq!(dispatch_level(&json!({}), "A", "m"), p.level);
 }
 
-// ---- T623/T661: the scaffolding controller ----
+// ---- the scaffolding controller ----
 
 /// A fixed-seed xorshift generator: random tests stay reproducible.
 struct Rng(u64);
@@ -784,7 +778,6 @@ fn simulate(plant: impl Fn(u8) -> f64, start: u8, runs: usize, seed: u64) -> Vec
                 &list,
                 pid::Metric::Landed,
                 pid::DEFAULT_SETPOINT,
-                pid::Gains::default(),
                 &minute(2 * i + 1),
             );
             levels.push(p.level);
@@ -845,40 +838,37 @@ fn pid_treats_the_setpoint_as_a_floor_and_lowers_only_when_cost_falls() {
     let list: Vec<pid::Run> = (0..30)
         .map(|i| run_at(i, i % 20 != 0, Some(8), "function", Some(0.02)))
         .collect();
-    let g = pid::Gains::default();
-    let st = p.step(&list, pid::Metric::Landed, 0.7, g, &minute(100));
+    let st = p.step(&list, pid::Metric::Landed, 0.7, &minute(100));
     assert_eq!((st.action, st.new), ("changed", 7), "{st:?}");
     // Known: level 7 cost more per landed run than 8 did; no step down from 8.
     let mut p = pid::Pid::default();
     p.cost.insert(7, 0.05);
-    let st = p.step(&list, pid::Metric::Landed, 0.7, g, &minute(100));
+    let st = p.step(&list, pid::Metric::Landed, 0.7, &minute(100));
     assert_eq!((st.action, st.new), ("held", 8), "{st:?}");
     assert!(st.why.unwrap().contains("floor"));
 }
 
 #[test]
 fn pid_waits_for_a_window_restarts_it_after_a_change_and_needs_new_runs() {
-    let g = pid::Gains::default();
     let mut p = pid::Pid::default();
     let mut list: Vec<pid::Run> = (0..19)
         .map(|i| run_at(i, false, None, "function", Some(0.01)))
         .collect();
     assert_eq!(
-        p.step(&list, pid::Metric::Landed, 0.7, g, &minute(50))
-            .action,
+        p.step(&list, pid::Metric::Landed, 0.7, &minute(50)).action,
         "waiting"
     );
     list.push(run_at(19, false, None, "function", Some(0.01)));
-    let st = p.step(&list, pid::Metric::Landed, 0.7, g, &minute(50));
+    let st = p.step(&list, pid::Metric::Landed, 0.7, &minute(50));
     assert_eq!((st.action, st.old, st.new), ("changed", 8, 9));
     assert_eq!(st.n, pid::WINDOW_MIN);
     // The new level counts only runs dispatched after the change.
     list.extend((30..49).map(|i| run_at(i, false, None, "function", Some(0.01))));
-    let st = p.step(&list, pid::Metric::Landed, 0.7, g, &minute(200));
+    let st = p.step(&list, pid::Metric::Landed, 0.7, &minute(200));
     assert_eq!((st.action, st.n), ("waiting", 19));
     list.push(run_at(49, true, None, "function", Some(0.01)));
     assert_eq!(
-        p.step(&list, pid::Metric::Landed, 0.7, g, &minute(200)).new,
+        p.step(&list, pid::Metric::Landed, 0.7, &minute(200)).new,
         10
     );
     // A run recorded at another level is not this level's evidence.
@@ -886,10 +876,7 @@ fn pid_waits_for_a_window_restarts_it_after_a_change_and_needs_new_runs() {
     let other: Vec<pid::Run> = (0..25)
         .map(|i| run_at(i, false, Some(5), "function", Some(0.01)))
         .collect();
-    assert_eq!(
-        q.step(&other, pid::Metric::Landed, 0.7, g, &minute(99)).n,
-        0
-    );
+    assert_eq!(q.step(&other, pid::Metric::Landed, 0.7, &minute(99)).n, 0);
     // The same runs twice: one decision.
     let mut r = pid::Pid {
         level: 5,
@@ -899,11 +886,10 @@ fn pid_waits_for_a_window_restarts_it_after_a_change_and_needs_new_runs() {
         .map(|i| run_at(i, i % 10 < 7, None, "function", Some(0.01)))
         .collect();
     assert_eq!(
-        r.step(&same, pid::Metric::Landed, 0.7, g, &minute(99))
-            .action,
+        r.step(&same, pid::Metric::Landed, 0.7, &minute(99)).action,
         "held"
     );
-    let again = r.step(&same, pid::Metric::Landed, 0.7, g, &minute(99));
+    let again = r.step(&same, pid::Metric::Landed, 0.7, &minute(99));
     assert_eq!(again.action, "waiting");
     assert!(again.why.unwrap().contains("too few new"));
 }
@@ -1022,13 +1008,7 @@ fn lines_per_dime_is_the_ledgers_figure_and_unknown_cost_is_unknown() {
         None
     );
     let mut p = pid::Pid::default();
-    let st = p.step(
-        &list2,
-        pid::Metric::LinesPerDime,
-        10.0,
-        pid::Gains::default(),
-        &minute(99),
-    );
+    let st = p.step(&list2, pid::Metric::LinesPerDime, 10.0, &minute(99));
     assert_eq!((st.action, st.new), ("unknown", 8));
     // Separate EWMAs: landed is known, lines per dime is not.
     assert!(p.ewma_landed.is_some());
@@ -1103,12 +1083,12 @@ fn tune_step_decides_on_a_window_logs_changes_and_honours_dry_run_and_freezes() 
     );
     assert_eq!(lv["rows"][0]["last_change"]["new"], 9);
     // An owner level freezes the controller until cleared.
-    ab::set(&d, "A", None, Some(2), false, "t").unwrap();
+    ab::set_for(&d, "A", None, None, Some(2), false, "t").unwrap();
     pid_ledger(&d, "A", 200, &[false; 20]);
     let doc = pid::tune_step(&d, &t(false, 1000)).unwrap();
     assert_eq!(doc["rows"][0]["action"], "frozen");
     assert_eq!(pid::levels(&d)["rows"][0]["level"], 2);
-    ab::set(&d, "A", None, None, true, "t").unwrap();
+    ab::set_for(&d, "A", None, None, None, true, "t").unwrap();
     // Per model: another model's freeze does not hold this one.
     ab::set_for(&d, "A", Some("other"), None, Some(3), false, "t").unwrap();
     let doc = pid::tune_step(&d, &t(false, 1000)).unwrap();
@@ -1134,16 +1114,7 @@ fn tune_step_decides_on_a_window_logs_changes_and_honours_dry_run_and_freezes() 
     assert_eq!(doc["rows"][0]["action"], "probation");
 }
 
-#[test]
-fn level_table_maps_to_tiers_and_more_scaffolding_upward() {
-    assert_eq!(pid::settings_json(0)["tier"], "T1");
-    assert_eq!(pid::settings_json(5)["tier"], "T2");
-    assert_eq!(pid::settings_json(10)["tier"], "T3");
-    assert!(!pid::LEVELS[0].code_included && pid::LEVELS[10].code_included);
-    assert!(pid::LEVELS[10].example);
-}
-
-// ---- T624: aeon tune ----
+// ---- aeon tune ----
 
 use super::tune;
 
@@ -1154,7 +1125,6 @@ struct Fake {
     calls: Vec<String>,
     usd: Option<f64>,
     fail_on: Option<String>,
-    no_set: Vec<Tier>,
 }
 
 impl Fake {
@@ -1168,7 +1138,6 @@ impl Fake {
             calls: vec![],
             usd: Some(0.01),
             fail_on: None,
-            no_set: vec![],
         }
     }
 }
@@ -1255,7 +1224,22 @@ fn prompt_sweep_plans_every_role_and_keeps_defaults_separate_from_placement() {
     let plan = run_tune(&d, &mut runner, &o);
     let p = &plan["plan"]["calibrations"][0];
     assert_eq!(p["kind"], "prompt_sweep", "{}", plan["plan"]["refused"]);
-    assert_eq!(p["attempts"], (25 + 20 + 24 + 20) * 3 * 16);
+    let tasks: usize = [
+        "calibration-rust",
+        "calibration-t3-py",
+        "role-reviewer",
+        "role-tester",
+        "role-docs",
+    ]
+    .iter()
+    .map(|name| {
+        crate::bench::suite(name).unwrap()["tasks"]
+            .as_array()
+            .unwrap()
+            .len()
+    })
+    .sum();
+    assert_eq!(p["attempts"], tasks * 3 * 16);
     assert_eq!(p["grid"].as_array().unwrap().len(), 16);
     assert_eq!(runner.calls, 0);
     assert!(!d.join(ab::STATE).exists());
@@ -1333,7 +1317,7 @@ fn prompt_sweep_cli_limits_roles_and_requires_approval() {
         serde_json::from_str(&run(&["--prompt-sweep", "--role", "tester"]).unwrap()).unwrap();
     let p = &plan["plan"]["calibrations"][0];
     assert_eq!(p["roles"], json!(["tester"]));
-    assert_eq!(p["attempts"], 32 * 20 * 3);
+    assert_eq!(p["attempts"], 32 * 100 * 3);
     assert!(plan["approval_token"].is_string());
     assert!(run(&["--prompt-sweep", "--approved", "wrong"]).is_err());
     assert!(run(&["--prompt-sweep", "--context-sweep"]).is_err());
@@ -1349,9 +1333,6 @@ impl tune::Runner for Fake {
         }
         let passed = (self.rates[template] * 40.0).round() as usize;
         Ok(tasks_doc(template, passed, 40, self.usd))
-    }
-    fn has_set(&self, tier: Tier) -> bool {
-        !self.no_set.contains(&tier)
     }
 }
 
@@ -1404,7 +1385,7 @@ fn quota(d: &Path, now: chrono::DateTime<chrono::Utc>) {
     }
 }
 
-/// A pass as the owner runs it: a dry run first, then the real pass with
+/// A pass as the user runs it: a dry run first, then the real pass with
 /// the token that plan printed (none needed when nothing calibrates).
 fn approved_run(
     d: &Path,
@@ -1431,7 +1412,7 @@ fn approved_run(
 }
 
 fn tune_events(d: &Path) -> Vec<Value> {
-    ab::read_ledger_from(&fs::read_to_string(d.join(ab::EVENTS)).unwrap_or_default())
+    read_lines(&fs::read_to_string(d.join(ab::EVENTS)).unwrap_or_default())
         .into_iter()
         .filter(|e| e["event"] == "tune")
         .collect()
@@ -1444,12 +1425,14 @@ fn run_tune(d: &Path, f: &mut dyn tune::Runner, o: &tune::Opts) -> Value {
 fn try_tune(d: &Path, f: &mut dyn tune::Runner, o: &tune::Opts) -> io::Result<Value> {
     quota(d, o.now);
     let events = ab::read_ledger(d).unwrap();
-    let records = crate::report::hourly::read_records(d).unwrap_or_default();
+    let records = crate::report::hourly::read_records(d)
+        .unwrap()
+        .unwrap_or_default();
     approved_run(d, &events, &records, f, o)
 }
 
 #[test]
-fn tune_calibrates_from_t3_up_and_sets_tier_template_level_and_gains() {
+fn tune_calibrates_from_t3_up_and_sets_tier_template_and_level() {
     let d = tmp();
     let mut f = Fake::new(1.0, 0.8, 0.3);
     let doc = run_tune(
@@ -1485,9 +1468,6 @@ fn tune_calibrates_from_t3_up_and_sets_tier_template_level_and_gains() {
     assert_eq!(a["tune"]["probation"]["need"], tune::PROBATION_RUNS);
     assert_eq!(a["tune"]["probation"]["limits"]["stall_minutes"], 15);
     assert_eq!(a["tune"]["probation"]["limits"]["cross_repo"], false);
-    // Fixed gains: the PID constants whatever the suite rates.
-    assert_eq!(a["gains"]["m"]["kp"], pid::KP);
-    assert_eq!(a["gains"]["m"]["scale"], 1.0);
     let ev = tune_events(&d);
     assert_eq!(ev.len(), 1);
     assert_eq!(
@@ -1509,7 +1489,6 @@ fn tune_calibrates_from_t3_up_and_sets_tier_template_level_and_gains() {
         st["agents"]["Codex"]["pid"]["m"]["level"],
         tune::START_LEVEL
     );
-    assert_eq!(st["agents"]["Codex"]["gains"]["m"]["scale"], 1.0);
 }
 
 #[test]
@@ -1645,7 +1624,7 @@ fn tune_caps_t3_failures_with_an_alert() {
     assert_eq!(st["agents"]["Claude"]["tune"]["status"], "stuck");
     assert!(st["agents"]["Claude"]["tune"]["probation"].is_null());
     assert_eq!(tune_events(&d).last().unwrap()["action"], "stuck");
-    // No further probations or calibrations until the owner or a new model.
+    // No further probations or calibrations until the user or a new model.
     let calls = f.calls.len();
     let doc = run_tune(
         &d,
@@ -1695,7 +1674,7 @@ fn tune_due_at_reset_before_the_next_probe_is_light_and_runs_once() {
     assert_eq!(f.calls, ["T2-v1", "T1-v1"]);
 }
 
-fn due_at_reset() -> PathBuf {
+fn due_at_reset() -> crate::scratch::Scratch {
     let d = tmp();
     ab::save_state(
         &d,
@@ -1720,7 +1699,7 @@ fn tune_due_tier_change_before_the_next_probe_starts_five_run_probation() {
     assert_eq!(t["probation"]["since"], "2026-12-03T01:00:00Z");
 }
 
-fn due_at(tier: &str) -> PathBuf {
+fn due_at(tier: &str) -> crate::scratch::Scratch {
     let d = tmp();
     ab::save_state(
         &d,
@@ -1816,7 +1795,9 @@ fn tune_due_retunes_the_latest_run_model_across_offsets() {
     let mut f = Fake::new(1.0, 0.2, 0.1);
     let o = opts(None, None, false, "2026-12-03T05:00:00Z");
     quota(&d, o.now);
-    let records = crate::report::hourly::read_records(&d).unwrap_or_default();
+    let records = crate::report::hourly::read_records(&d)
+        .unwrap()
+        .unwrap_or_default();
     let doc = approved_run(&d, &events, &records, &mut f, &o).unwrap();
     assert_eq!(
         doc["retune"],
@@ -1917,7 +1898,7 @@ fn tune_all_due_recalibrates_after_a_quota_reset_and_retunes_on_a_new_model() {
         st["agents"]["Claude"]["tune"]["probation"]["need"],
         tune::PROBATION_RUNS
     );
-    let s = tune::summary(&d);
+    let s = tune::summary(&d).unwrap();
     assert_eq!(s["rows"].as_array().unwrap().len(), 2);
 }
 
@@ -2101,31 +2082,9 @@ fn a_pass_with_too_many_harness_errors_is_void() {
     .unwrap_err();
     assert!(err.to_string().contains("void"), "{err}");
     assert!(ab::load_state(&d).unwrap()["agents"]["Codex"]["tune"].is_null());
-    let recs = ab::read_ledger_from(&fs::read_to_string(d.join(tune::COST_LEDGER)).unwrap());
+    let recs = read_lines(&fs::read_to_string(d.join(tune::COST_LEDGER)).unwrap());
     assert_eq!(recs[1]["attempts"], 60);
     assert_eq!(recs[1]["harness"]["tui"], 60);
-}
-
-#[test]
-fn calibration_noise_cannot_freeze_the_controller() {
-    for best in [
-        vec![(Tier::T3, 0.8), (Tier::T2, 0.8), (Tier::T1, 0.75)],
-        vec![(Tier::T3, 0.9), (Tier::T2, 0.7)],
-        vec![(Tier::T3, 0.5)],
-        vec![],
-    ] {
-        let g = tune::gains(&best);
-        assert_eq!(
-            (
-                g["kp"].as_f64(),
-                g["ki"].as_f64(),
-                g["kd"].as_f64(),
-                g["scale"].as_f64()
-            ),
-            (Some(pid::KP), Some(pid::KI), Some(pid::KD), Some(1.0)),
-            "{best:?}"
-        );
-    }
 }
 
 #[test]
@@ -2137,7 +2096,7 @@ fn calibration_spend_is_written_to_the_ledger_as_orchestration() {
         &mut f,
         &opts(Some("Claude"), Some("m"), false, "2026-12-01T00:00:00Z"),
     );
-    let recs = ab::read_ledger_from(&fs::read_to_string(d.join(tune::COST_LEDGER)).unwrap());
+    let recs = read_lines(&fs::read_to_string(d.join(tune::COST_LEDGER)).unwrap());
     assert_eq!(recs.len(), 2);
     assert_eq!(recs[0]["event"], "task-start");
     let end = &recs[1];
@@ -2183,11 +2142,14 @@ fn tune_real_pass_without_the_owners_token_calls_no_runner() {
     let d = tmp();
     let o = opts(Some("Codex"), Some("m"), false, "2026-12-01T00:00:00Z");
     quota(&d, o.now);
-    let records = crate::report::hourly::read_records(&d).unwrap_or_default();
+    let records = crate::report::hourly::read_records(&d)
+        .unwrap()
+        .unwrap_or_default();
     let mut f = Fake::new(1.0, 1.0, 1.0);
     // No token.
     let err = tune::run_on(&d, &[], &records, &mut f, &o).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    assert!(err.to_string().contains("no approval was given"), "{err}");
     assert!(f.calls.is_empty());
     // A token for a different plan (another agent) does not approve this one.
     let other = opts(Some("Claude"), Some("m"), true, "2026-12-01T00:00:00Z");
@@ -2199,7 +2161,8 @@ fn tune_real_pass_without_the_owners_token_calls_no_runner() {
         approved: Some(&t),
         ..o
     };
-    assert!(tune::run_on(&d, &[], &records, &mut f, &o2).is_err());
+    let err = tune::run_on(&d, &[], &records, &mut f, &o2).unwrap_err();
+    assert!(err.to_string().contains("the plan changed"), "{err}");
     assert!(f.calls.is_empty());
     // The right token, older than 24 h, is refused too.
     let dry = tune::Opts { dry_run: true, ..o };
@@ -2209,7 +2172,8 @@ fn tune_real_pass_without_the_owners_token_calls_no_runner() {
         approved: Some(&old),
         ..o
     };
-    assert!(tune::run_on(&d, &[], &records, &mut f, &o3).is_err());
+    let err = tune::run_on(&d, &[], &records, &mut f, &o3).unwrap_err();
+    assert!(err.to_string().contains("older than 24 h"), "{err}");
     assert!(f.calls.is_empty());
     assert!(!d.join(ab::STATE).exists());
     // The dry run's own token runs it, and the approval is logged.
@@ -2226,9 +2190,14 @@ fn tune_real_pass_without_the_owners_token_calls_no_runner() {
         approved: Some(&tok),
         ..o
     };
+    // A newer usage reading, still under its own limit, changes no plan.
+    let mut records = records;
+    for r in records.iter_mut().filter(|r| r["used_pct"] == 5) {
+        r["used_pct"] = json!(6);
+    }
     tune::run_on(&d, &[], &records, &mut f, &ok).unwrap();
     assert!(!f.calls.is_empty());
-    let ev = ab::read_ledger_from(&fs::read_to_string(d.join(ab::EVENTS)).unwrap());
+    let ev = read_lines(&fs::read_to_string(d.join(ab::EVENTS)).unwrap());
     assert!(
         ev.iter()
             .any(|e| e["event"] == "tune_approved" && e["token"] == tok.as_str())
@@ -2414,7 +2383,7 @@ fn calibration_stops_at_the_spend_cap() {
         run_tune(&d, &mut f, &dry)["rows"][0]["action"],
         "would calibrate"
     );
-    let recs = ab::read_ledger_from(&fs::read_to_string(d.join(tune::COST_LEDGER)).unwrap());
+    let recs = read_lines(&fs::read_to_string(d.join(tune::COST_LEDGER)).unwrap());
     assert!((recs[1]["usd"].as_f64().unwrap() - 1.2).abs() < 1e-9);
     // Unknown cost counts at the per-attempt maximum.
     let d = tmp();
@@ -2445,7 +2414,7 @@ fn spend_is_recorded_when_the_pass_fails() {
     assert_eq!(t["status"], "partial");
     assert_eq!(t["results"][0]["template"], "T3-v1");
     assert_eq!(t["results"][0]["attempts_judged"], 120);
-    let recs = ab::read_ledger_from(&fs::read_to_string(d.join(tune::COST_LEDGER)).unwrap());
+    let recs = read_lines(&fs::read_to_string(d.join(tune::COST_LEDGER)).unwrap());
     assert_eq!(recs.len(), 2);
     assert_eq!(recs[1]["attempts"], 120, "the T3 template's attempts");
     assert!(recs[1]["error"].as_str().unwrap().contains("runner failed"));
@@ -2556,6 +2525,32 @@ fn state_survives_two_concurrent_savers() {
     assert!(leftovers.is_empty());
 }
 
+/// A scanner or a reader may keep the state file open for longer than the
+/// half second that 200 tries took.
+#[cfg(windows)]
+#[test]
+fn a_saver_and_a_reader_wait_for_a_file_held_a_while() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tmp();
+    ab::save_state(&d, &json!({"agents": {}, "n": 1})).unwrap();
+    let hold = |share| {
+        let mut open = fs::OpenOptions::new();
+        let file = open.read(true).share_mode(share).open(d.join(ab::STATE));
+        let file = file.unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            drop(file);
+        })
+    };
+    // Shared for reading alone, so nothing may replace it.
+    let holder = hold(1);
+    ab::save_state(&d, &json!({"agents": {}, "n": 2})).unwrap();
+    holder.join().unwrap();
+    let holder = hold(0);
+    assert_eq!(ab::load_state(&d).unwrap()["n"], 2);
+    holder.join().unwrap();
+}
+
 #[test]
 fn a_broken_state_file_stops_tune_and_is_kept() {
     let d = tmp();
@@ -2576,12 +2571,50 @@ fn a_broken_state_file_stops_tune_and_is_kept() {
         broken,
         "never replaced"
     );
-    let kept = fs::read_dir(&d).unwrap().filter_map(|e| e.ok()).any(|e| {
-        e.file_name()
-            .to_string_lossy()
-            .starts_with("tuning-state.json.broken-")
+    // A reader copies nothing either: the file itself stays.
+    assert!(ab::load_state(&d).is_err());
+    pid::levels(&d);
+    let copies = fs::read_dir(&d).unwrap().flatten();
+    let copies = copies.filter(|e| e.file_name().to_string_lossy().contains(".broken"));
+    assert_eq!(copies.count(), 0);
+}
+
+/// A lock file from hours ago says nothing about its holder.
+#[test]
+fn an_old_lock_file_is_neither_taken_over_nor_removed() {
+    let d = tmp();
+    let first = ab::lock_state(&d).unwrap();
+    let path = d.join(format!("{}.lock", ab::STATE));
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    first.0.set_modified(old).unwrap();
+    let (sent, got) = std::sync::mpsc::channel();
+    let second = std::thread::spawn({
+        let d = d.to_path_buf();
+        move || {
+            let lock = ab::lock_state(&d).unwrap();
+            sent.send(()).unwrap();
+            drop(lock);
+        }
     });
-    assert!(kept);
+    let wait = std::time::Duration::from_millis(150);
+    assert!(got.recv_timeout(wait).is_err(), "two writers at once");
+    drop(first);
+    second.join().unwrap();
+    assert!(path.exists(), "a waiter may hold the file open");
+}
+
+#[test]
+fn a_history_keeps_its_newest_events_and_each_last_level_change() {
+    let mut a = json!({});
+    ab::push_history(&mut a, json!({"event":"prompt_level","model":"m","new":7}));
+    ab::push_history(&mut a, json!({"event":"prompt_level","model":"m","new":8}));
+    for i in 0..60 {
+        ab::push_history(&mut a, json!({"event":"tune","i":i}));
+    }
+    let all = a["history"].as_array().unwrap();
+    assert_eq!(all.len(), 20);
+    assert_eq!(all[0]["new"], 8);
+    assert_eq!((&all[1]["i"], &all[19]["i"]), (&json!(41), &json!(59)));
 }
 
 #[test]
@@ -2652,19 +2685,6 @@ fn a_true_seventy_agent_rarely_climbs() {
 
 #[test]
 fn a_tier_is_reached_only_on_its_own_set() {
-    // Perfect everywhere, but no T2 set: it cannot be placed above T3.
-    let d = tmp();
-    let mut f = Fake::new(1.0, 1.0, 1.0);
-    f.no_set = vec![Tier::T2, Tier::T1];
-    run_tune(
-        &d,
-        &mut f,
-        &opts(Some("Codex"), Some("m"), false, "2026-12-01T00:00:00Z"),
-    );
-    assert_eq!(f.calls, ["T3-v1"]);
-    let t = &ab::load_state(&d).unwrap()["agents"]["Codex"]["tune"];
-    assert_eq!(t["tier"], "T3");
-    assert_eq!(t["results"][1]["outcome"], "no set");
     // 1.0 on T3, 0.0 on T1: below T1.
     let d = tmp();
     let mut f = Fake::new(1.0, 1.0, 0.0);
@@ -2791,9 +2811,6 @@ impl tune::Runner for Lever {
             .collect();
         Ok(json!({"attempts": attempts}))
     }
-    fn has_set(&self, t: Tier) -> bool {
-        self.0.has_set(t)
-    }
 }
 
 #[test]
@@ -2835,94 +2852,7 @@ fn the_effort_sweep_finds_the_cutoffs_and_stores_them() {
     assert_eq!(plan["plan"]["calibrations"][0]["effort_sweep_attempts"], 0);
 }
 
-// ---- T646: the tuning loop wired ----
-
-fn pid_gain_row(agent: Value) -> Value {
-    let d = tmp();
-    ab::save_state(&d, &json!({"agents": {"A": agent}})).unwrap();
-    pid_ledger(&d, "A", 0, &[false; 20]);
-    let t = pid::Tune {
-        agent: Some("A"),
-        metric: pid::Metric::Landed,
-        setpoint: 0.7,
-        dry_run: true,
-        now: "2026-12-31T00:00:00Z",
-    };
-    pid::tune_step(&d, &t).unwrap()["rows"][0].take()
-}
-
-#[test]
-fn pid_stored_model_gains_change_next_level() {
-    let gains = json!({"kp": 0.1, "ki": 0.2, "kd": 0.3});
-    let row = pid_gain_row(json!({
-        "tune": {"gains": {"m": gains}},
-        "gains": {"m": pid::Gains::default().to_json()}
-    }));
-    assert_eq!(row["level"], 8);
-    assert_eq!(row["gains"], gains);
-    assert!(row.get("warning").is_none());
-}
-
-#[test]
-fn pid_missing_model_gains_keep_default_step() {
-    let row = pid_gain_row(json!({"tune": {"gains": {"other": {"kp": 0, "ki": 0, "kd": 0}}}}));
-    assert_eq!(row["level"], 9);
-    assert_eq!(row["gains"], pid::Gains::default().to_json());
-    assert!(row.get("warning").is_none());
-}
-
-#[test]
-fn pid_malformed_model_gains_warn_and_use_all_defaults() {
-    for bad in [
-        Value::Null,
-        json!({"kp": 0, "ki": 0}),
-        json!({"kp": 0, "ki": "bad", "kd": 0}),
-        json!({"kp": -1, "ki": 0, "kd": 0}),
-    ] {
-        let row = pid_gain_row(json!({
-            "tune": {"gains": {"m": bad}},
-            "gains": {"m": {"kp": 0, "ki": 0, "kd": 0}}
-        }));
-        assert_eq!(row["level"], 9);
-        assert_eq!(row["gains"], pid::Gains::default().to_json());
-        assert!(row["warning"].as_str().unwrap().contains("tune.gains.m"));
-    }
-}
-
-#[test]
-fn tune_step_uses_the_gains_tune_stored_and_falls_back_to_the_constants() {
-    let t = pid::Tune {
-        agent: Some("A"),
-        metric: pid::Metric::Landed,
-        setpoint: 0.7,
-        dry_run: false,
-        now: "2026-12-31T00:00:00Z",
-    };
-    // Zero gains (as `aeon tune` would store them): no push, the level holds.
-    let d = tmp();
-    ab::save_state(
-        &d,
-        &json!({"agents": {"A": {"gains": {"m": {"kp": 0.0, "ki": 0.0, "kd": 0.0}}}}}),
-    )
-    .unwrap();
-    pid_ledger(&d, "A", 0, &[false; 20]);
-    let doc = pid::tune_step(&d, &t).unwrap();
-    assert_eq!(doc["rows"][0]["action"], "held", "{doc}");
-    assert_eq!(doc["rows"][0]["gains"]["kp"], 0.0);
-    // Another model's gains do not apply; a missing field is the constant.
-    let d = tmp();
-    ab::save_state(
-        &d,
-        &json!({"agents": {"A": {"gains": {"other": {"kp": 0.0, "ki": 0.0, "kd": 0.0}}}}}),
-    )
-    .unwrap();
-    pid_ledger(&d, "A", 0, &[false; 20]);
-    let doc = pid::tune_step(&d, &t).unwrap();
-    assert_eq!(doc["rows"][0]["action"], "changed", "{doc}");
-    assert_eq!(doc["rows"][0]["gains"]["kp"], pid::KP);
-    let g = pid::Gains::from_json(&json!({"kp": 1.5}));
-    assert_eq!((g.kp, g.ki, g.kd), (1.5, pid::KI, pid::KD));
-}
+// ---- the tuning loop wired ----
 
 fn select_env(d: &Path) -> String {
     let args = ["select", "--agent", "A", "--model", "m", "--env", "--root"]
@@ -3066,9 +2996,6 @@ impl tune::Runner for Budgeted {
     }
     fn set_budget(&mut self, usd: Option<f64>) {
         self.1.push(usd);
-    }
-    fn has_set(&self, t: Tier) -> bool {
-        self.0.has_set(t)
     }
 }
 
@@ -3242,7 +3169,8 @@ impl tune::Runner for CtxLever {
                        "usd": usd, "tokens": 1000, "context": s.spec()})
             })
             .collect();
-        Ok(json!({"attempts": attempts, "harness": {"context": s.spec()}}))
+        Ok(json!({"attempts": attempts,
+                  "batches": [{"attempts": attempts, "harness": {"context": s.spec()}}]}))
     }
 }
 
@@ -3514,7 +3442,7 @@ fn stopped_recalibration_keeps_the_placement_and_charges_only_new_attempts() {
     assert_eq!(t["last_partial"]["reason"], "agent timeout");
     assert_eq!(t["measurements"][0]["attempts"][0]["run_id"], "a");
     assert_eq!(t["measurements"][1]["attempts"][0]["harness"], "timeout");
-    let recs = ab::read_ledger_from(&fs::read_to_string(root.join(tune::COST_LEDGER)).unwrap());
+    let recs = read_lines(&fs::read_to_string(root.join(tune::COST_LEDGER)).unwrap());
     assert_eq!(recs[1]["attempts"], 1);
     assert_eq!(recs[1]["usd"], 0.1);
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Public CLI vocabulary shared by the parser and Zeta/zsh.
+//! Public CLI vocabulary shared by the parser and zsh.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -7,28 +7,100 @@ use std::fmt::Write;
 
 pub const USAGE: &str = "\
 Aeon\n\naeon [top]
+aeon top --refresh 100ms..10s
+aeon top --look|--classic
+aeon help [COMMAND [ACTION]]
 aeon --version
+aeon setup|--setup [--check [--json]]
+aeon install [--to DIR] [--replace]
 aeon --installed [--json]
 aeon deep status|start|stop
 aeon completions zsh
-aeon bench run --mode benchmark --agent NAME [--model NAME] [--provider NAME] [--suite core|calibration|calibration-rust] [--template ID] [--trials N] [--timeout S] [--root DIR] [--resume DIR] [--effort low|medium|high] [--price IN,OUT] [--pace RPM] [--model-settings FILE] [--max-usd D] [--log off|error|warn|info|debug|trace] [-- COMMAND [ARGS...]]
-aeon bench import RESULT-DIR [--root DIR] [--json]
+aeon bench run --mode benchmark --agent NAME [--model NAME] [--provider NAME] [--suite core|calibration|calibration-rust] [--book DIR] [--template ID] [--trials 1..10] [--context SPEC] [--trial-index N] [--timeout S] [--root DIR] [--resume DIR] [--effort low|medium|high] [--price IN,OUT] [--answer-limit TOKENS] [--pace RPM] [--model-settings FILE] [--max-usd D] [--log off|error|warn|info|debug|trace] [-- COMMAND [ARGS...]]
+aeon bench rate --mode benchmark --agent NAME [--model NAME] [--effort low|medium|high] [--role coder|reviewer|tester|ui-docs] [--minutes N] [--parallel N] [--max-usd D] [--seed S] [--json]
+aeon rating [--agent NAME] [--role R] [--history] [--host ID|--by-host] [--json]
+aeon bench import RESULT-DIR [--book DIR] [--root DIR] [--json]
 aeon bench report --json [--root DIR]
 aeon bench failures [--root DIR] [--ledger FILE|DIR] [--json]
 aeon bench schedule --json --roster FILE [--root DIR]
-aeon bench verify --suite NAME
-aeon run --agent NAME --task ID::PROJECT --run-id ID --log DIR [--prompt FILE] [--accept COMMAND] [--role code|review] [--size small|medium|large] [--timeout SECS] [--error-pattern TEXT]... -- COMMAND [ARGS...]
-aeon run --a2a FILE|- [--agent NAME] [--run-id ID] [--log DIR] [--prompt FILE] [--accept COMMAND] [--role code|review] [--size small|medium|large] [--timeout SECS] [--error-pattern TEXT]... [-- COMMAND [ARGS...]]
+aeon bench verify --suite NAME [--book DIR]
+aeon bench book add --from FILE.jsonl --out DIR
+aeon bench book pilot RESULTS
+aeon bench book import --cache DIR [--out DIR] [--plan FILE]
+aeon bench book difficulty [--root DIR] [--out DIR] [--work-db FILE]
+aeon run --agent NAME --task ID::PROJECT --run-id ID --log DIR [--title TEXT] [--prompt FILE] [--accept COMMAND] [--role code|review] [--size small|medium|large] [--orchestrator NAME [--for PERSON]] [--timeout SECS] [--error-pattern TEXT]... -- COMMAND [ARGS...]
+aeon run --a2a FILE|- [--agent NAME] [--run-id ID] [--log DIR] [--title TEXT] [--prompt FILE] [--accept COMMAND] [--role code|review] [--size small|medium|large] [--orchestrator NAME [--for PERSON]] [--timeout SECS] [--error-pattern TEXT]... [-- COMMAND [ARGS...]]
 aeon run --summary DIR [--error-pattern TEXT]...
-aeon event EVENT --task ID::PROJECT [--subject S] [--repo R] [--outcome success|failure|cancel|error] [--reason rejected|superseded] [--agent A] [--model M] [--effort E] [--run-id ID] [--commit SHA] [--added N] [--removed N] [--test-lines N] [--code-lines N] [--cost USD]
+aeon run --explain RUN-ID [--root DIR] [--json]
+aeon log --scrub RUN-ID|--all [--yes] [--root DIR] [--json]
+aeon validate RUN-ID... [--reason TEXT] [--by NAME] [--root DIR] [--json]
+aeon dispute RUN-ID --reason TEXT [--evidence TEXT] [--by NAME] [--root DIR] [--json]
+aeon dispute RUN-ID --settle valid|invalid --reason TEXT [--fault setup|provider|record] [--root DIR] [--json]
+aeon dispute --list [--root DIR] [--json]
+aeon identity create NAME --kind person|orchestrator|machine [--model MODEL] [--keep chip|software] [--passphrase] [--recovery FILE] [--root DIR] [--json]
+aeon identity create NAME --kind person|orchestrator|machine --keep own --public-key FILE [--model MODEL] [--root DIR] [--json]
+aeon identity add NAME --public-key FILE [--kind person|orchestrator|machine] [--model MODEL] [--root DIR] [--json]
+aeon identity list [--root DIR] [--json]
+aeon identity vouch NAME [--root DIR] [--json]
+aeon identity retire NAME [--reason TEXT] [--root DIR] [--json]
+aeon identity rotate NAME [--public-key FILE] [--model MODEL] [--keep chip|software] [--passphrase] [--root DIR] [--json]
+aeon identity recovery --file FILE [--root DIR] [--json]
+aeon identity recover --file FILE [--public-key FILE] [--keep chip|software] [--passphrase] [--root DIR] [--json]
+aeon identity require on|off [--root DIR] [--json]
+aeon identity lookup FINGERPRINT|PART [--root DIR] [--json]
+aeon identity lookup --key FILE [--root DIR] [--json]
+aeon identity lookup FINGERPRINT --online [--source NAME] [--save NAME] [--root DIR] [--json]
+aeon identity source add NAME URL [--kind ssh|pgp] [--root DIR] [--json]
+aeon identity source list [--root DIR] [--json]
+aeon identity source remove NAME [--root DIR] [--json]
+aeon identity keyring attach FILE [--name NAME] [--root DIR] [--json]
+aeon identity keyring list [--root DIR] [--json]
+aeon identity keyring detach NAME [--root DIR] [--json]
+aeon host list [--root DIR] [--json]
+aeon host show [ID] [--root DIR] [--json]
+aeon host name ID [--same] [--root DIR] [--json]
+aeon host claims-earlier [--root DIR] [--json]
+aeon host import FILE [--root DIR] [--json]
+aeon doctor [--json]
+aeon config get NAME
+aeon config set NAME VALUE
+aeon config unset NAME
+aeon config list [--json]
+aeon config path
+aeon strike|invalidate RUN-ID... --reason TEXT [--fault setup|provider|record] [--include-landed] [--by NAME] [--evidence TEXT] [--fix TEXT] [--root DIR] [--json]
+aeon strike|invalidate --undo RUN-ID...|BATCH [--root DIR] [--json]
+aeon strike|invalidate --list [BATCH] [--root DIR] [--json]
+aeon strike|invalidate --where [--agent NAME] [--model MODEL] [--effort LEVEL] [--task ID] [--since DATE] [--until DATE] [--cause CAUSE] [--match TEXT] --reason TEXT [--fault setup|provider|record] [--include-landed] [--by NAME] [--evidence TEXT] [--fix TEXT] [--yes] [--root DIR] [--json]
+aeon flag RUN-ID... --reason TEXT --by NAME [--fault setup|provider|record] [--evidence TEXT] [--fix TEXT] [--root DIR] [--json]
+aeon flag --where [--agent NAME] [--model MODEL] [--effort LEVEL] [--task ID] [--since DATE] [--until DATE] [--cause CAUSE] [--match TEXT] --reason TEXT --by NAME [--fault setup|provider|record] [--evidence TEXT] [--fix TEXT] [--yes] [--include-landed] [--root DIR] [--json]
+aeon flag --accept ID | --refuse ID | --list [--by NAME] [--root DIR] [--json]
+aeon event EVENT --task ID::PROJECT [--subject S] [--repo R] [--outcome success|failure|cancel|error] [--reason rejected|superseded] [--agent A] [--model M] [--effort E] [--run-id ID] [--title TEXT] [--reviewer NAME] [--at TIME] [--commit SHA] [--added N] [--removed N] [--test-lines N] [--code-lines N] [--cost USD]
 aeon dispatch --agent NAME --task ID::PROJECT --brief PATH --base REF [--dry-run]
 aeon card
 aeon scan [--root DIR]
+aeon tools [--root DIR] [--json]
+aeon tools name TOOL NICKNAME [--root DIR] [--json]
+aeon tools name TOOL --clear [--root DIR] [--json]
+aeon tools pair SYSTEM-ACCOUNT [--root DIR] [--json]
+aeon tools unpair SYSTEM-ACCOUNT [--root DIR] [--json]
 aeon protocols
 aeon runs|watch --json [--root DIR] [--policy FILE]
 aeon stop RUN-ID [--root DIR]
 aeon signal RUN-ID TERM|INT|HUP|QUIT|KILL|USR1|USR2|STOP|TSTP|CONT [--root DIR]
+aeon freeze RUN-ID|TASK [--root DIR]
+aeon pause [DURATION] [--agent NAME | --task ID | RUN-ID] [--json]
+aeon resume [--agent NAME | --task ID | RUN-ID] [--json]
+aeon resume RUN-ID|TASK --root DIR
+aeon halt RUN-ID|TASK [--root DIR]
+aeon priority RUN-ID|TASK high|normal|low|idle [--root DIR]
+aeon slow RUN-ID|TASK [--cpu PERCENT] [--root DIR]
+aeon slow --off RUN-ID|TASK [--root DIR]
 aeon quota [--json]
+aeon target [--json] [--root DIR]
+aeon target AGENT [PERCENT] --by WHEN --why TEXT [--root DIR] [--json]
+aeon target AGENT --clear --why TEXT [--root DIR] [--json]
+aeon sign [FILE|-] [--as NAME] [--for TIME] [--ledger ID] [--root DIR]
+aeon apply [FILE|-] [--dry-run] [--root DIR] [--json]
 aeon ledger --json FILE
 aeon ledger build [--root DIR]
 aeon ledger survival [--root DIR] [--repo DIR]... [--budget SECS]
@@ -37,22 +109,34 @@ aeon ledger nightly [--root DIR] [--repo DIR]... [--repos-under DIR]... [--budge
 aeon ledger cost --json [--root DIR]
 aeon ledger report [--json] [--root DIR]
 aeon report list
-aeon report NAME [json|--json|text|build] [--root DIR] [--day YYYY-MM-DD]
-aeon report agent --agent NAME [json|--json|build] [--root DIR] [--day YYYY-MM-DD]
+aeon report NAME [json|--json|text|build] [--root DIR] [--day YYYY-MM-DD] [--host ID|--by-host]
+aeon report agent --agent NAME [json|--json|build] [--root DIR] [--day YYYY-MM-DD] [--host ID|--by-host]
 aeon ledger archive [--root DIR] [--older-than DAYS] [--dry-run]
 aeon ledger archive --extract LOG-PATH [--root DIR]
+aeon ledger verify [--json] [--root DIR] [--head NUMBER:HASH] [--anchors FILE|-]...
+aeon ledger head [--json] [--root DIR]
+aeon ledger anchor add NAME FILE [--every 10m|1h|1d] [--root DIR]
+aeon ledger anchor list [--json] [--root DIR]
+aeon ledger anchor remove NAME [--root DIR]
+aeon ledger anchor now [NAME] [--root DIR]
+aeon ledger anchor print [--root DIR]
 aeon sessions --agent <codex|claude|grok|deepseek|gemini-ag|gemini-cli> --json [--since RFC3339]
 aeon export --brief FILE [--day YYYY-MM-DD]
 aeon history --json [--days N]
+aeon machine [--json]
+aeon machine record [--minutes N] [--json]
+aeon machine on|off
 aeon market refresh [--root DIR] [--date YYYY-MM-DD] [--saved DIR] [--offline]
 aeon market basket --json [--root DIR]
 aeon market show --json [--root DIR]
 aeon record probe --agent A --window W --used-pct N --resets-at T [--at T] [--root DIR]
+aeon record statusline [--root DIR]
 aeon record balance --agent A --usd-remaining N [--note TEXT] [--at T] [--root DIR]
 aeon record event JSON [--root DIR]
+aeon record created --run-id ID --orchestrator NAME [--for PERSON] [--task T] [--agent A] [--model M] [--root DIR]
 aeon record instance --agent A --client C [--host subscription|openrouter] [--model M [--effort E] [--runs N]] [--first-seen T] [--last-seen T] [--root DIR]
 aeon record file NAME PATH [--root DIR]
-aeon profile [--agent X] [--root DIR] [--routing FILE] [--brief FILE] --json
+aeon profile [--agent X] [--root DIR] [--host ID|--by-host] [--routing FILE] [--brief FILE] --json
 aeon queue tag TASK [--kind K] [--scope S] [--context C] [--checkable X] [--root DIR]
 aeon queue list [--agent X] [--root DIR] --json
 aeon prompt compile TASK [--tier T1|T2|T3] [--level 0-10] [--template ID] [--repo DIR] [--root DIR] [--json]
@@ -65,224 +149,146 @@ aeon tune --agent X [--model M] [--setpoint V] [--dry-run | --mode benchmark --a
 aeon tune --all --due [--setpoint V] [--dry-run | --mode benchmark --approved TOKEN] [--max-usd D] [--effort-sweep] [--log LEVEL] [--root DIR] [--json]
 aeon mcp [--root DIR]
 aeon agents list [--json] [--root DIR]
-aeon agents add NAME --host subscription|openrouter|local [--cli C] [--model M]... [--pair MODEL=E1,E2]... [--default M] [--effort E] [--root DIR]
-aeon agents set NAME [--host H] [--cli C] [--model M]... [--pair MODEL=E1,E2]... [--default M] [--effort E] [--root DIR]
+aeon agents add NAME --host subscription|openrouter|local [--cli C] [--model M]... [--pair MODEL=E1,E2]... [--default M] [--effort E] [--retired yes|no] [--root DIR]
+aeon agents set NAME [--host H] [--cli C] [--model M]... [--pair MODEL=E1,E2]... [--default M] [--effort E] [--retired yes|no] [--root DIR]
 aeon agents remove NAME [--root DIR]
 aeon agents import FILE [--root DIR]";
 
+/// A command with the options of all its lines in the help.
 pub(super) struct Command {
     pub(super) name: &'static str,
+    /// Empty where the command has none.
     pub(super) action: &'static str,
-    values: &'static str,
-    switches: &'static str,
+    values: Vec<&'static str>,
+    switches: Vec<&'static str>,
 }
 
 impl Command {
-    fn report(action: &'static str) -> Self {
-        Self {
-            name: "report",
-            action,
-            values: if action == "agent" {
-                "--agent --root --day"
-            } else {
-                "--root --day"
-            },
-            switches: "--json",
-        }
-    }
-
     pub(super) fn flags(&self) -> impl Iterator<Item = &'static str> {
-        self.values
-            .split_whitespace()
-            .chain(self.switches.split_whitespace())
+        self.values.iter().chain(&self.switches).copied()
     }
 }
 
+/// The options in a line of the help, and whether a value follows. It does in
+/// `--x WORD`; a run is a word of its own, so none does in `--undo RUN-ID`.
+fn options(line: &'static str) -> Vec<(&'static str, bool)> {
+    let mut found = Vec::new();
+    let mut words = line.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        if word.trim_start_matches('[') == "--" {
+            found.push(("--", false));
+            break;
+        }
+        let next = words.peek().copied().unwrap_or("[");
+        let value = !next.starts_with(['[', '-', '|']) && !next.starts_with("RUN-ID");
+        let parts = word.split('|').map(|w| w.trim_matches(['[', ']', '.']));
+        found.extend(parts.filter(|w| w.starts_with("--")).map(|w| (w, value)));
+    }
+    found
+}
+
+/// Every command of the help: the parser and zsh know no other.
 pub(super) fn commands() -> Vec<Command> {
-    let cmd = |name, action, values, switches| Command {
-        name,
-        action,
-        values,
-        switches,
-    };
-    let mut rows = vec![
-        cmd("-h", "", "", ""),
-        cmd("--help", "", "", ""),
-        cmd("--version", "", "", ""),
-        cmd("--installed", "", "", "--json"),
-        cmd("top", "", "", ""),
-        cmd("completions", "zsh", "", ""),
-        cmd("deep", "status", "", ""),
-        cmd("deep", "start", "", ""),
-        cmd("deep", "stop", "", ""),
-        cmd(
-            "bench",
-            "run",
-            "--mode --agent --model --provider --suite --template --trials --timeout --root --resume --effort --price --pace --model-settings --max-usd --log",
-            "--",
-        ),
-        cmd("bench", "import", "--root", "--json"),
-        cmd("bench", "report", "--root", "--json"),
-        cmd("bench", "failures", "--root --ledger", "--json"),
-        cmd("bench", "schedule", "--root --roster", "--json"),
-        cmd("bench", "verify", "--suite", ""),
-        cmd(
-            "run",
-            "",
-            "--agent --task --run-id --log --prompt --accept --role --size --timeout --error-pattern --summary --a2a",
-            "--",
-        ),
-        cmd("runs", "", "--root --policy", "--json"),
-        cmd("watch", "", "--root --policy", "--json"),
-        cmd("stop", "", "--root", ""),
-        cmd("signal", "", "--root", ""),
-        cmd("quota", "", "", "--json"),
-        cmd("agents", "list", "--root", "--json"),
-        cmd(
-            "agents",
-            "add",
-            "--root --host --cli --model --pair --default --effort",
-            "",
-        ),
-        cmd(
-            "agents",
-            "set",
-            "--root --host --cli --model --pair --default --effort",
-            "",
-        ),
-        cmd("agents", "remove", "--root", ""),
-        cmd("agents", "import", "--root", ""),
-        cmd("ledger", "", "--json", ""),
-        cmd("ledger", "build", "--root", ""),
-        cmd("ledger", "survival", "--root --repo --budget", ""),
-        cmd("ledger", "audit", "--root --prev --out", ""),
-        cmd(
-            "ledger",
-            "nightly",
-            "--root --repo --repos-under --budget --older-than",
-            "",
-        ),
-        cmd("ledger", "cost", "--root", "--json"),
-        cmd("ledger", "report", "--root", "--json"),
-        cmd(
-            "ledger",
-            "archive",
-            "--root --older-than --extract",
-            "--dry-run",
-        ),
-        cmd("report", "list", "", ""),
-        cmd("sessions", "", "--agent --since", "--json"),
-        cmd("export", "", "--brief --day", ""),
-        cmd("history", "", "--days", "--json"),
-        cmd("market", "refresh", "--root --date --saved", "--offline"),
-        cmd("market", "basket", "--root", "--json"),
-        cmd("market", "show", "--root", "--json"),
-        cmd(
-            "record",
-            "probe",
-            "--root --agent --window --used-pct --resets-at --at",
-            "",
-        ),
-        cmd(
-            "record",
-            "balance",
-            "--root --agent --usd-remaining --note --at",
-            "",
-        ),
-        cmd("record", "event", "--root", ""),
-        cmd(
-            "record",
-            "instance",
-            "--root --agent --client --host --model --effort --first-seen --last-seen --runs",
-            "",
-        ),
-        cmd("record", "file", "--root", ""),
-        cmd("profile", "", "--agent --root --routing --brief", "--json"),
-        cmd(
-            "queue",
-            "tag",
-            "--kind --scope --context --checkable --root",
-            "",
-        ),
-        cmd("queue", "list", "--agent --root", "--json"),
-        cmd(
-            "prompt",
-            "compile",
-            "--tier --level --template --repo --root",
-            "--json",
-        ),
-        cmd("prompt", "ab", "--agent --root", "--json"),
-        cmd(
-            "prompt",
-            "set",
-            "--agent --model --template --level --root",
-            "--clear",
-        ),
-        cmd(
-            "prompt",
-            "select",
-            "--agent --model --task --run-id --prompt-out --repo --root",
-            "--env --json",
-        ),
-        cmd(
-            "prompt",
-            "tune-step",
-            "--agent --metric --setpoint --root",
-            "--dry-run --json",
-        ),
-        cmd(
-            "tune",
-            "",
-            "--mode --agent --model --setpoint --root --approved --max-usd --pace --role --log",
-            "--all --due --dry-run --effort-sweep --context-sweep --prompt-sweep --ignore-off --json",
-        ),
-        cmd("tune", "show", "--agent --root", "--json"),
-        cmd("mcp", "", "--root", ""),
-        cmd(
-            "event",
-            "",
-            "--task --subject --repo --outcome --reason --agent --model --effort --run-id --commit --added --removed --test-lines --code-lines --cost",
-            "",
-        ),
-        cmd("dispatch", "", "--agent --task --brief --base", "--dry-run"),
-        cmd("card", "", "", ""),
-        cmd("scan", "", "--root", ""),
-        cmd("protocols", "", "", ""),
-    ];
-    for report in aeon::report::registry() {
-        rows.push(Command::report(report.name()));
+    let mut rows: Vec<Command> = Vec::new();
+    let reports: Vec<_> = aeon::report::registry().iter().map(|r| r.name()).collect();
+    let lines = USAGE.lines().filter_map(|l| l.strip_prefix("aeon "));
+    for line in ["-h", "--help"].into_iter().chain(lines) {
+        let (names, rest) = line.split_once(' ').unwrap_or((line, ""));
+        let actions = match rest.split(' ').next().unwrap_or_default() {
+            "NAME" => reports.clone(),
+            word if word.starts_with(|c: char| c.is_ascii_lowercase()) => word.split('|').collect(),
+            _ => vec![""],
+        };
+        for name in names.trim_matches(['[', ']']).split('|') {
+            for &action in &actions {
+                let known = rows
+                    .iter()
+                    .position(|c| (c.name, c.action) == (name, action));
+                let at = known.unwrap_or_else(|| {
+                    rows.push(Command {
+                        name,
+                        action,
+                        values: Vec::new(),
+                        switches: Vec::new(),
+                    });
+                    rows.len() - 1
+                });
+                for (flag, value) in options(rest) {
+                    let list = match value {
+                        true => &mut rows[at].values,
+                        false => &mut rows[at].switches,
+                    };
+                    if !list.contains(&flag) {
+                        list.push(flag);
+                    }
+                }
+            }
+        }
     }
     rows
 }
 
-// Leave required arguments, types and combinations to each command's parser.
-// Skip option operands verbatim, including non-UTF8 paths and dash-prefixed values.
-pub fn validate(name: &str, args: &[OsString]) -> Result<(), String> {
+/// The words of a command: those that are no option, the options with their
+/// values, and the command after `--`.
+pub type Words = (
+    Vec<OsString>,
+    Vec<(&'static str, Option<OsString>)>,
+    Option<Vec<OsString>>,
+);
+
+fn asks_for_help(word: &OsString) -> bool {
+    word == "--help" || word == "-h"
+}
+
+/// Take the words after the name of a command apart. What a command needs,
+/// and which of its options go together, is for the command to say. A value
+/// is taken as it is, also when it looks like an option.
+pub fn read(name: &str, args: &[OsString]) -> Result<Words, String> {
     let rows = commands();
     let first = args.first().and_then(|a| a.to_str()).unwrap_or_default();
-    let mut choices = rows.iter().filter(|c| c.name == name);
-    // Qualified agent names and unknown reports go through report::parse too.
-    let generic_report = Command::report("NAME");
-    let row = choices
-        .clone()
-        .find(|c| c.action == first)
-        .or_else(|| choices.find(|c| c.action.is_empty()))
-        .or((name == "report").then_some(&generic_report))
-        .ok_or_else(|| format!("unknown command or action: {name} {first}"))?;
-    let mut rest = args.iter().skip(usize::from(!row.action.is_empty()));
+    let of = |action: &str| rows.iter().find(|c| c.name == name && c.action == action);
+    let row = of(first)
+        .or_else(|| of(""))
+        // The report of an agent by its full name.
+        .or_else(|| of("hourly"))
+        .or_else(|| {
+            let help = args.first().is_some_and(asks_for_help);
+            rows.iter().find(|c| c.name == name && help)
+        })
+        .ok_or_else(|| {
+            let known = rows.iter().any(|c| c.name == name);
+            match (known, first) {
+                (true, "") => aeon::WRONG_WORDS.into(),
+                (true, _) => format!("unknown action: {name} {first}"),
+                _ => format!("unknown command: {name}"),
+            }
+        })?;
+    let (mut plain, mut options, mut child) = (Vec::new(), Vec::new(), None);
+    let mut rest = args
+        .iter()
+        .skip(usize::from(row.action == first && !first.is_empty()));
     while let Some(arg) = rest.next() {
-        let Some(flag) = arg.to_str().filter(|s| s.starts_with("--")) else {
-            continue;
-        };
-        if row.values.split_whitespace().any(|v| v == flag) {
-            rest.next();
-        } else if !row.switches.split_whitespace().any(|v| v == flag) {
-            return Err(format!("unexpected option for {name}: {flag}"));
-        } else if flag == "--" {
-            break;
+        let word = arg.to_str().unwrap_or_default();
+        let of = |list: &[&'static str]| list.iter().copied().find(|flag| *flag == word);
+        if let Some(flag) = of(&row.values) {
+            let value = rest.next().filter(|value| *value != "--");
+            let value = value.ok_or_else(|| format!("{flag} needs a value"))?;
+            options.push((flag, Some(value.clone())));
+        } else if asks_for_help(arg) {
+            options.push(("--help", None));
+        } else if let Some(flag) = of(&row.switches) {
+            if flag == "--" {
+                child = Some(rest.cloned().collect());
+                break;
+            }
+            options.push((flag, None));
+        } else if word.starts_with("--") {
+            return Err(format!("unexpected option for {name}: {word}"));
+        } else {
+            plain.push(arg.clone());
         }
     }
-    Ok(())
+    Ok((plain, options, child))
 }
 
 pub fn zsh() -> String {
@@ -334,14 +340,14 @@ pub fn zsh() -> String {
             row.action
         };
         writeln!(out, "    {}\\ {action})", row.name).unwrap();
-        if row.switches == "--" {
+        if row.flags().any(|f| f == "--") {
             out.push_str("      if (( ${words[(i)--]} < CURRENT )); then return 1; fi\n");
         }
         if !row.values.is_empty() {
             writeln!(
                 out,
                 "      case $words[CURRENT-1] in\n        {}) _files; return ;;\n      esac",
-                row.values.replace(' ', "|")
+                row.values.join("|")
             )
             .unwrap();
         }
@@ -351,6 +357,9 @@ pub fn zsh() -> String {
         }
         if row.name == "report" {
             out.push_str(" json text build");
+        }
+        if row.action == "anchor" {
+            out.push_str(" add list remove now print");
         }
         out.push_str(" ;;\n");
     }

@@ -73,14 +73,14 @@ then LiteLLM, so repeated coverage of a model adds no weight.
   layouts are excluded. With no valid comparable price refresh fails
   and preserves prior data.
 
-## Saved benchmark lookups
+## Saved benchmark copies
 
-Like SWE-bench and Aider, `market::terminal_bench::lookup` and
-`market::metr::lookup` read only `benchmarks/<source>/YYYY-MM-DD.json`
-under the state dir. Each UTF-8 JSON copy holds `source`, `url`,
-`fetched_at` (RFC 3339) and `body` (the original text as a string).
-These lookups never fetch or update files and do not affect basket prices.
-Pass the report day, coding.json map and exact model ID. For example,
+`aeon profile` reads the published Terminal-Bench and METR results from
+`benchmarks/<source>/YYYY-MM-DD.json` under the state dir. Each UTF-8 JSON
+copy holds `source`, `url`, `fetched_at` (RFC 3339) and `body` (the original
+text as a string). You save the copies yourself: nothing fetches or updates
+them, and they do not affect basket prices. The newest coding.json says which
+rows belong to a model:
 
 ```json
 {
@@ -107,12 +107,12 @@ Pass the report day, coding.json map and exact model ID. For example,
 Credit for the horizon data goes to METR and Epoch AI, and for the archived
 terminal scores to Terminal-Bench and Epoch AI ([CC-BY](https://epoch.ai/data)).
 Archive URLs use `https://epoch.ai/data/benchmark_data.zip#<member>`.
-Save the extracted CSV text. See the [illustrative copies](../tests/fixtures/market/data/benchmarks/).
+Save the extracted CSV text. See the [illustrative copies](../tests/fixtures/market/benchmarks/).
 
 The reader tries up to 32 copies on or before the report day, newest first
 (16 MiB per copy). It flags malformed layouts and out-of-range scores and
 tries the previous copy. An absent mapping or a valid table without the
-exact version returns n/a, without substituting an older or similar model.
+exact version gives no value, without substituting an older or similar model.
 
 ## Solved-task basket
 
@@ -151,9 +151,11 @@ polyglot leaderboard. Do not use the example mapping for live reports.
 
 Each member's p_i is the daily OpenRouter USD rate for one million tokens
 each way times tokens_per_task / 1,000,000 divided by resolved / 500.
-A missing or zero score, missing token measurement, invalid price or price
-outside 0.1 to 10 times yesterday's excludes that member. The surviving
-weights sum to one. P_std is the sum of weight times p_i. The optional Aider
+A member without a score above zero or without a token measurement is left out
+and listed under `dropped`. A price outside 0.1 to 10 times yesterday's is not
+believed: the member stays at yesterday's price and is listed under
+`held_price`. Without any valid price for a member there is no basket that day.
+The weights of the members that stay sum to one. P_std is the sum of weight times p_i. The optional Aider
 cross-check divides total_cost by test_cases times the second-pass success
 fraction. The basket command reads the current snapshot offline and reports
 an error when no basket was available. The export reads the matching date only.

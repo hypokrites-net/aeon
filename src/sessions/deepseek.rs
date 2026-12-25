@@ -219,7 +219,7 @@ fn tokens(s: &str) -> Option<u64> {
     }
 }
 
-pub(crate) fn parse_turn(text: &str, model: Option<String>) -> Option<Turn> {
+fn parse_turn(text: &str, model: Option<String>) -> Option<Turn> {
     let (counts, price) = text.split_once(" received.")?;
     let (inputs, received) = counts.rsplit_once(", ")?;
     let mut parts = inputs.split(", ");

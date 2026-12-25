@@ -1,539 +1,148 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Read schema-1 logs incrementally. Only the owning wrapper signals processes.
-use super::log::{self, escape};
-use super::policy::{self, Policy, Quotas, Spend};
-use super::watchdog::{self, Limits, ProcessTree, State};
-use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+//! `aeon runs`, `watch`, `stop` and `signal`. Only the `aeon run` that carries
+//! a run signals its processes; it is asked through its object or a file.
+use super::condition::{self, Machine, clock};
+use super::evaluate::{self, Notes, Tail};
+use super::log;
+use super::policy::{Policy, Quotas};
+use super::watchdog::{self, ProcessTree};
+use crate::signals::{Outcome, Signal, Signals};
+use serde_json::json;
+use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
-fn parse_json(line: &str) -> Option<Value> {
-    serde_json::from_str(line).ok()
+#[derive(Debug)]
+pub enum Command {
+    Runs,
+    Watch,
+    Stop(String),
+    /// A control signal to a run: TERM, INT and HUP stop it (object and
+    /// stop file); the others go to its object only.
+    Signal(String, Signal),
 }
 
-type Fields = serde_json::Map<String, Value>;
-fn string<'a>(m: &'a Fields, key: &str) -> Option<&'a str> {
-    if let Value::String(s) = m.get(key)? {
-        Some(s)
-    } else {
-        None
-    }
-}
-fn number(m: &Fields, key: &str) -> Option<u64> {
-    m.get(key)?.as_u64()
-}
-fn strings(v: &Value) -> Option<Vec<String>> {
-    let Value::Array(values) = v else { return None };
-    values
-        .iter()
-        .map(|v| match v {
-            Value::String(s) if !s.is_empty() => Some(s.clone()),
-            _ => None,
+impl Command {
+    /// [`Self::execute`] at a shell: a stop that takes its time says why.
+    pub fn execute_at_shell(&self, root: &Path, config: Option<&Path>) -> io::Result<()> {
+        self.execute_telling(root, config, || {
+            eprintln!(
+                "Aeon: asked to end; what still runs after {} s is ended by force",
+                super::GRACE.as_secs()
+            )
         })
-        .collect()
-}
-
-// Invert schema-1 UTC dates by counting complete years and months since 1970.
-fn millis(ts: &str) -> Option<u64> {
-    if ts.len() != 24 || !ts.is_ascii() {
-        return None;
-    }
-    let part = |a: usize, b: usize| ts[a..b].parse::<u64>().ok();
-    let y = part(0, 4)?;
-    let month = part(5, 7)?.checked_sub(1)?;
-    let d = part(8, 10)?.checked_sub(1)?;
-    let leaps = |n: u64| n / 4 - n / 100 + n / 400;
-    let mut days = y.checked_sub(1970)? * 365 + leaps(y - 1) - leaps(1969);
-    days += *[0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334].get(month as usize)? + d;
-    if month >= 2 {
-        days += leaps(y) - leaps(y - 1)
-    }
-    let ms = (((days * 24 + part(11, 13)?) * 60 + part(14, 16)?) * 60 + part(17, 19)?) * 1000
-        + part(20, 23)?;
-    (log::timestamp(UNIX_EPOCH + Duration::from_millis(ms)) == ts).then_some(ms)
-}
-fn epoch(t: SystemTime) -> u64 {
-    t.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
-}
-
-#[derive(Default)]
-struct Run {
-    id: String,
-    agent: String,
-    task: String,
-    cwd: PathBuf,
-    control: u64,
-    start: u64,
-    last_output: u64,
-    progress: Option<u64>,
-    limits: Limits,
-    reviewed: bool,
-    stalled: bool,
-    ended_at: Option<u64>,
-    duration: Option<u64>,
-    exit: Option<i64>,
-    pids: BTreeSet<u64>,
-    cpu: Option<u64>,
-    peak: Option<u64>,
-    spend: Spend,
-    flags: BTreeSet<&'static str>,
-    patterns: Vec<String>,
-    stop: bool,
-    requested_by: Option<String>,
-    stop_outcome: Option<String>,
-    /// Paused by a control signal (T1483), and the time paused so far.
-    paused: bool,
-    paused_ms: u64,
-}
-
-// Resolve relative components without opening paths supplied by a collector.
-fn inside(root: &Path, path: &Path) -> bool {
-    let mut normalized = PathBuf::new();
-    for component in root.join(path).components() {
-        if component == std::path::Component::ParentDir {
-            if !normalized.pop() {
-                return false;
-            }
-        } else {
-            normalized.push(component)
-        }
-    }
-    normalized.starts_with(root)
-}
-
-impl Run {
-    fn watchdog_end(&mut self, end: &Fields) {
-        // Older wrappers shortened the idle reason to "stall".
-        if string(end, "reason")
-            .is_some_and(|s| s == "stall" || s.starts_with("stalled:") || s.starts_with("looping:"))
-        {
-            self.stalled = true;
-            self.progress = string(end, "last_progress")
-                .and_then(millis)
-                .or(self.progress);
-        }
     }
 
-    fn apply(&mut self, m: &Fields, p: &Policy) {
-        let Some(kind) = string(m, "type") else {
-            return;
-        };
-        let Some(id) = string(m, "run_id") else {
-            return;
-        };
-        if kind == "start" {
-            *self = Self {
-                id: id.into(),
-                agent: string(m, "agent").unwrap_or_default().into(),
-                task: string(m, "task").unwrap_or_default().into(),
-                cwd: string(m, "cwd").unwrap_or_default().into(),
-                control: number(m, "control").unwrap_or_default(),
-                start: string(m, "ts")
-                    .and_then(millis)
-                    .unwrap_or_else(|| epoch(SystemTime::now())),
-                limits: Limits::lookup(
-                    string(m, "role").unwrap_or("code"),
-                    string(m, "size").unwrap_or("medium"),
-                )
-                .unwrap_or_default(),
-                patterns: m
-                    .get("error_patterns")
-                    .and_then(strings)
-                    .unwrap_or_default(),
-                ..Self::default()
-            };
-            if matches!(m.get("probation"), Some(Value::Bool(true))) {
-                self.limits.probation = true;
-                self.flags.insert("review_required");
-            }
-        }
-        if self.id != id {
-            return;
-        }
-        self.spend.apply(kind, m);
-        match kind {
-            "proc_start" => {
-                if let Some(pid) = number(m, "pid") {
-                    self.pids.insert(pid);
-                }
-            }
-            "sample" | "resources" => {
-                if let Some(ms) = number(m, "last_output_ms") {
-                    self.last_output = ms;
-                }
-                if let Some(last) = string(m, "last_progress").and_then(millis) {
-                    self.progress = Some(last);
-                } else if !self.stalled
-                    && number(m, "cpu_ms") > self.cpu
-                    && number(m, "cpu_ms") != Some(0)
-                {
-                    self.progress = string(m, "ts").and_then(millis).or(self.progress);
-                }
-                self.stalled |= string(m, "state") == Some("stalled");
-                self.cpu = number(m, "cpu_ms");
-                self.peak = number(m, "peak_memory");
-            }
-            "stop" => {
-                self.requested_by = string(m, "requested_by").map(String::from);
-                self.stop_outcome = string(m, "outcome").map(String::from);
-                self.stop = self.stop_outcome.as_deref() != Some("already_ended");
-            }
-            "signal" => {
-                if string(m, "outcome") == Some("paused") {
-                    self.paused = true;
-                }
-                if let Some(ms) = number(m, "paused_ms") {
-                    self.paused = false;
-                    self.paused_ms = self.paused_ms.saturating_add(ms);
-                }
-            }
-            "verdict" if string(m, "verdict").is_some() => self.reviewed = true,
-            "end" => {
-                self.paused = false;
-                self.ended_at = string(m, "ts").and_then(millis);
-                self.watchdog_end(m);
-                self.duration = Some(number(m, "duration_ms").unwrap_or_default());
-                self.exit = m.get("exit_code").and_then(Value::as_i64);
-                for key in ["timed_out", "stopped"] {
-                    if matches!(m.get(key), Some(Value::Bool(true))) {
-                        self.flags.insert(key);
-                    }
-                }
-            }
-            "net" if p.no_network_agents.contains(&self.agent) => {
-                self.flags.insert("network");
-            }
-            "file" if string(m, "op") == Some("write") && !self.cwd.as_os_str().is_empty() => {
-                if let Some(path) = string(m, "path")
-                    && !inside(&self.cwd, Path::new(path))
-                {
-                    self.flags.insert("outside_worktree");
-                }
-            }
-            _ => {}
-        }
-        if matches!(kind, "start" | "proc_start") && policy::forbidden(m, &p.forbidden_commands) {
-            self.flags.insert("forbidden_command");
-        }
+    pub fn execute(&self, root: &Path, config: Option<&Path>) -> io::Result<()> {
+        self.execute_telling(root, config, || ())
     }
-    fn elapsed(&self, now: u64) -> u64 {
-        self.duration
-            .unwrap_or_else(|| now.saturating_sub(self.start))
-    }
-    fn evaluate(&mut self, dir: &Path, p: &Policy, now: u64) {
-        let elapsed = self.elapsed(now);
-        self.flags.remove("duration_cap");
-        if p.max_duration_minutes
-            .is_some_and(|n| elapsed > n.saturating_mul(60000))
-        {
-            self.flags.insert("duration_cap");
-        }
-        self.flags.remove("no_output");
-        if let Some(n) = p.idle_minutes
-            && !self.flags.contains("stopped")
-        {
-            let last = ["stdout.log", "stderr.log"]
-                .iter()
-                .filter_map(|name| {
-                    let meta = dir.join(name).symlink_metadata().ok()?;
-                    if !meta.is_file() || meta.len() == 0 {
-                        return None;
-                    }
-                    Some(epoch(meta.modified().ok()?))
-                })
-                .max()
-                .unwrap_or_default()
-                .max(self.start)
-                .max(self.last_output);
-            if self.start.saturating_add(elapsed).saturating_sub(last) >= n.saturating_mul(60000) {
-                self.flags.insert("no_output");
-            }
-        }
-        if self.duration.is_some() && !self.patterns.is_empty() {
-            let regular = ["stdout.log", "stderr.log"].iter().all(|name| {
-                match dir.join(name).symlink_metadata() {
-                    Ok(meta) => meta.is_file(),
-                    Err(e) => e.kind() == io::ErrorKind::NotFound,
-                }
-            });
-            if regular && log::output_is_only_errors(dir, &self.patterns).unwrap_or(false) {
-                self.flags.insert("all_model_calls_failed");
-            }
-            self.patterns.clear();
-        }
-    }
-    fn last(&self) -> u64 {
-        self.progress
-            .unwrap_or(self.start)
-            .max(self.last_output)
-            .max(self.start)
-    }
-    fn state(&self, now: u64) -> State {
-        if self.stalled {
-            return State::Stalled("stalled: recorded");
-        }
-        if let Some(duration) = self.duration {
-            let end = self
-                .ended_at
-                .unwrap_or_else(|| self.start.saturating_add(duration));
-            return State::ended(self.exit, self.reviewed, now.saturating_sub(end));
-        }
-        // Paused time counts against no clock.
-        self.limits.state(
-            self.elapsed(now).saturating_sub(self.paused_ms),
-            self.last()
-                .saturating_sub(self.start)
-                .saturating_sub(self.paused_ms),
-        )
-    }
-    fn state_name(&self, now: u64) -> &'static str {
-        if self.paused && self.duration.is_none() {
-            "paused"
-        } else if self.flags.contains("stopped") && !self.stalled {
-            "stopped"
-        } else {
-            self.state(now).name()
-        }
-    }
-    fn json(&self, now: u64) -> String {
-        let state = self.state_name(now);
-        let stop = match (&self.requested_by, &self.stop_outcome) {
-            (Some(by), Some(outcome)) => format!(
-                ",{},{}",
-                log::field_str("requested_by", by),
-                log::field_str("stop_outcome", outcome)
-            ),
-            _ => String::new(),
-        };
-        let last =
-            log::timestamp(UNIX_EPOCH + Duration::from_millis(self.last().min(253402300799999)));
-        let nullable = |n: Option<u64>| n.map_or("null".into(), |v| v.to_string());
-        let flags = self
-            .flags
-            .iter()
-            .map(|s| escape(s))
-            .collect::<Vec<_>>()
-            .join(",");
-        format!(
-            r#"{{"schema":1,"agent":{},"task":{},"run_id":{},"state":"{state}","elapsed_ms":{},"process_count":{},"cpu_ms":{},"peak_memory":{},"exit_code":{},"flags":[{flags}],"last_progress":"{last}"{stop}}}"#,
-            escape(crate::agent_name(&self.agent)),
-            escape(&self.task),
-            escape(&self.id),
-            self.elapsed(now),
-            self.pids.len(),
-            nullable(self.cpu),
-            nullable(self.peak),
-            self.exit.map_or("null".into(), |v| v.to_string())
-        )
-    }
-}
 
-#[derive(Default)]
-struct Tail {
-    offset: u64,
-    events: usize,
-    created: Option<SystemTime>,
-    skipping: bool,
-    run: Run,
-    emitted: Option<&'static str>,
-    ledger_len: Option<u64>,
-    recorded: BTreeSet<&'static str>,
-}
-
-impl Tail {
-    fn emit(&mut self, now: u64, mut out: impl Write) -> io::Result<()> {
-        let state = self.run.state_name(now);
-        if self.emitted != Some(state) {
-            writeln!(out, "{}", self.run.json(now))?;
-            self.emitted = Some(state);
-        }
-        Ok(())
-    }
-    fn verdict(&mut self, dir: &Path) -> io::Result<()> {
-        // A missing final sample can leave only the ledger identifying a watchdog stop.
-        let missing_stop = self.run.exit == Some(-1) && !self.run.stalled;
-        if !missing_stop && (self.run.exit != Some(0) || self.run.reviewed) {
-            return Ok(());
-        }
-        let path = dir.join("ledger.jsonl");
-        let Ok(meta) = path.symlink_metadata() else {
-            return Ok(());
-        };
-        if !meta.is_file() || meta.len() > 8 * 1024 * 1024 || self.ledger_len == Some(meta.len()) {
-            return Ok(());
-        }
-        let ledger = crate::ledger::read(BufReader::new(File::open(path)?.take(8 * 1024 * 1024)))?;
-        self.ledger_len = Some(meta.len());
-        if let Some(stages) = ledger.runs.get(&self.run.id) {
-            self.run.reviewed |= stages.contains_key("verdict");
-            if missing_stop
-                && let Some(Value::Object(end)) = stages.get("end")
-                && end.get("exit").and_then(Value::as_i64) == Some(-1)
-            {
-                self.run.watchdog_end(end);
-            }
-        }
-        Ok(())
-    }
-    fn poll(
-        &mut self,
-        dir: &Path,
-        p: &Policy,
-        now: u64,
-        stream_changes: bool,
-        out: impl Write,
+    fn execute_telling(
+        &self,
+        root: &Path,
+        config: Option<&Path>,
+        tell: impl Fn(),
     ) -> io::Result<()> {
-        let mut quotas = Quotas::default();
+        let state = crate::store::default_root();
+        match self {
+            Self::Runs => runs(root, &state, config, io::stdout().lock()),
+            Self::Watch => watch(root, &state, config),
+            Self::Stop(id) => signal_run(root, id, Signal::TERM, tell).map(|_| ()),
+            Self::Signal(id, signal) => {
+                if let Some(answer) = signal_run(root, id, *signal, tell)? {
+                    crate::print(&mut io::stdout().lock(), &format!("{id}: {answer}\n"))?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The signals `aeon signal` sends, by name (`SIG` optional).
+pub fn control_signal(name: &str) -> Option<Signal> {
+    crate::signals::by_name(name).filter(|s| super::control::accepted(*s))
+}
+
+/// Where `aeon stop` finds a run when no folder was given: the one the
+/// event log of `state` names for it, else `root`.
+pub fn stop_root(state: &Path, id: &str, root: PathBuf) -> PathBuf {
+    condition::folder(state, id).unwrap_or(root)
+}
+
+/// A single positional run ID accepted by `aeon stop`.
+pub fn valid_stop_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 256 && !id.starts_with("--") && !id.chars().any(char::is_control)
+}
+
+/// `aeon runs --json`: the runs under `root` with their condition, then
+/// the runs elsewhere that the event log of `state` says are in one.
+pub fn runs(root: &Path, state: &Path, config: Option<&Path>, out: impl Write) -> io::Result<()> {
+    runs_on(root, state, config, condition::machine().ok().as_ref(), out)
+}
+
+pub(crate) fn runs_on(
+    root: &Path,
+    state: &Path,
+    config: Option<&Path>,
+    machine: Option<&Machine>,
+    mut out: impl Write,
+) -> io::Result<()> {
+    let p = config.map(Policy::load).transpose()?.unwrap_or_default();
+    let (mut quotas, mut notes) = (Quotas::default(), Notes::default());
+    if p.quota_cap_points.is_some() {
+        quotas.refresh(state)?;
+    }
+    let now = clock();
+    let dirs = evaluate::log_dirs(root, &mut notes)?;
+    let rows = evaluate::rows(dirs, state, machine, &mut notes, |dir| {
+        let mut tail = Tail::default();
+        tail.read(dir, &p)?;
+        let row = tail.row(dir, &p, &quotas, now)?;
+        // Nothing is written outside the folder that was asked about.
+        if let Some(row) = row.as_ref().filter(|_| dir.starts_with(root))
+            && let Err(e) = tail.record(dir, row)
+        {
+            eprintln!("Aeon: {}: {e}", dir.display());
+        }
+        Ok(row)
+    })?;
+    crate::canonical::to_writer(&mut out, &rows)?;
+    writeln!(out)
+}
+
+fn watch(root: &Path, state: &Path, config: Option<&Path>) -> io::Result<()> {
+    let p = config.map(Policy::load).transpose()?.unwrap_or_default();
+    let (mut quotas, mut notes) = (Quotas::default(), Notes::default());
+    let mut tails = BTreeMap::<PathBuf, Tail>::new();
+    let mut out = io::stdout();
+    let mut first = true;
+    loop {
+        let dirs = evaluate::log_dirs(root, &mut notes)?;
         if p.quota_cap_points.is_some() {
-            quotas.refresh(&crate::store::default_root())?;
+            quotas.refresh(state)?;
         }
-        self.poll_with_quotas(dir, p, &quotas, now, stream_changes, out)
-    }
-
-    fn poll_with_quotas(
-        &mut self,
-        dir: &Path,
-        p: &Policy,
-        quotas: &Quotas,
-        now: u64,
-        stream_changes: bool,
-        mut out: impl Write,
-    ) -> io::Result<()> {
-        let file = File::open(dir.join("actions.jsonl"))?;
-        let meta = file.metadata()?;
-        let created = meta.created().ok();
-        if self.created != created || meta.len() < self.offset {
-            *self = Self {
-                created,
-                ..Self::default()
-            };
-        }
-        let mut reader = BufReader::new(file);
-        if self.offset < meta.len() {
-            reader.seek(SeekFrom::Start(self.offset))?;
-        }
-        let mut bytes = Vec::new();
-        while self.offset < meta.len() {
-            bytes.clear();
-            let n = reader
-                .by_ref()
-                .take(log::MAX_LINE as u64 + 1)
-                .read_until(b'\n', &mut bytes)?;
-            let complete = bytes.ends_with(b"\n");
-            if self.skipping || n > log::MAX_LINE {
-                if n == 0 {
-                    break;
+        tails.retain(|dir, _| dirs.contains(dir));
+        for dir in dirs {
+            let tail = tails.entry(dir.clone()).or_default();
+            if let Err(e) = tail.watch(&dir, &p, &quotas, clock(), !first, &mut out) {
+                // Nobody reads it any more.
+                if e.kind() == io::ErrorKind::BrokenPipe {
+                    return Err(e);
                 }
-                if !self.skipping {
-                    eprintln!("Aeon: oversized action skipped");
-                }
-                self.skipping = !complete;
-                self.offset += n as u64;
-                continue;
-            }
-            if !complete {
-                break;
-            }
-            self.offset += n as u64;
-            let Some(Value::Object(m)) = std::str::from_utf8(&bytes).ok().and_then(parse_json)
-            else {
-                eprintln!("Aeon: invalid action skipped");
-                continue;
-            };
-            let m = &m;
-            if number(m, "schema") != Some(1)
-                || string(m, "type").is_none()
-                || string(m, "run_id").is_none()
-            {
-                continue;
-            }
-            self.events += 1;
-            if self.events > 200_000 {
-                return Err(io::Error::other("too many actions"));
-            }
-            if string(m, "type") == Some("start") {
-                self.emitted = None;
-                self.ledger_len = None;
-                self.recorded.clear();
-            }
-            self.run.apply(m, p);
-            if stream_changes && string(m, "type") == Some("end") && self.run.exit == Some(-1) {
-                self.verdict(dir)?;
-            }
-            if stream_changes
-                && matches!(
-                    string(m, "type"),
-                    Some("start" | "sample" | "end" | "verdict")
-                )
-                && !self.run.id.is_empty()
-                && let Some(ts) = string(m, "ts").and_then(millis)
-            {
-                self.emit(ts, &mut out)?;
+                notes.say(&dir, &e);
             }
         }
-        if !self.run.id.is_empty() {
-            self.run.evaluate(dir, p, now);
-            if self.run.spend.exceeded(p) {
-                self.run.flags.insert("spend_cap");
-            }
-            if let Some(cap) = p.quota_cap_points {
-                let exceeded =
-                    quotas.exceeded(&self.run.id, &self.run.agent, self.run.ended_at, cap);
-                if exceeded != self.run.flags.contains("quota_cap") {
-                    self.emitted = None;
-                    if exceeded {
-                        self.run.flags.insert("quota_cap");
-                    } else {
-                        self.run.flags.remove("quota_cap");
-                    }
-                }
-            }
-            if !self.run.flags.is_subset(&self.recorded) {
-                super::policy::record_flags(
-                    dir,
-                    &self.run.id,
-                    &self.run.agent,
-                    &self.run.task,
-                    now,
-                    self.run.flags.difference(&self.recorded).copied(),
-                )?;
-                self.recorded.extend(&self.run.flags);
-            }
-            self.verdict(dir)?;
-            self.emit(now, out)?;
-        }
-        Ok(())
+        first = false;
+        out.flush()?;
+        std::thread::sleep(Duration::from_millis(200));
     }
-}
-
-fn discover(root: &Path) -> io::Result<BTreeSet<PathBuf>> {
-    let mut stack = vec![root.to_owned()];
-    let mut logs = BTreeSet::new();
-    let mut count = 0;
-    while let Some(dir) = stack.pop() {
-        for item in super::policy::read_logs(&dir)? {
-            count += 1;
-            if count > 100_000 {
-                return Err(io::Error::other("too many log entries"));
-            }
-            let item = item?;
-            let ty = item.file_type()?;
-            if ty.is_dir() {
-                stack.push(item.path())
-            } else if ty.is_file() && item.file_name() == "actions.jsonl" {
-                logs.insert(dir.clone());
-            }
-        }
-    }
-    Ok(logs)
 }
 
 pub(super) fn generation() -> u64 {
     SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+        .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos() as u64
 }
@@ -599,6 +208,9 @@ impl<T: ProcessTree> ProcessTree for Tracked<'_, T> {
         self.forced = true;
         Ok(())
     }
+    fn grace(&self) -> Duration {
+        self.tree.grace()
+    }
 }
 
 pub(super) fn shutdown(
@@ -624,30 +236,35 @@ pub(super) fn shutdown(
         } else {
             "graceful"
         };
-        actions.line(
-            "stop",
-            &log::join_fields(&[
-                log::field_str("requested_by", by),
-                log::field_str("outcome", outcome),
-            ]),
-        )?;
+        write_stop(actions, by, outcome)?;
     }
     Ok(!ended)
 }
 
+/// The answer to the one who asked for the stop.
+pub(super) fn write_stop(actions: &mut log::ActionLog, by: &str, outcome: &str) -> io::Result<()> {
+    actions.line(
+        "stop",
+        &log::join_fields(&[
+            log::field_str("requested_by", by),
+            log::field_str("outcome", outcome),
+        ]),
+    )
+}
+
 fn ended(dir: &Path, tail: &Tail) -> io::Result<()> {
-    if tail.run.stop && tail.run.flags.contains("stopped") {
-        return Ok(());
-    }
-    if tail.run.stop_outcome.as_deref() != Some("already_ended") {
+    let outcome = tail.run.stop.as_ref().map(|(_, outcome)| outcome.as_str());
+    if outcome != Some("already_ended") {
+        if outcome.is_some() && tail.run.stopped() {
+            return Ok(());
+        }
         let mut file = File::options()
             .append(true)
             .open(dir.join("actions.jsonl"))?;
-        let meta = file.metadata()?;
-        if meta.created().ok() != tail.created || meta.len() != tail.offset || tail.skipping {
+        if !tail.follow.at_end(file.metadata()?.len()) {
             return Err(io::Error::other("log changed or incomplete"));
         }
-        let event = serde_json::json!({"schema":1,"type":"stop","run_id":tail.run.id,
+        let event = json!({"schema":1,"type":"stop","run_id":tail.run.id,
             "ts":log::timestamp(SystemTime::now()),"requested_by":caller(std::process::id()),
             "outcome":"already_ended"});
         file.write_all(format!("{event}\n").as_bytes())?;
@@ -655,38 +272,48 @@ fn ended(dir: &Path, tail: &Tail) -> io::Result<()> {
     Err(io::Error::other("run already ended"))
 }
 
-/// Sends `signal` to the run's object `aeon-run-<control>` (T1483).
-fn send_control(
-    client: Option<crate::signals::Signals>,
-    control: u64,
-    signal: crate::signals::Signal,
-) -> crate::signals::Outcome {
+/// Sends `signal` to the run's object `aeon-run-<control>`.
+fn send_control(client: Option<Signals>, control: u64, signal: Signal, request: String) -> Outcome {
     let Some(client) = client else {
-        return crate::signals::Outcome::NoSuchTarget;
+        return Outcome::NoSuchTarget;
     };
     let to = crate::signals::SignalTarget::Object(super::control::object_name(control));
     // One request id for every try: the run drops a repeat.
     let options = liminal_net::signals::SendOptions {
-        id: Some(liminal_net::signals::SendOptions::new_id()),
+        id: Some(request),
         value: None,
     };
     client.send_with(&to, signal, &options)
 }
 
+/// The run's answer in words; an error when it did not do it.
+fn in_words(answer: String) -> io::Result<String> {
+    match answer.as_str() {
+        "paused" | "already_paused" | "resumed" | "not_paused" => Ok(answer.replace('_', " ")),
+        _ => Err(io::Error::other(answer)),
+    }
+}
+
+/// How often a stop looks whether the run ended.
+const STOP_LOOK: Duration = Duration::from_millis(50);
+
+/// How long it waits: its `aeon run` ends the tree by force after
+/// [`super::GRACE`], and an agent on Windows seldom ends before.
+const STOP_WAIT: Duration = super::GRACE.saturating_add(Duration::from_secs(5));
+
+/// The run's answer to a pause or a resume; None for the other signals.
 fn stop_run(
     id: &str,
-    signal: crate::signals::Signal,
-    client: impl FnOnce() -> Option<crate::signals::Signals>,
+    signal: Signal,
+    client: impl FnOnce() -> Option<Signals>,
     tails: &mut BTreeMap<PathBuf, Tail>,
     mut pause: impl FnMut(),
-) -> io::Result<()> {
+) -> io::Result<Option<String>> {
     // An archived run may share an ID with the current run.
-    let live = tails
-        .values()
-        .any(|t| t.run.id == id && t.run.duration.is_none());
+    let live = tails.values().any(|t| t.run.duration.is_none());
     let mut matching = tails
         .iter_mut()
-        .filter(|(_, t)| !id.is_empty() && t.run.id == id && (!live || t.run.duration.is_none()));
+        .filter(|(_, t)| !live || t.run.duration.is_none());
     let (dir, tail) = matching
         .next()
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unknown run ID"))?;
@@ -694,37 +321,46 @@ fn stop_run(
         return Err(io::Error::other("ambiguous run ID"));
     }
     if tail.run.duration.is_some() {
-        return ended(dir, tail);
+        return ended(dir, tail).map(|_| None);
     }
     let control = tail.run.control;
     if control == 0 {
         return Err(io::Error::other("wrapper lacks stop support"));
     }
+    let request = liminal_net::signals::SendOptions::new_id();
     if !super::control::is_stop_verb(signal) {
         // No file fallback exists for pause, checkpoint or kill.
-        return match send_control(client(), control, signal) {
-            crate::signals::Outcome::Delivered(_) => Ok(()),
-            crate::signals::Outcome::NoSuchTarget => Err(io::Error::other(
+        return match send_control(client(), control, signal, request.clone()) {
+            Outcome::Delivered(_) if matches!(signal.number(), 18..=20) => {
+                for _ in 0..100 {
+                    pause();
+                    tail.read(dir, &Policy::default())?;
+                    if tail.run.control != control || tail.run.duration.is_some() {
+                        return Err(io::Error::other("run already ended"));
+                    }
+                    if let Some(answer) = tail.run.answers.remove(&request) {
+                        return in_words(answer).map(Some);
+                    }
+                }
+                Err(io::Error::other("its `aeon run` does not answer"))
+            }
+            Outcome::Delivered(_) => Ok(None),
+            Outcome::NoSuchTarget => Err(io::Error::other(
                 "this wrapper has no signal support (only TERM, INT and HUP work, by the stop file)",
             )),
-            crate::signals::Outcome::Refused(why) => Err(io::Error::other(why)),
+            Outcome::Refused(why) => Err(io::Error::other(why)),
         };
     }
     // Both paths: the wrapper ORs its stop sources, so this is idempotent.
-    let _ = send_control(client(), control, signal);
+    let _ = send_control(client(), control, signal, request);
     // Concurrent callers share the wrapper's single acknowledgement.
     let marker = request_path(dir, control);
-    let owned = !tail.run.stop && publish(&marker)?;
-    let until = Instant::now() + Duration::from_secs(5);
+    let owned = tail.run.stop.is_none() && publish(&marker)?;
+    let mut waits = STOP_WAIT.as_millis() / STOP_LOOK.as_millis();
     let result = loop {
         pause();
-        if let Err(err) = tail.poll(
-            dir,
-            &Policy::default(),
-            epoch(SystemTime::now()),
-            false,
-            io::sink(),
-        ) {
+        waits -= 1;
+        if let Err(err) = tail.read(dir, &Policy::default()) {
             break Err(err);
         }
         if tail.run.control != control || tail.run.id != id {
@@ -733,78 +369,111 @@ fn stop_run(
         if tail.run.duration.is_some() {
             break ended(dir, tail);
         }
-        if Instant::now() >= until {
+        if waits == 0 {
             break Err(io::Error::other("stop not acknowledged"));
         }
     };
     if owned {
         fs::remove_file(marker)?;
     }
-    result
+    result.map(|_| None)
 }
 
-#[derive(Debug)]
-pub enum Command {
-    Runs,
-    Watch,
-    Stop(String),
-    /// `aeon signal RUN SIG`: a control signal to the run (T1483).
-    Signal(String, crate::signals::Signal),
-}
-impl Command {
-    pub fn execute(&self, root: &Path, policy: Option<&Path>) -> io::Result<()> {
-        let p = policy.map(Policy::load).transpose()?.unwrap_or_default();
-        let mut tails = BTreeMap::<PathBuf, Tail>::new();
-        let mut quotas = Quotas::default();
-        let mut initial = true;
-        let mut out = io::stdout().lock();
-        loop {
-            let dirs = discover(root)?;
-            if p.quota_cap_points.is_some() {
-                quotas.refresh(&crate::store::default_root())?;
+/// The logs of the run `id` below `root`. One whose first row names another
+/// run is not read on. What cannot be read matters only when the run is not
+/// found.
+fn logs_of(root: &Path, id: &str) -> io::Result<BTreeMap<PathBuf, Tail>> {
+    let p = Policy::default();
+    let mut trouble = None;
+    let mut unread = |dir: &Path, e: io::Error| trouble = Some(format!("{}: {e}", dir.display()));
+    let mut tails = BTreeMap::new();
+    let dirs = evaluate::dirs_with(root, evaluate::LOG, |dir, e| {
+        unread(dir, e);
+        Ok(())
+    })?;
+    for dir in dirs {
+        let mut tail = Tail::default();
+        let first = tail.open(&dir).and_then(|mut log| tail.next(&mut log, &p));
+        match first {
+            Ok(Some(_)) if tail.run.id == id => {
+                tail.read(&dir, &p)?;
+                tails.insert(dir, tail);
             }
-            let now = epoch(SystemTime::now());
-            tails.retain(|dir, _| dirs.contains(dir));
-            for dir in dirs {
-                let tail = tails.entry(dir.clone()).or_default();
-                if !matches!(self, Self::Watch) {
-                    tail.poll_with_quotas(&dir, &p, &quotas, now, false, io::sink())?
-                } else {
-                    tail.poll_with_quotas(&dir, &p, &quotas, now, !initial, &mut out)?
-                }
-            }
-            match self {
-                Self::Runs => {
-                    let rows = tails
-                        .values()
-                        .filter(|t| !t.run.id.is_empty())
-                        .map(|t| t.run.json(now))
-                        .collect::<Vec<_>>();
-                    return writeln!(out, "[{}]", rows.join(","));
-                }
-                Self::Stop(id) | Self::Signal(id, _) => {
-                    let signal = match self {
-                        Self::Signal(_, s) => *s,
-                        _ => crate::signals::Signal::TERM,
-                    };
-                    let client = || crate::signals::client().ok();
-                    return stop_run(id, signal, client, &mut tails, || {
-                        std::thread::sleep(Duration::from_millis(50))
-                    });
-                }
-                Self::Watch => {
-                    initial = false;
-                    out.flush()?;
-                    std::thread::sleep(Duration::from_millis(200));
-                }
-            }
+            Ok(_) => {}
+            Err(e) => unread(&dir, e),
         }
+    }
+    match trouble.filter(|_| tails.is_empty()) {
+        Some(why) => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("unknown run ID, or one whose log cannot be read ({why})"),
+        )),
+        None => Ok(tails),
     }
 }
 
-#[cfg(test)]
-#[path = "replay_tests.rs"]
-mod replay_tests;
+/// Send `signal` to the run `id` that logs below `root`, and wait for its
+/// answer in words. `tell` is called once when a stop has waited for two
+/// seconds.
+pub(crate) fn signal_run(
+    root: &Path,
+    id: &str,
+    signal: Signal,
+    tell: impl Fn(),
+) -> io::Result<Option<String>> {
+    let mut tails = logs_of(root, id)?;
+    if signal == Signal::TERM {
+        // Its `aeon run` cannot stop it any more.
+        if stop_left(&tails, &mut condition::Os::default())?.is_some() {
+            return Ok(None);
+        }
+    }
+    refuse_lost(id, &tails, &condition::machine()?)?;
+    let client = || crate::signals::client().ok();
+    let mut looks = 0;
+    stop_run(id, signal, client, &mut tails, || {
+        looks += 1;
+        if looks == 40 {
+            tell();
+        }
+        std::thread::sleep(STOP_LOOK)
+    })
+}
+
+/// End what is left of the run when its `aeon run` is gone; None when that is
+/// not its condition.
+fn stop_left(
+    tails: &BTreeMap<PathBuf, Tail>,
+    hands: &mut impl condition::Hands,
+) -> io::Result<Option<usize>> {
+    let by = caller(std::process::id());
+    let mut done = None;
+    // An archived run may share its ID; only one with processes is ended.
+    for dir in tails.keys() {
+        let ended = condition::end_tree(dir, hands, &by)?;
+        done = done.or(ended);
+    }
+    Ok(done)
+}
+
+/// An error when nothing carries the run `id` any more, so that no one waits
+/// for an answer. One of its ID that has no end and may live says nothing.
+fn refuse_lost(id: &str, tails: &BTreeMap<PathBuf, Tail>, m: &Machine) -> io::Result<()> {
+    let mut why = None;
+    for (dir, _) in tails.iter().filter(|(_, t)| t.run.duration.is_none()) {
+        match condition::lost(dir, m)? {
+            Some(w) => why = Some(w),
+            None => return Ok(()),
+        }
+    }
+    match why {
+        Some(why) => Err(io::Error::other(format!(
+            "nothing of run {id} is running any more ({why})"
+        ))),
+        None => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -843,160 +512,25 @@ mod tests {
         let policy = dir.join("policy.json");
         fs::write(&policy, r#"{"idle_minutes":1}"#).unwrap();
         let mut output = vec![];
-        crate::run::policy::runs(dir, Some(&policy), &mut output).unwrap();
+        runs_on(dir, dir, Some(&policy), None, &mut output).unwrap();
         let rows: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        let mut tail = Tail::default();
-        tail.poll(dir, &Policy::load(&policy).unwrap(), 0, false, io::sink())
-            .unwrap();
-        let stream: serde_json::Value = serde_json::from_str(&tail.run.json(0)).unwrap();
-        for row in [&rows[0], &stream] {
-            assert_eq!(row["requested_by"], by);
-            assert_eq!(row["stop_outcome"], outcome);
-            if outcome == "already_ended" {
-                assert_ne!(row["state"], "stopped");
-                assert_eq!(row["flags"], serde_json::json!([]));
-            } else {
-                assert_eq!(row["state"], "stopped");
-                assert_eq!(row["flags"], serde_json::json!(["stopped"]));
-            }
-        }
-    }
-
-    #[test]
-    fn weekly_quota_tracks_ledger_changes_without_new_actions() {
-        let root = std::env::temp_dir().join(format!("quota-{}", generation()));
-        let logs = root.join("logs");
-        let dir = logs.join("day/task");
-        fs::create_dir_all(&dir).unwrap();
-        fs::create_dir(crate::store::ledger_dir(&root)).unwrap();
-        let config = root.join("policy.json");
-        fs::write(&config, r#"{"quota_cap_points":2.5,"spend_cap_usd":1.25}"#).unwrap();
-        let p = Policy::load(&config).unwrap();
-        fs::write(
-            dir.join("actions.jsonl"),
-            concat!(
-                "{\"schema\":1,\"type\":\"start\",\"run_id\":\"r\",\"agent\":\"codex\"}\n",
-                "{\"schema\":1,\"type\":\"spend\",\"run_id\":\"r\",\"cost_usd\":1.26}\n"
-            ),
-        )
-        .unwrap();
-        let mut ledger =
-            File::create(crate::store::ledger_dir(&root).join("2026-12-14.jsonl")).unwrap();
-        writeln!(
-            ledger,
-            "{}",
-            serde_json::json!({"event":"start","agent":"Codex","run_id":"r",
-            "ts":"2026-12-18T10:00:00Z","window":"weekly","quota_before_pct":40,
-            "quota_reset":"2026-12-19T00:00:00Z"})
-        )
-        .unwrap();
-        let mut quotas = Quotas::default();
-        let mut tail = Tail::default();
-        for (agent, window, at, used, reset, breach) in [
-            ("Codex", "weekly", "10:01", 42.5, 19, false),
-            ("Other", "weekly", "10:02", 90., 19, false),
-            ("Codex", "5h", "10:03", 99., 19, false),
-            ("Codex", "weekly", "10:05", 42.51, 19, true),
-            ("Codex", "weekly", "10:04", 41., 19, true),
-            // Within a week of start, so only the reset mismatch rules it out.
-            ("Codex", "weekly", "10:06", 50., 20, false),
-            ("Codex", "weekly", "10:07", 50., 26, false),
-        ] {
-            writeln!(
-                ledger,
-                "{}",
-                serde_json::json!({"event":"probe","agent":agent,"window":window,
-                "ts":format!("2026-12-18T{at}:00Z"),"used_pct":used,
-                "resets_at":format!("2026-12-{reset}T00:00:00Z")})
-            )
-            .unwrap();
-            quotas.refresh(&root).unwrap();
-            tail.poll_with_quotas(&dir, &p, &quotas, 0, false, io::sink())
-                .unwrap();
-            assert_eq!(tail.run.flags.contains("quota_cap"), breach, "{at}");
-            assert!(tail.run.flags.contains("spend_cap"));
-            let mut out = Vec::new();
-            policy::runs_in(&logs, &root, Some(&config), &mut out).unwrap();
-            let rows: Value = serde_json::from_slice(&out).unwrap();
-            assert_eq!(rows[0]["flags"], serde_json::json!(tail.run.flags));
-        }
-        drop(ledger);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn the_weekly_cap_also_counts_readings_only_the_database_holds() {
-        let root = std::env::temp_dir().join(format!("quota-db-{}", generation()));
-        fs::create_dir_all(crate::store::ledger_dir(&root)).unwrap();
-        let start = serde_json::json!({"event":"start","agent":"Codex","run_id":"r",
-            "ts":"2026-12-18T10:00:00Z","window":"weekly","quota_before_pct":40,
-            "quota_reset":"2026-12-22T00:00:00Z"});
-        fs::write(crate::store::records_file(&root), format!("{start}\n")).unwrap();
-        let db = rusqlite::Connection::open(crate::store::ledger_db(&root)).unwrap();
-        db.execute_batch(crate::ledger::db::SCHEMA).unwrap();
-        let mut quotas = Quotas::default();
-        quotas.refresh(&root).unwrap();
-        assert!(!quotas.exceeded("r", "Codex", None, 2.5));
-        // `aeon run` stores Codex's week under its position.
-        let blob = "x".repeat(8192);
-        db.execute_batch(&format!(
-            "INSERT INTO quota VALUES('Codex','primary','2026-12-18T10:05:00Z',43,
-             '2026-12-22T00:00:00Z','{blob}')"
-        ))
-        .unwrap();
-        quotas.refresh(&root).unwrap();
-        assert!(quotas.exceeded("r", "Codex", None, 2.5));
-        drop(db);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn policy_flags_survive_repeated_watch_and_runs() {
-        let root = std::env::temp_dir().join(format!("flags-{}", generation()));
-        let dir = root.join("logs/day/task");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("actions.jsonl"), concat!(
-            "{\"schema\":1,\"type\":\"start\",\"run_id\":\"r\",\"agent\":\"offline\",\"task\":\"T1\",\"ts\":\"2026-01-01T00:00:00Z\"}\n",
-            "{\"schema\":1,\"type\":\"net\",\"run_id\":\"r\"}\n"
-        )).unwrap();
-        let config = root.join("policy.json");
-        fs::write(&config, r#"{"no_network_agents":["offline"]}"#).unwrap();
-        let policy = Policy::load(&config).unwrap();
-        let now = millis("2026-01-01T01:00:00.000Z").unwrap();
-        for _ in 0..2 {
-            Tail::default()
-                .poll(&dir, &policy, now, true, io::sink())
-                .unwrap();
-        }
-        let path = dir.join("flags.jsonl");
-        let original = fs::read_to_string(&path).unwrap();
-        super::super::policy::runs(&root, Some(&config), io::sink()).unwrap();
-        assert_eq!(fs::read_to_string(path).unwrap(), original);
-        assert_eq!(original.lines().count(), 1);
-        let flag: serde_json::Value = serde_json::from_str(&original).unwrap();
-        assert_eq!(flag["flag"], "network");
-        assert_eq!(flag["task"], "T1");
-        fs::remove_file(dir.join("actions.jsonl")).unwrap();
-        let summary = crate::ledger::db::build(&root).unwrap();
-        assert_eq!((summary.rows, summary.skips), (1, 0));
-        use crate::report::hourly::{document, parse_time};
-        let doc = document(&root, parse_time("2026-01-02T01:00:00Z").unwrap());
-        assert_eq!(doc["cover"]["flags"], serde_json::json!([flag]));
-        let earlier = document(&root, parse_time("2026-01-01T01:00:00.000Z").unwrap());
-        assert_eq!(earlier["cover"]["flags"], serde_json::json!([]));
-        fs::remove_dir_all(root).unwrap();
+        assert_eq!(rows[0]["requested_by"], by);
+        assert_eq!(rows[0]["stop_outcome"], outcome);
+        let stopped = outcome != "already_ended";
+        assert_eq!(rows[0]["state"] == "stopped", stopped);
+        let flags: &[&str] = if stopped { &["stopped"] } else { &[] };
+        assert_eq!(rows[0]["flags"], json!(flags));
     }
 
     fn check_stop(honours: bool) {
-        let dir = std::env::temp_dir().join(format!("aeon-stop-{honours}-{}", generation()));
+        let dir = crate::scratch::test_dir(&format!("stop-{honours}"));
         let path = dir.join("actions.jsonl");
         let mut actions = log::ActionLog::create(&path, "r").unwrap();
         actions
             .line("start", &log::field_u64("control", 42))
             .unwrap();
         let mut tail = Tail::default();
-        tail.poll(&dir, &Policy::default(), 0, false, io::sink())
-            .unwrap();
+        tail.read(&dir, &Policy::default()).unwrap();
         let mut tails = BTreeMap::from([(dir.clone(), tail)]);
         let mut tree = Tree {
             honours,
@@ -1054,8 +588,7 @@ mod tests {
     /// named when the marker holds a process ID.
     #[test]
     fn a_stop_marker_names_its_sender() {
-        let dir = std::env::temp_dir().join(format!("aeon-marker-{}", generation()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::scratch::test_dir("marker");
         assert_eq!(stop_requester(&dir, 42), None);
         File::create(request_path(&dir, 42)).unwrap();
         assert_eq!(stop_requester(&dir, 42).as_deref(), Some("aeon stop"));
@@ -1067,19 +600,25 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    fn live_run(name: &str) -> (PathBuf, log::ActionLog, BTreeMap<PathBuf, Tail>) {
-        let dir = std::env::temp_dir().join(format!("aeon-{name}-{}", generation()));
+    fn live_run(
+        name: &str,
+    ) -> (
+        crate::scratch::Scratch,
+        log::ActionLog,
+        BTreeMap<PathBuf, Tail>,
+    ) {
+        let dir = crate::scratch::test_dir(name);
         let mut actions = log::ActionLog::create(&dir.join("actions.jsonl"), "r").unwrap();
         actions
             .line("start", &log::field_u64("control", 42))
             .unwrap();
         let mut tail = Tail::default();
-        tail.poll(&dir, &Policy::default(), 0, false, io::sink())
-            .unwrap();
-        (dir.clone(), actions, BTreeMap::from([(dir, tail)]))
+        tail.read(&dir, &Policy::default()).unwrap();
+        let tails = BTreeMap::from([(dir.clone(), tail)]);
+        (dir, actions, tails)
     }
 
-    /// Study test 5: no run object (an old wrapper): a control signal other
+    /// Without a run object (an old wrapper) a control signal other
     /// than a stop fails clearly and writes no marker.
     #[test]
     fn a_control_signal_needs_the_run_object() {
@@ -1143,50 +682,54 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    /// A paused run shows `paused` in `aeon runs`/`watch`, and its pause
-    /// counts against no clock.
+    /// The one who asked gets the run's answer to this request, not one that
+    /// another got.
     #[test]
-    fn a_paused_run_shows_paused() {
-        let (dir, mut actions, mut tails) = live_run("paused");
-        actions
-            .line(
-                "signal",
-                r#""signal":"TSTP","action":"pause","outcome":"paused""#,
-            )
-            .unwrap();
-        let tail = tails.get_mut(&dir).unwrap();
-        tail.poll(&dir, &Policy::default(), 0, false, io::sink())
-            .unwrap();
-        assert!(tail.run.paused);
-        assert_eq!(tail.run.state_name(epoch(SystemTime::now())), "paused");
-        let row: serde_json::Value =
-            serde_json::from_str(&tail.run.json(epoch(SystemTime::now()))).unwrap();
-        assert_eq!(row["state"], "paused");
-        actions
-            .line(
-                "signal",
-                r#""signal":"CONT","action":"resume","outcome":"resumed","paused_ms":5000"#,
-            )
-            .unwrap();
-        tail.poll(&dir, &Policy::default(), 0, false, io::sink())
-            .unwrap();
-        assert!(!tail.run.paused);
-        assert_eq!(tail.run.paused_ms, 5000);
-        assert_ne!(tail.run.state_name(epoch(SystemTime::now())), "paused");
-        drop(actions);
+    fn a_pause_gets_its_own_answer_back() {
+        let (dir, mut actions, mut tails) = live_run("own-answer");
+        let scratch = crate::signals::testing::Scratch::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let object = super::super::control::object_name(42);
+        let hear = move |fire| drop(tx.send(fire));
+        let _object =
+            crate::signals::Listener::object(scratch.client(), &object, |_| Ok(()), hear).unwrap();
+        let wait = Duration::from_secs(10);
+        let mut ask = |outcome: &str| {
+            let look = || {
+                if let Ok(fire) = rx.recv_timeout(wait) {
+                    let mine = log::field_str("id", fire.id.as_deref().unwrap());
+                    for (id, outcome) in [
+                        (log::field_str("id", "other"), "not_paused"),
+                        (mine, outcome),
+                    ] {
+                        let outcome = log::field_str("outcome", outcome);
+                        actions
+                            .line("signal", &log::join_fields(&[id, outcome]))
+                            .unwrap();
+                    }
+                }
+            };
+            let client = || Some(scratch.client());
+            stop_run("r", Signal::STOP, client, &mut tails, look)
+        };
+        assert_eq!(
+            ask("already_paused").unwrap().as_deref(),
+            Some("already paused")
+        );
+        let why = ask("refused: stopping").unwrap_err().to_string();
+        assert_eq!(why, "refused: stopping");
         fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn completed_tree_is_not_signalled_when_request_races_exit() {
-        let dir = std::env::temp_dir().join(format!("aeon-race-{}", generation()));
+        let dir = crate::scratch::test_dir("race");
         let mut actions = log::ActionLog::create(&dir.join("actions.jsonl"), "r").unwrap();
         actions
             .line("start", &log::field_u64("control", 42))
             .unwrap();
         let mut tail = Tail::default();
-        tail.poll(&dir, &Policy::default(), 0, false, io::sink())
-            .unwrap();
+        tail.read(&dir, &Policy::default()).unwrap();
         let mut tails = BTreeMap::from([(dir.clone(), tail)]);
         let mut tree = Tree {
             honours: true,
@@ -1237,9 +780,161 @@ mod tests {
         check_stop(false);
     }
 
+    /// A run whose `aeon run` was killed has no end in its log: a stop says
+    /// that nothing of it runs, and does not wait for an answer.
+    #[test]
+    fn a_stop_of_a_lost_run_says_that_nothing_of_it_runs() {
+        use crate::run::condition::{Machine, Proc};
+        let root = crate::scratch::test_dir("lost");
+        let write = |dir: &str, pid: u32| {
+            let start = json!({"schema":1,"type":"start","run_id":"r","control":42,
+                "ts":"2026-12-21T12:00:00.000Z","boot":"b","wrapper":{"pid":pid,"started":5}});
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join("actions.jsonl"), format!("{start}\n")).unwrap();
+        };
+        let tails = |id: &str| logs_of(&root, id).unwrap();
+        let began = log::millis("2026-12-21T12:00:00.000Z").unwrap();
+        let mut machine = Machine {
+            now: began + 5 * 60_000,
+            boot: began - 60_000,
+            id: "b".into(),
+            own: 1,
+            procs: BTreeMap::new(),
+        };
+        write("a", 100);
+        let e = refuse_lost("r", &tails("r"), &machine).unwrap_err();
+        assert!(
+            e.to_string()
+                .starts_with("nothing of run r is running any more ("),
+            "{e}"
+        );
+        assert!(refuse_lost("other", &tails("other"), &machine).is_ok());
+        // Another start of the same ID that lives is the one to stop.
+        write("b", 200);
+        let alive = Proc {
+            parent: 1,
+            start: 5,
+            began,
+            name: "aeon".into(),
+            bytes: 0,
+            wrapper: true,
+            stopped: false,
+        };
+        machine.procs.insert(200, alive);
+        assert!(refuse_lost("r", &tails("r"), &machine).is_ok());
+        machine.procs.clear();
+        assert!(refuse_lost("r", &tails("r"), &machine).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The command itself, on this machine: the run is of 2001.
+    #[test]
+    fn the_stop_and_signal_commands_refuse_a_lost_run() {
+        let root = crate::scratch::test_dir("lost-command");
+        let start = json!({"schema":1,"type":"start","run_id":"r","control":42,
+            "ts":"2001-01-01T00:00:00.000Z"});
+        let log = root.join("actions.jsonl");
+        fs::write(&log, format!("{start}\n")).unwrap();
+        for command in [
+            Command::Stop("r".into()),
+            Command::Signal("r".into(), Signal::TERM),
+        ] {
+            let e = command.execute(&root, None).unwrap_err().to_string();
+            assert!(e.contains("is running any more"), "{e}");
+        }
+        // Nothing was asked and the log is as it was.
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(&log).unwrap(), format!("{start}\n"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// `aeon run` waits for a pause and has no command yet; the stop ends the
+    /// wait, and the log has an end.
+    #[test]
+    fn a_run_that_waits_for_a_pause_can_be_stopped() {
+        use crate::run::{Run, child::tests::req, inbox::Inbox, pause};
+        let state = crate::scratch::test_dir("stop-waiting");
+        pause::hold_all(&state);
+        let dir = state.join("logs");
+        let mut req = req(crate::run::Input::Null);
+        req.log_dir.clone_from(&dir);
+        let (mut hooks, mut evidence) = ((), |_: &mut serde_json::Value| {});
+        let inbox = Inbox::new();
+        let mut run = Run::open(&req, &mut hooks, &state, &state, &mut evidence, inbox).unwrap();
+        let control = run.control;
+        let mut ticket = pause::Ticket::new(&state, &req).unwrap();
+        let client = |waits: std::sync::mpsc::Receiver<()>| {
+            waits.recv().unwrap();
+            let mut tail = Tail::default();
+            tail.read(&dir, &Policy::default())?;
+            assert_eq!(tail.run.state(0), "paused");
+            let mut tails = BTreeMap::from([(dir.clone(), tail)]);
+            let look = || std::thread::sleep(Duration::from_millis(5));
+            stop_run("r", Signal::TERM, || None, &mut tails, look)
+        };
+        std::thread::scope(|s| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let client = s.spawn(move || client(rx));
+            let mut looks = 0;
+            let goes_on = ticket.before_start(
+                control,
+                &mut (),
+                &mut run.actions,
+                crate::run::condition::clock,
+                || stop_requester(&dir, control).is_some(),
+                || {
+                    looks += 1;
+                    assert!(looks < 2000, "not stopped");
+                    let _ = tx.send(());
+                    std::thread::sleep(Duration::from_millis(5));
+                },
+            );
+            assert!(!goes_on.unwrap());
+            assert!(run.never_started().unwrap().stopped);
+            client.join().unwrap().unwrap();
+        });
+        assert_record(&dir, "graceful");
+        assert_eq!(crate::run::record::load(&dir).unwrap()["cause"], "stopped");
+        assert!(!request_path(&dir, control).exists());
+    }
+
+    /// An agent that does not end when asked is ended by force only after the
+    /// grace; the stop waits for that instead of giving up before.
+    #[test]
+    fn a_stop_waits_until_the_tree_is_ended_by_force() {
+        let looks = |from: Duration| from.as_millis() / STOP_LOOK.as_millis();
+        for (ends, stopped) in [(looks(GRACE) + 10, true), (u128::MAX, false)] {
+            let (dir, mut actions, mut tails) = live_run("grace");
+            let mut looked = 0;
+            let result = stop_run(
+                "r",
+                Signal::TERM,
+                || None,
+                &mut tails,
+                || {
+                    looked += 1;
+                    if looked == ends {
+                        actions.stopped = true;
+                        actions
+                            .line("stop", &log::field_str("outcome", "forced_after_grace"))
+                            .unwrap();
+                        actions.close_with(31_000).unwrap();
+                    }
+                },
+            );
+            match stopped {
+                true => assert_eq!(result.unwrap(), None),
+                false => assert_eq!(result.unwrap_err().to_string(), "stop not acknowledged"),
+            }
+            assert!(!request_path(&dir, 42).exists());
+            drop(actions);
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
     #[test]
     fn unknown_and_ended_runs_do_not_request_a_stop() {
-        let dir = std::env::temp_dir().join(format!("aeon-ended-{}", generation()));
+        let dir = crate::scratch::test_dir("ended");
         let mut actions = log::ActionLog::create(&dir.join("actions.jsonl"), "r").unwrap();
         actions
             .line("start", &log::field_u64("control", 42))
@@ -1255,118 +950,16 @@ mod tests {
     }
 
     #[test]
-    fn watch_recovers_loop_stop_from_matching_ledger_end() {
-        let dir = std::env::temp_dir().join(format!("loop-end-{}", generation()));
-        fs::create_dir(&dir).unwrap();
-        fs::write(dir.join("actions.jsonl"), concat!(
-            "{\"schema\":1,\"type\":\"start\",\"run_id\":\"r\",\"ts\":\"2026-01-01T00:00:00.000Z\"}\n",
-            "{\"schema\":1,\"type\":\"end\",\"run_id\":\"r\",\"ts\":\"2026-01-01T00:02:00.000Z\",\"exit_code\":-1,\"stopped\":true}\n"
-        )).unwrap();
-        let end = serde_json::json!({"event":"end","run_id":"r","exit":-1,
-            "reason":"looping: retry x121","last_progress":"2026-01-01T00:01:00.000Z"});
-        fs::write(dir.join("ledger.jsonl"), format!("{end}\n")).unwrap();
-        let mut out = Vec::new();
-        Tail::default()
-            .poll(
-                &dir,
-                &Policy::default(),
-                millis("2026-01-01T00:03:00.000Z").unwrap(),
-                true,
-                &mut out,
-            )
-            .unwrap();
-        let rows: Vec<Value> = serde_json::Deserializer::from_slice(&out)
-            .into_iter()
-            .map(Result::unwrap)
-            .collect();
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[1]["state"], "stalled");
-        assert_eq!(rows[1]["last_progress"], end["last_progress"]);
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn watchdog_end_preserves_progress_without_a_final_sample() {
-        for reason in ["stall", "stalled: no progress", "looping: retry x121"] {
-            let mut run = Run::default();
-            let start = "2026-01-01T00:00:00.000Z";
-            for event in [
-                serde_json::json!({"type":"start","run_id":"r","ts":start}),
-                serde_json::json!({"type":"end","run_id":"r","exit_code":-1,
-                    "reason":reason,"stopped":true,"last_progress":"2026-01-01T00:01:00.000Z"}),
-            ] {
-                run.apply(event.as_object().unwrap(), &Policy::default());
-            }
-            assert_eq!(run.state_name(run.start + 31 * 60_000), "stalled");
-            assert_eq!(run.last(), run.start + 60_000);
-        }
-    }
-
-    #[test]
-    fn probation_watch_uses_recorded_limits_and_review_flag() {
-        let start = serde_json::json!({"type":"start","run_id":"id","probation":true});
-        let mut run = Run::default();
-        run.apply(start.as_object().unwrap(), &Policy::default());
-        assert_eq!(run.state_name(run.start + 900_000), "stalled");
-        assert!(run.flags.contains("review_required"));
-    }
-
-    #[test]
-    fn output_resets_idle_without_resetting_duration() {
-        let dir = std::env::temp_dir().join(format!("aeon-idle-{}", generation()));
-        let p = Policy {
-            idle_minutes: Some(1),
-            max_duration_minutes: Some(2),
-            ..Policy::default()
-        };
-        let mut run = Run {
-            start: millis("2024-02-29T00:00:00.000Z").unwrap(),
-            ..Run::default()
-        };
-        assert_eq!(run.start, 1709164800000);
-        run.evaluate(&dir, &p, run.start + 59999);
-        assert!(run.flags.is_empty());
-        run.evaluate(&dir, &p, run.start + 120000);
-        assert_eq!(run.flags, BTreeSet::from(["no_output"]));
-        run.last_output = run.start + 120000;
-        run.evaluate(&dir, &p, run.start + 120001);
-        assert_eq!(run.flags, BTreeSet::from(["duration_cap"]));
-    }
-
-    #[test]
-    fn check_path_components_and_executable_position() {
-        let root = Path::new("repo");
-        assert!(inside(root, Path::new("src/../file")));
-        assert!(!inside(root, Path::new("../repo2/file")));
-        let policy = Policy {
-            forbidden_commands: vec!["tool".into()],
-            ..Policy::default()
-        };
-        let event = serde_json::json!({"command":"dir with spaces/tool.exe a","argv":["dir with spaces/tool.exe","a"]});
-        assert!(policy::forbidden(
-            event.as_object().unwrap(),
-            &policy.forbidden_commands
-        ));
-        assert!(!policy::forbidden(
-            serde_json::json!({"command":"toolbox tool"})
-                .as_object()
-                .unwrap(),
-            &policy.forbidden_commands
-        ));
-    }
-
-    #[test]
     fn a_missing_run_log_folder_is_named() {
-        let root = std::env::temp_dir().join(format!("aeon-no-runs-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        // The commands as main.rs runs them.
-        use crate::run::supervise::Command;
+        let dir = crate::scratch::test_dir("no-runs");
+        let root = dir.join("absent");
         for command in [Command::Runs, Command::Watch, Command::Stop("r1".into())] {
             let err = command.execute(&root, None).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::NotFound);
             let text = err.to_string();
             assert!(text.contains(root.to_str().unwrap()), "{text}");
             assert!(text.contains("--root"), "{text}");
+            assert!(text.starts_with("no run logs here"), "{text}");
         }
     }
 }

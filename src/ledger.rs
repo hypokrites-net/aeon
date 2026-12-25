@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Replay planning manifests in append order. Retain stage payloads so new
+//! Replay ledger files in append order. Retain stage payloads so new
 //! metrics and explicit nulls survive without conflating verdict and outcome.
 
 use chrono::DateTime;
@@ -31,12 +31,18 @@ pub struct Pool {
 pub struct Ledger {
     /// Run ID to available stages, including the latest progress and watchdog note.
     pub runs: BTreeMap<String, Fields>,
+    /// Runs that do not count ([`crate::strike`]), with their stages and why.
+    /// A plain replay leaves every run in `runs`.
+    pub struck: BTreeMap<String, Value>,
     /// Oldest observation first, with ledger order breaking ties.
     pub probes: BTreeMap<Pool, Vec<Value>>,
     pub balances: BTreeMap<String, Vec<Value>>,
     /// (agent, window) to refused or unreadable probes: a failed reading,
     /// never a figure. A failure after the last good reading makes it stale.
     pub failed_probes: BTreeMap<(String, String), Vec<Value>>,
+    /// Where agents' shares are to be by a date, in the order they were
+    /// recorded. [`crate::target`] says which hold.
+    pub(crate) targets: Vec<crate::target::Said>,
     pub malformed: usize,
     pub unknown: usize,
 }
@@ -97,13 +103,24 @@ impl Replay {
     pub(crate) fn accept(&mut self, mut row: Fields) -> Option<()> {
         // Normalize before indexing so mixed ledgers retain one series and one balance.
         if let Some(Value::String(name)) = row.get_mut("agent") {
-            let canonical = crate::agent_name(name);
-            if canonical != name {
-                *name = canonical.to_owned();
-            }
+            *name = crate::names::agent_name(name);
         }
+        if row.get("event").is_some_and(|e| e == crate::target::EVENT) {
+            self.ledger.targets.push(crate::target::Said::read(&row)?);
+            return Some(());
+        }
+        // Its place in the chain is no part of what a record says.
+        crate::chain::strip(&mut row);
         let event = string(&row, "event")?;
         match event {
+            crate::chain::EVENT | quota::EVENT | quota::ERROR => {}
+            // Read by `crate::identity`, which says whether they count.
+            crate::identity::IDENTITY | crate::identity::keyring::EVENT | crate::host::EVENT => {}
+            // Read by `crate::tools`.
+            crate::tools::EVENT => {}
+            crate::identity::CREATED | crate::identity::DISPUTE => {
+                string(&row, "run_id")?;
+            }
             "probe" if row.get("failed").is_some_and(Value::is_string) => {
                 // A failed reading carries no figure, so it cannot pass as 0% used.
                 if row.contains_key("used_pct") {
@@ -170,13 +187,25 @@ impl Replay {
                     "run_id"
                 };
                 let id = string(&row, key)?.to_owned();
-                for key in ["ts", "event", "run_id", "replaces"] {
+                // Where the correction was written is not where the run was.
+                for key in ["ts", "event", "run_id", "replaces", crate::host::ID] {
                     row.remove(key);
                 }
                 if row.is_empty() || !row.iter().all(|(k, v)| valid_fix(k, v)) {
                     return None;
                 }
                 self.fixes.entry(id).or_default().extend(row);
+            }
+            // Who struck a run and why is read by `crate::strike`.
+            crate::strike::STRIKE | crate::strike::UNDO => {
+                string(&row, "run_id")?;
+                let fault = row.get("fault").and_then(Value::as_str);
+                if event == crate::strike::STRIKE {
+                    string(&row, "reason")?;
+                    if fault.is_some_and(|f| !crate::strike::FAULTS.contains(&f)) {
+                        return None;
+                    }
+                }
             }
             "start" | "end" | "task-start" | "task-end" | "verdict" | "outcome" | "note"
             | "progress" => {
@@ -211,7 +240,7 @@ impl Replay {
             if let Some(Value::Object(end)) = run.get_mut("end") {
                 end.extend(fix);
             } else if let Some(Value::Object(start)) = run.get_mut("start") {
-                // Planning closes an interrupted run when a correction supplies exit.
+                // A correction that supplies exit closes an interrupted run.
                 if fix.contains_key("exit") {
                     let mut end = start.clone();
                     end.extend(fix);

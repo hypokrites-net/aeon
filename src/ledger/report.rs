@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-LEDGER L/10¢ report (T573). Reads ROOT/records.db (after `ledger build`
+//! The L/10¢ report. Reads ROOT/records.db (after `ledger build`
 //! and `ledger survival`); it never rebuilds, so survival rows are used as stored.
 //!
 //! - lines of a landing at day d = code alive + 0.5 × test alive (survival
@@ -8,18 +8,19 @@
 //!   equally over the task's landings; agent and model are the landing run's.
 //!   A task with a failed run of unknown cost (task_cost.failed_unknown) has
 //!   unknown usd: its landings count in `cost_unknown` and its group's usd and
-//!   L/10¢ are null, never the failed run counted as $0 (T619).
+//!   L/10¢ are null, never the failed run counted as $0.
 //! - **L/10¢** = Σ lines / (Σ usd × 10) over the landings checked at day d.
 //! - tokens per line = Σ run fresh input tokens (out) / Σ landed lines added +
 //!   removed, over landed runs with tokens. Fresh input is `tokens.fresh_in`
-//!   (cached reads excluded), else `tokens.in`, as tools/value.py counts it (T616);
-//!   cached reads per line (`in` - `fresh_in`) are counted beside it (T618).
+//!   (cached reads excluded), else `tokens.in`; cached reads per
+//!   line (`in` - `fresh_in`) are counted beside it.
 //! - market $ per line = tpl_in × market in + tpl_cached × market in × cache
 //!   fraction + tpl_out × market out: the same split cost.rs prices runs by,
 //!   so value compares like with like.
 //! - market L/10¢ = 0.10 / market $ per line; **value** = L/10¢ / market L/10¢.
 
 use super::survival::CHECKS;
+use crate::names::agent_name;
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -49,7 +50,7 @@ pub fn per_10c(lines: f64, usd: f64) -> Option<f64> {
 
 /// Each landing run's weighted lines (code + 0.5 × test) alive at its newest
 /// survival check: the lines L/10¢ counts, shared with the prompt loop's
-/// lines-per-dime measure (T661). A database without survival columns
+/// lines-per-dime measure. A database without survival columns
 /// gives an error; callers fall back to the outcome's lines.
 pub fn alive_by_run(conn: &Connection) -> Result<BTreeMap<String, f64>, String> {
     let e = |e: rusqlite::Error| e.to_string();
@@ -101,7 +102,7 @@ struct Landing {
     task: String,
     /// The run's agent from its start (dispatch) row; None when the run has
     /// no start: such landings stay in `tasks` and `unattributed`, never in
-    /// `agents` or `models` (T616).
+    /// `agents` or `models`.
     agent: Option<String>,
     model: String,
     /// None when the task's cost is unknown (a failed run without cost).
@@ -174,11 +175,19 @@ pub fn report(root: &Path) -> Result<Value, String> {
         ));
     }
     let conn = Connection::open(&db).map_err(|e| format!("{}: {e}", db.display()))?;
-    compute(&conn, super::cost::market(root).as_ref()).map_err(|e| format!("{}: {e}", db.display()))
+    let strikes = crate::strike::Strikes::load(root)?;
+    compute(&conn, super::cost::market(root).as_ref(), &strikes)
+        .map_err(|e| format!("{}: {e}", db.display()))
 }
 
-pub fn compute(conn: &Connection, market: Option<&super::cost::Market>) -> Result<Value, String> {
+/// The report over the runs in `conn`'s tables that `strikes` leaves in.
+pub fn compute(
+    conn: &Connection,
+    market: Option<&super::cost::Market>,
+    strikes: &crate::strike::Strikes,
+) -> Result<Value, String> {
     let e = |e: rusqlite::Error| e.to_string();
+    strikes.table(conn).map_err(e)?;
     super::survival::ensure_columns(conn).map_err(e)?;
     super::cost::ensure_schema(conn).map_err(e)?;
     // Tokens per landed line.
@@ -190,7 +199,8 @@ pub fn compute(conn: &Connection, market: Option<&super::cost::Market>) -> Resul
              COALESCE(SUM(COALESCE(l.lines_added,0) + COALESCE(l.lines_removed,0)),0), COUNT(*)
              FROM landing l JOIN run r USING (run_id)
              WHERE COALESCE(r.tokens_fresh_in, r.tokens_in) IS NOT NULL AND r.tokens_out IS NOT NULL
-             AND COALESCE(l.lines_added,0) + COALESCE(l.lines_removed,0) > 0",
+             AND COALESCE(l.lines_added,0) + COALESCE(l.lines_removed,0) > 0
+             AND l.run_id NOT IN (SELECT run_id FROM temp.struck_run)",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
@@ -203,10 +213,12 @@ pub fn compute(conn: &Connection, market: Option<&super::cost::Market>) -> Resul
         .prepare(
             "SELECT l.run_id, COALESCE(d.task, '(none)'), d.agent, d.model, t.true_usd,
              (SELECT COUNT(*) FROM landing l2 LEFT JOIN dispatch d2 USING (run_id)
-              WHERE COALESCE(d2.task, '(none)') = COALESCE(d.task, '(none)')),
+              WHERE COALESCE(d2.task, '(none)') = COALESCE(d.task, '(none)')
+              AND l2.run_id NOT IN (SELECT run_id FROM temp.struck_run)),
              t.failed_unknown
              FROM landing l LEFT JOIN dispatch d USING (run_id)
              LEFT JOIN task_cost t ON t.task = COALESCE(d.task, '(none)')
+             WHERE l.run_id NOT IN (SELECT run_id FROM temp.struck_run)
              ORDER BY l.run_id",
         )
         .map_err(e)?
@@ -241,9 +253,7 @@ pub fn compute(conn: &Connection, market: Option<&super::cost::Market>) -> Resul
             .map_err(e)?;
         landings.push(Landing {
             task,
-            agent: agent
-                .filter(|a| !a.is_empty())
-                .map(|a| crate::report::hourly::agent_name(&a)),
+            agent: agent.filter(|a| !a.is_empty()).map(|a| agent_name(&a)),
             model: model.unwrap_or_else(|| "(unknown)".into()),
             usd: (failed_unknown.unwrap_or(0) == 0)
                 .then(|| usd.unwrap_or(0.0) / count.max(1) as f64),
@@ -256,7 +266,19 @@ pub fn compute(conn: &Connection, market: Option<&super::cost::Market>) -> Resul
         .iter()
         .filter(|l| l.agent.is_none())
         .try_fold(0.0, |s, l| l.usd.map(|u| s + u));
-    Ok(json!({
+    let mut left = crate::strike::Left::default();
+    let mut st = conn
+        .prepare("SELECT run_id, agent FROM dispatch WHERE run_id IN (SELECT run_id FROM temp.struck_run)")
+        .map_err(e)?;
+    let mut struck = st.query([]).map_err(e)?;
+    while let Some(r) = struck.next().map_err(e)? {
+        let agent: Option<String> = r.get(1).map_err(e)?;
+        let agent = agent.map(|a| agent_name(&a));
+        let run: String = r.get(0).map_err(e)?;
+        let why = strikes.why(&run).unwrap_or_default();
+        left.add(&agent.unwrap_or_default(), &why, &strikes.who(&run));
+    }
+    let mut doc = json!({
         "market": {
             "date": market.map(|m| m.date.clone()),
             "tokens_per_line": tpl.map(|t| json!({"in": r6(t.0), "cached": r6(t.1), "out": r6(t.2), "runs": n})),
@@ -267,7 +289,9 @@ pub fn compute(conn: &Connection, market: Option<&super::cost::Market>) -> Resul
         "agents": group(&known, |l| l.agent.clone().unwrap_or_default(), "agent", mkt),
         "models": group(&known, |l| l.model.clone(), "model", mkt),
         "unattributed": {"landings": orphans, "usd": orphan_usd.map(r6)},
-    }))
+    });
+    left.note(&mut doc);
+    Ok(doc)
 }
 
 /// Plain text: one line per agent, L/10¢ (value) at 0/7/30/90 days.
@@ -302,6 +326,9 @@ pub fn text(v: &Value) -> String {
         out.push_str(&format!(
             "unattributed: {n} landings (${usd}) whose run has no start record\n"
         ));
+    }
+    if let Some(line) = crate::strike::line(&v["left_out"]) {
+        out.push_str(&format!("{line}\n"));
     }
     out
 }

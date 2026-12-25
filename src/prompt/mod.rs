@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A1-PROMPT: prompt classes (task tags) and model tiers.
+//! Prompt classes (task tags) and model tiers.
 //! `aeon queue tag <task> --kind K [--scope S] [--context C] [--checkable X] [--root DIR]`
 //! `aeon queue list [--agent X] [--root DIR] --json`
 
@@ -16,6 +16,8 @@ pub mod tune;
 #[cfg(test)]
 mod tests;
 
+use crate::names::agent_name;
+use crate::{wrong_line, wrong_words};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -60,15 +62,15 @@ fn read_list(path: &Path) -> io::Result<Vec<Value>> {
 
 // A row's brief text travels in the recorded row (`brief_text`); Aeon opens
 // no brief file, so a `brief` path names nothing it reads.
-fn brief(_root: &Path, row: &Value) -> String {
-    row["brief_text"].as_str().unwrap_or_default().to_owned()
+fn brief(row: &Value) -> &str {
+    row["brief_text"].as_str().unwrap_or_default()
 }
 
 /// A row's tags: stored ones (validated), else inferred.
-pub fn row_tags(root: &Path, row: &Value) -> Result<Tags, String> {
+pub fn row_tags(row: &Value) -> Result<Tags, String> {
     match row.get("tags") {
         Some(t) if !t.is_null() => Tags::from_json(t),
-        _ => Ok(tags::infer(row, &brief(root, row))),
+        _ => Ok(tags::infer(row, brief(row))),
     }
 }
 
@@ -84,7 +86,7 @@ pub fn tag(root: &Path, task: &str, fields: &[(String, String)]) -> io::Result<V
         let mut list = read_list(&path)?;
         let mut hit = false;
         for row in list.iter_mut().filter(|r| r["task"] == task) {
-            let mut t = row_tags(root, row).map_err(bad)?;
+            let mut t = row_tags(row).map_err(bad)?;
             for (k, v) in fields {
                 t.set(k, v).map_err(bad)?;
             }
@@ -94,9 +96,8 @@ pub fn tag(root: &Path, task: &str, fields: &[(String, String)]) -> io::Result<V
             hit = true;
         }
         if hit {
-            let tmp = path.with_extension("json.tmp");
-            fs::write(&tmp, crate::canonical::to_string_pretty(&list)? + "\n")?;
-            fs::rename(&tmp, &path)?;
+            let text = crate::canonical::to_string_pretty(&list)? + "\n";
+            crate::files::replace(&path, text.as_bytes())?;
         }
     }
     found.ok_or_else(|| bad(format!("task {task} is in no queue")))
@@ -122,14 +123,11 @@ pub fn list(root: &Path, agent: Option<&str>, profile: &Value) -> io::Result<Val
     let tiers = agent_tiers(profile);
     let mut rows = Vec::new();
     for (queue, path) in queue_files(root) {
-        if agent.is_some_and(|a| {
-            !crate::report::hourly::agent_name(a)
-                .eq_ignore_ascii_case(&crate::report::hourly::agent_name(&queue))
-        }) {
+        if agent.is_some_and(|a| !agent_name(a).eq_ignore_ascii_case(&agent_name(&queue))) {
             continue;
         }
         for row in read_list(&path)? {
-            let key = crate::report::hourly::agent_name(&queue).to_lowercase();
+            let key = agent_name(&queue).to_lowercase();
             let (tier, model) = tiers.get(&key).cloned().unwrap_or((Tier::T3, Value::Null));
             let mut out = json!({
                 "task": row["task"],
@@ -137,7 +135,7 @@ pub fn list(root: &Path, agent: Option<&str>, profile: &Value) -> io::Result<Val
                 "tier": tier.name(),
                 "model": model,
             });
-            match row_tags(root, &row) {
+            match row_tags(&row) {
                 Ok(t) => {
                     out["split_or_route_up"] = json!(t.scope > tier.max_scope());
                     out["tags"] = t.to_json();
@@ -152,23 +150,22 @@ pub fn list(root: &Path, agent: Option<&str>, profile: &Value) -> io::Result<Val
 
 /// `aeon queue tag|list ...`
 pub fn execute(args: Vec<OsString>) -> io::Result<String> {
-    let usage = "expected queue tag TASK [--kind K] [--scope S] [--context C] [--checkable X] [--root DIR], or queue list [--agent X] [--root DIR] --json";
     let mut it = args.into_iter().map(|a| a.to_string_lossy().into_owned());
-    let cmd = it.next().ok_or_else(|| bad(usage))?;
+    let cmd = it.next().ok_or_else(wrong_line)?;
     let (mut root, mut agent, mut json_flag, mut task) =
         (crate::store::default_root(), None, false, None);
     let mut fields = Vec::new();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--root" => root = it.next().ok_or_else(|| bad(usage))?.into(),
-            "--agent" => agent = Some(it.next().ok_or_else(|| bad(usage))?),
+            "--root" => root = it.next().ok_or_else(wrong_line)?.into(),
+            "--agent" => agent = Some(it.next().ok_or_else(wrong_line)?),
             "--json" => json_flag = true,
             "--kind" | "--scope" | "--context" | "--checkable" => {
-                let v = it.next().ok_or_else(|| bad(usage))?;
+                let v = it.next().ok_or_else(wrong_line)?;
                 fields.push((a[2..].to_owned(), v));
             }
             s if !s.starts_with("--") && task.is_none() => task = Some(a),
-            _ => return Err(bad(usage)),
+            _ => return Err(wrong_line()),
         }
     }
     match (cmd.as_str(), task) {
@@ -179,7 +176,6 @@ pub fn execute(args: Vec<OsString>) -> io::Result<String> {
             let inp = crate::profile::Inputs {
                 ledger: crate::store::ledger_dir(&root),
                 benchmarks: crate::store::benchmarks(&root),
-                bench: crate::store::bench(&root),
             };
             let profile = crate::profile::build(&inp, None)?;
             Ok(crate::canonical::to_string_pretty(&list(
@@ -188,23 +184,22 @@ pub fn execute(args: Vec<OsString>) -> io::Result<String> {
                 &profile,
             )?)?)
         }
-        _ => Err(bad(usage)),
+        _ => Err(wrong_line()),
     }
 }
 
 /// `aeon prompt compile TASK [--tier T1|T2|T3] [--level 0-10] [--repo DIR] [--root DIR] [--json]`.
 /// Returns the output and the exit code (2 = refused with split/route-up advice).
 pub fn execute_prompt(args: Vec<OsString>) -> io::Result<(String, i32)> {
-    let usage = "expected prompt compile TASK [--tier T1|T2|T3] [--level 0-10] [--template ID] [--repo DIR] [--root DIR] [--json], prompt ab [--agent X] [--root DIR] --json, prompt set --agent X [--model M] [--template ID] [--level N] [--clear] [--root DIR], prompt select --agent X --model M [--task T] [--run-id ID] [--prompt-out FILE] [--repo DIR] [--root DIR] [--env] [--json], or prompt tune-step [--agent X] [--metric landed|lpd] [--setpoint V] [--dry-run] [--root DIR] --json";
     let mut it = args.into_iter().map(|a| a.to_string_lossy().into_owned());
     match it.next().as_deref() {
         Some("compile") => {}
         Some("tune-step") => return Ok((execute_tune(it.collect())?, 0)),
         Some(sub @ ("ab" | "set" | "select")) => {
             let sub = sub.to_owned();
-            return execute_ab(&sub, it.collect(), usage);
+            return execute_ab(&sub, it.collect());
         }
-        _ => return Err(bad(usage)),
+        _ => return Err(wrong_line()),
     }
     let (mut root, mut repo, mut tier, mut level, mut json_flag, mut task) = (
         crate::store::default_root(),
@@ -217,15 +212,15 @@ pub fn execute_prompt(args: Vec<OsString>) -> io::Result<(String, i32)> {
     let mut template = None::<String>;
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--root" => root = it.next().ok_or_else(|| bad(usage))?.into(),
-            "--template" => template = Some(it.next().ok_or_else(|| bad(usage))?),
-            "--repo" => repo = Some(it.next().ok_or_else(|| bad(usage))?.into()),
+            "--root" => root = it.next().ok_or_else(wrong_line)?.into(),
+            "--template" => template = Some(it.next().ok_or_else(wrong_line)?),
+            "--repo" => repo = Some(it.next().ok_or_else(wrong_line)?.into()),
             "--tier" => {
                 tier = Some(match it.next().as_deref() {
                     Some("T1") => Tier::T1,
                     Some("T2") => Tier::T2,
                     Some("T3") => Tier::T3,
-                    _ => return Err(bad("--tier must be T1, T2 or T3")),
+                    _ => return Err(wrong_words("--tier must be T1, T2 or T3")),
                 })
             }
             "--level" => {
@@ -233,17 +228,17 @@ pub fn execute_prompt(args: Vec<OsString>) -> io::Result<(String, i32)> {
                     .next()
                     .and_then(|v| v.parse::<u8>().ok())
                     .filter(|v| *v <= 10);
-                level = Some(v.ok_or_else(|| bad("--level must be 0-10"))?);
+                level = Some(v.ok_or_else(|| wrong_words("--level must be 0-10"))?);
             }
             "--json" => json_flag = true,
             s if !s.starts_with("--") && task.is_none() => task = Some(a),
-            _ => return Err(bad(usage)),
+            _ => return Err(wrong_line()),
         }
     }
-    let task = task.ok_or_else(|| bad(usage))?;
+    let task = task.ok_or_else(wrong_line)?;
     let (queue, row) =
         find_row(&root, &task)?.ok_or_else(|| bad(format!("task {task} is in no queue")))?;
-    let tags = row_tags(&root, &row).map_err(bad)?;
+    let tags = row_tags(&row).map_err(bad)?;
     let tier = match (tier, level) {
         (Some(t), _) => t,
         (None, Some(l)) => compile::tier_for_level(l),
@@ -251,9 +246,8 @@ pub fn execute_prompt(args: Vec<OsString>) -> io::Result<(String, i32)> {
             let inp = crate::profile::Inputs {
                 ledger: crate::store::ledger_dir(&root),
                 benchmarks: crate::store::benchmarks(&root),
-                bench: crate::store::bench(&root),
             };
-            let key = crate::report::hourly::agent_name(&queue).to_lowercase();
+            let key = agent_name(&queue).to_lowercase();
             agent_tiers(&crate::profile::build(&inp, None)?)
                 .get(&key)
                 .map_or(Tier::T3, |(t, _)| *t)
@@ -271,27 +265,28 @@ pub fn execute_prompt(args: Vec<OsString>) -> io::Result<(String, i32)> {
         Some(t) => Some(t),
         None => {
             // The A/B selection for the queue's agent (its newest model).
-            let agent = crate::report::hourly::agent_name(&queue);
+            let agent = agent_name(&queue);
             let state = ab::load_state(&root)?;
-            let st = ab::stats(&ab::read_ledger(&root)?);
-            let model = state["agents"][&agent]["model"]
-                .as_str()
-                .map(str::to_owned)
-                .or_else(|| st.keys().find(|(a, _)| *a == agent).map(|(_, m)| m.clone()))
-                .unwrap_or_default();
-            Some(ab::choose(&state, &st, &agent, &model, tier, &task).0)
+            let model = match state["agents"][&agent]["model"].as_str() {
+                Some(m) => m.to_owned(),
+                None => ab::stats(&ab::read_ledger(&root)?)
+                    .into_keys()
+                    .find(|(a, _)| *a == agent)
+                    .map_or_else(String::new, |(_, m)| m),
+            };
+            Some(ab::choose(&state, &agent, &model, tier, &task).0)
         }
     };
-    match compile_row(
-        &root,
-        &task,
-        &row,
-        &tags,
+    match compile::compile(&compile::Request {
+        task: &task,
+        row: &row,
+        brief: brief(&row),
+        tags: &tags,
         tier,
         level,
-        template.as_deref(),
-        repo.as_deref(),
-    ) {
+        repo: repo.as_deref(),
+        template: template.as_deref(),
+    }) {
         Ok(doc) if json_flag => Ok((crate::canonical::to_string_pretty(&doc)?, 0)),
         Ok(doc) => Ok((doc["prompt"].as_str().unwrap_or("").to_owned(), 0)),
         Err(doc) => Ok((crate::canonical::to_string_pretty(&doc)?, 2)),
@@ -306,31 +301,6 @@ pub(crate) fn find_row(root: &Path, task: &str) -> io::Result<Option<(String, Va
         }
     }
     Ok(None)
-}
-
-/// One row compiled at `tier` (and `level`, recorded) with `template`.
-#[allow(clippy::too_many_arguments)]
-fn compile_row(
-    root: &Path,
-    task: &str,
-    row: &Value,
-    tags: &Tags,
-    tier: Tier,
-    level: Option<u8>,
-    template: Option<&str>,
-    repo: Option<&Path>,
-) -> Result<Value, Value> {
-    let brief = brief(root, row);
-    compile::compile(&compile::Request {
-        template,
-        task,
-        row,
-        brief: &brief,
-        tags,
-        tier,
-        level,
-        repo,
-    })
 }
 
 /// The scaffolding level dispatch compiles at for agent·model: a frozen
@@ -349,17 +319,182 @@ pub fn dispatch_level(state: &Value, agent: &str, model: &str) -> u8 {
     }
 }
 
-fn now_utc() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    chrono::DateTime::from_timestamp(secs, 0)
-        .map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string())
-        .unwrap_or_default()
+/// `prompt select`: what one run gets.
+struct Select {
+    root: PathBuf,
+    agent: String,
+    model: String,
+    task: Option<String>,
+    run_id: Option<String>,
+    prompt_out: Option<PathBuf>,
+    repo: Option<PathBuf>,
+}
+
+/// The template, tier and level picked for a run, and whether the prompt was
+/// written with them. Without a written prompt they are advice only.
+struct Answer {
+    tier: Tier,
+    template: String,
+    level: u8,
+    why: &'static str,
+    class: Option<String>,
+    applied: bool,
+    refused: Option<Value>,
+    probation: Option<Value>,
+    context: Option<Value>,
+}
+
+impl Select {
+    fn answer(&self, now: &str) -> io::Result<Answer> {
+        let Self {
+            root, agent, model, ..
+        } = self;
+        let inp = crate::profile::Inputs {
+            ledger: crate::store::ledger_dir(root),
+            benchmarks: crate::store::benchmarks(root),
+        };
+        let measured = ab::measured_tier(&crate::profile::build(&inp, None)?, agent, Some(model));
+        // The arm is drawn from the run id; without one, from the task
+        // and the time.
+        let run_id = self
+            .run_id
+            .clone()
+            .unwrap_or_else(|| format!("{}|{now}", self.task.as_deref().unwrap_or("")));
+        let (tier, template, why) = ab::select_run(root, agent, model, measured, now, &run_id)?;
+        let _state_lock = ab::lock_state(root)?;
+        let mut state = ab::load_state(root)?;
+        // The context sweep's pick: advice only until the user approves it.
+        let context = state["agents"][agent]["tune"]["context_best"][model]
+            .as_object()
+            .map(|b| {
+                json!({"setting": b.get("setting"), "pass_rate": b.get("pass_rate"),
+                       "usd_per_pass": b.get("usd_per_pass"), "ci95": b.get("ci95"),
+                       "at": b.get("at"), "applied": false})
+            });
+        let mut answer = Answer {
+            tier,
+            template,
+            level: dispatch_level(&state, agent, model),
+            why,
+            class: None,
+            applied: false,
+            refused: None,
+            probation: ab::probation(&state, agent, model).map(|p| p.1),
+            context,
+        };
+        if let Some(task) = &self.task
+            && let Some((_, row)) = find_row(root, task)?
+        {
+            self.compile(task, &row, &state["agents"][agent], &mut answer)?;
+        }
+        let e = &mut state["agents"][agent];
+        if e.is_object() {
+            e["dispatched_tier"] = json!(answer.applied.then(|| tier.name()));
+            ab::save_state(root, &state)?;
+        }
+        Ok(answer)
+    }
+
+    /// Write the prompt to `--prompt-out`; only then is the pick applied.
+    fn compile(&self, task: &str, row: &Value, a: &Value, pick: &mut Answer) -> io::Result<()> {
+        let tags = row_tags(row).map_err(bad)?;
+        pick.class = Some(ab::class_text(&tags));
+        let setting = sweep::default_for(&a["tune"], &self.model, row).filter(|_| {
+            ab::override_template(a, &self.model).is_none() && tags.scope <= pick.tier.max_scope()
+        });
+        if let Some(s) = setting {
+            pick.template = s.id();
+            pick.why = "prompt_sweep";
+        }
+        let Some(out) = &self.prompt_out else {
+            return Ok(());
+        };
+        let (repo, brief) = (self.repo.as_deref(), brief(row));
+        let compiled = if let Some(s) = setting {
+            crate::agents::context_window(&self.root, &self.agent, &self.model)
+                .and_then(|window| sweep::dispatch(s, row, brief, repo, window))
+                .map_err(|e| json!({"reason":e.to_string()}))
+        } else {
+            compile::compile(&compile::Request {
+                task,
+                row,
+                brief,
+                tags: &tags,
+                tier: pick.tier,
+                level: Some(pick.level),
+                repo,
+                template: Some(&pick.template),
+            })
+        };
+        match compiled {
+            Ok(doc) => {
+                fs::write(out, doc["prompt"].as_str().unwrap_or(""))?;
+                pick.applied = true;
+            }
+            Err(doc) => pick.refused = Some(doc),
+        }
+        Ok(())
+    }
+
+    fn print(&self, a: &Answer, env: bool) -> io::Result<String> {
+        if let Some(c) = &a.context {
+            eprintln!(
+                "context advice (not applied): {} (pass rate {}, $/pass {})",
+                c["setting"].as_str().unwrap_or("?"),
+                c["pass_rate"],
+                c["usd_per_pass"]
+            );
+        }
+        let used = |x: String| {
+            if a.applied { x } else { "advisory".to_owned() }
+        };
+        let (tier, template, level) = (
+            used(a.tier.name().to_owned()),
+            used(a.template.clone()),
+            used(a.level.to_string()),
+        );
+        let file = self.prompt_out.as_ref().filter(|_| a.applied);
+        if !env {
+            return Ok(crate::canonical::to_string_pretty(&json!({
+                "agent": self.agent,
+                "model": self.model,
+                "prompt_class": a.class,
+                "tier": tier,
+                "template_version": template,
+                "level": level,
+                "applied": a.applied,
+                "prompt_file": file.map(|p| p.display().to_string()),
+                "selected": {"tier": a.tier.name(), "template_version": a.template, "level": a.level},
+                "refused": a.refused,
+                "why": a.why,
+                "probation": a.probation,
+                "context_advice": a.context,
+            }))?);
+        }
+        let mut out = format!(
+            "DISPATCH_PROMPT_CLASS={}\nDISPATCH_TIER={tier}\nDISPATCH_TEMPLATE_VERSION={template}\nDISPATCH_PROMPT_LEVEL={level}\nDISPATCH_PROMPT_APPLIED={}",
+            a.class.as_deref().unwrap_or_default(),
+            u8::from(a.applied)
+        );
+        if let Some(p) = file {
+            out.push_str(&format!("\nDISPATCH_PROMPT_FILE={}", p.display()));
+        }
+        if let Some(c) = &a.context {
+            out.push_str(&format!(
+                "\nDISPATCH_CONTEXT_ADVICE={}\nDISPATCH_CONTEXT_APPLIED=0",
+                c["setting"].as_str().unwrap_or("")
+            ));
+        }
+        if let Some(l) = &a.probation {
+            out.push('\n');
+            out.push_str(&ab::probation_env(l));
+        }
+        Ok(out)
+    }
 }
 
 /// `prompt ab|set|select ...`.
-fn execute_ab(sub: &str, args: Vec<String>, usage: &str) -> io::Result<(String, i32)> {
+fn execute_ab(sub: &str, args: Vec<String>) -> io::Result<(String, i32)> {
     let mut it = args.into_iter();
     let (mut root, mut agent, mut model, mut task) =
         (crate::store::default_root(), None, None, None);
@@ -368,28 +503,28 @@ fn execute_ab(sub: &str, args: Vec<String>, usage: &str) -> io::Result<(String, 
         (None, None, false, false, false);
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--root" => root = it.next().ok_or_else(|| bad(usage))?.into(),
-            "--agent" => agent = Some(it.next().ok_or_else(|| bad(usage))?),
-            "--model" => model = Some(it.next().ok_or_else(|| bad(usage))?),
-            "--task" => task = Some(it.next().ok_or_else(|| bad(usage))?),
-            "--run-id" => run_id = Some(it.next().ok_or_else(|| bad(usage))?),
-            "--prompt-out" => prompt_out = Some(it.next().ok_or_else(|| bad(usage))?.into()),
-            "--repo" => repo = Some(it.next().ok_or_else(|| bad(usage))?.into()),
-            "--template" => template = Some(it.next().ok_or_else(|| bad(usage))?),
+            "--root" => root = it.next().ok_or_else(wrong_line)?.into(),
+            "--agent" => agent = Some(it.next().ok_or_else(wrong_line)?),
+            "--model" => model = Some(it.next().ok_or_else(wrong_line)?),
+            "--task" => task = Some(it.next().ok_or_else(wrong_line)?),
+            "--run-id" => run_id = Some(it.next().ok_or_else(wrong_line)?),
+            "--prompt-out" => prompt_out = Some(it.next().ok_or_else(wrong_line)?.into()),
+            "--repo" => repo = Some(it.next().ok_or_else(wrong_line)?.into()),
+            "--template" => template = Some(it.next().ok_or_else(wrong_line)?),
             "--level" => {
                 let v = it
                     .next()
                     .and_then(|v| v.parse::<u8>().ok())
                     .filter(|v| *v <= 10);
-                level = Some(v.ok_or_else(|| bad("--level must be 0-10"))?);
+                level = Some(v.ok_or_else(|| wrong_words("--level must be 0-10"))?);
             }
             "--clear" => clear = true,
             "--json" => json_flag = true,
             "--env" => env = true,
-            _ => return Err(bad(usage)),
+            _ => return Err(wrong_line()),
         }
     }
-    let now = now_utc();
+    let now = crate::clock::seconds(crate::clock::now());
     match sub {
         "ab" if json_flag => {
             let _state_lock = ab::lock_state(&root)?;
@@ -401,7 +536,7 @@ fn execute_ab(sub: &str, args: Vec<String>, usage: &str) -> io::Result<(String, 
             Ok((crate::canonical::to_string_pretty(&doc)?, 0))
         }
         "set" => {
-            let agent = agent.ok_or_else(|| bad(usage))?;
+            let agent = agent.ok_or_else(wrong_line)?;
             let doc = ab::set_for(
                 &root,
                 &agent,
@@ -414,174 +549,34 @@ fn execute_ab(sub: &str, args: Vec<String>, usage: &str) -> io::Result<(String, 
             Ok((crate::canonical::to_string_pretty(&doc)?, 0))
         }
         "select" if json_flag || env => {
-            let (agent, model) = (
-                agent.ok_or_else(|| bad(usage))?,
-                model.ok_or_else(|| bad(usage))?,
-            );
-            let inp = crate::profile::Inputs {
-                ledger: crate::store::ledger_dir(&root),
-                benchmarks: crate::store::benchmarks(&root),
-                bench: crate::store::bench(&root),
+            let (Some(agent), Some(model)) = (agent, model) else {
+                return Err(wrong_line());
             };
-            let measured =
-                ab::measured_tier(&crate::profile::build(&inp, None)?, &agent, Some(&model));
-            // The arm is drawn from the run id; without one, from the task
-            // and the time.
-            let rid = run_id
-                .clone()
-                .unwrap_or_else(|| format!("{}|{now}", task.as_deref().unwrap_or("")));
-            let (tier, mut tpl, mut why) =
-                ab::select_run(&root, &agent, &model, measured, &now, &rid)?;
-            let limits = ab::probation(
-                &ab::load_state(&root)?,
-                &crate::report::hourly::agent_name(&agent),
-                &model,
-            )
-            .map(|p| p.1);
-            let _state_lock = ab::lock_state(&root)?;
-            let state = ab::load_state(&root)?;
-            let key = crate::report::hourly::agent_name(&agent);
-            let level = dispatch_level(&state, &key, &model);
-            // The context sweep's pick: advice only until the owner approves it.
-            let context_advice = state["agents"][&key]["tune"]["context_best"][&model]
-                .as_object()
-                .map(|b| {
-                    json!({"setting": b.get("setting"), "pass_rate": b.get("pass_rate"),
-                                "usd_per_pass": b.get("usd_per_pass"), "ci95": b.get("ci95"),
-                                "at": b.get("at"), "applied": false})
-                });
-            if let Some(c) = &context_advice {
-                eprintln!(
-                    "context advice (not applied): {} (pass rate {}, $/pass {})",
-                    c["setting"].as_str().unwrap_or("?"),
-                    c["pass_rate"],
-                    c["usd_per_pass"]
-                );
-            }
-            // T660: the prompt is compiled here (tier, template, level) and
-            // written to --prompt-out; only then is it "applied" and labelled.
-            let (mut class, mut applied, mut refusal) = (None, false, None::<Value>);
-            if let Some(t) = &task
-                && let Some((_, row)) = find_row(&root, t)?
-            {
-                let tags = row_tags(&root, &row).map_err(bad)?;
-                class = Some(ab::class_text(&tags));
-                let a = &state["agents"][&key];
-                let setting = sweep::default_for(&a["tune"], &model, &row).filter(|_| {
-                    ab::override_template(a, &model).is_none() && tags.scope <= tier.max_scope()
-                });
-                if let Some(s) = setting {
-                    tpl = s.id();
-                    why = "prompt_sweep";
-                }
-                if let Some(out) = &prompt_out {
-                    let compiled = if let Some(s) = setting {
-                        crate::agents::context_window(&root, &key, &model)
-                            .and_then(|window| {
-                                sweep::dispatch(
-                                    s,
-                                    &row,
-                                    &brief(&root, &row),
-                                    repo.as_deref(),
-                                    window,
-                                )
-                            })
-                            .map_err(|e| json!({"reason":e.to_string()}))
-                    } else {
-                        compile_row(
-                            &root,
-                            t,
-                            &row,
-                            &tags,
-                            tier,
-                            Some(level),
-                            Some(&tpl),
-                            repo.as_deref(),
-                        )
-                    };
-                    match compiled {
-                        Ok(doc) => {
-                            fs::write(out, doc["prompt"].as_str().unwrap_or(""))?;
-                            applied = true;
-                        }
-                        Err(doc) => refusal = Some(doc),
-                    }
-                }
-            }
-            let mut state = state;
-            let e = &mut state["agents"][&key];
-            if e.is_object() {
-                e["dispatched_tier"] = if applied {
-                    json!(tier.name())
-                } else {
-                    json!(null)
-                };
-                ab::save_state(&root, &state)?;
-            }
-            let (tier_l, tpl_l, level_l) = if applied {
-                (tier.name().to_owned(), tpl.clone(), level.to_string())
-            } else {
-                (
-                    "advisory".to_owned(),
-                    "advisory".to_owned(),
-                    "advisory".to_owned(),
-                )
+            let select = Select {
+                root,
+                agent: agent_name(&agent),
+                model,
+                task,
+                run_id,
+                prompt_out,
+                repo,
             };
-            if env {
-                let mut out = format!(
-                    "DISPATCH_PROMPT_CLASS={}\nDISPATCH_TIER={tier_l}\nDISPATCH_TEMPLATE_VERSION={tpl_l}\nDISPATCH_PROMPT_LEVEL={level_l}\nDISPATCH_PROMPT_APPLIED={}",
-                    class.clone().unwrap_or_default(),
-                    u8::from(applied)
-                );
-                if applied && let Some(p) = &prompt_out {
-                    out.push_str(&format!("\nDISPATCH_PROMPT_FILE={}", p.display()));
-                }
-                if let Some(c) = &context_advice {
-                    out.push_str(&format!(
-                        "\nDISPATCH_CONTEXT_ADVICE={}\nDISPATCH_CONTEXT_APPLIED=0",
-                        c["setting"].as_str().unwrap_or("")
-                    ));
-                }
-                if let Some(l) = &limits {
-                    out.push('\n');
-                    out.push_str(&ab::probation_env(l));
-                }
-                Ok((out, 0))
-            } else {
-                Ok((
-                    crate::canonical::to_string_pretty(&json!({
-                        "agent": key,
-                        "model": model,
-                        "prompt_class": class,
-                        "tier": tier_l,
-                        "template_version": tpl_l,
-                        "level": level_l,
-                        "applied": applied,
-                        "prompt_file": if applied { json!(prompt_out.as_ref().map(|p| p.display().to_string())) } else { json!(null) },
-                        "selected": {"tier": tier.name(), "template_version": tpl, "level": level},
-                        "refused": refusal,
-                        "why": why,
-                        "probation": limits,
-                        "context_advice": context_advice,
-                    }))?,
-                    0,
-                ))
-            }
+            let answer = select.answer(&now)?;
+            Ok((select.print(&answer, env)?, 0))
         }
-        _ => Err(bad(usage)),
+        _ => Err(wrong_line()),
     }
 }
 
 /// `aeon tune --agent X [--model M] [--setpoint V] [--dry-run | --mode benchmark --approved TOKEN] [--max-usd D] [--root DIR] [--json]`
-/// or `aeon tune --all --due [...]` (T624). Without `--approved` it is a
+/// or `aeon tune --all --due [...]` . Without `--approved` it is a
 /// dry run: the plan (agents, attempts, estimated tokens and dollars, quota
 /// used) and the approval token only that plan produces. A real pass that
-/// calibrates needs `--approved TOKEN`; the heartbeat only dry-runs.
+/// calibrates needs `--approved TOKEN`.
 pub fn execute_tune_cmd(args: Vec<OsString>) -> io::Result<String> {
     if args.first().is_some_and(|a| a == "show") {
         return execute_tuning_read(args.into_iter().skip(1));
     }
-    let usage = "expected tune --agent X [--model M] [--setpoint V] [--dry-run | --mode benchmark --approved TOKEN] [--max-usd D] [--effort-sweep | --context-sweep | --prompt-sweep [--role ROLE]] [--ignore-off] [--pace RPM] [--root DIR] [--json], or tune --all --due [--setpoint V] [--dry-run | --mode benchmark --approved TOKEN] [--max-usd D] [--root DIR] [--json]";
     let mut it = args.into_iter().map(|a| a.to_string_lossy().into_owned());
     let (mut root, mut agent, mut model) = (crate::store::default_root(), None, None);
     let (mut all, mut due, mut dry, mut setpoint) = (false, false, false, pid::DEFAULT_SETPOINT);
@@ -593,11 +588,11 @@ pub fn execute_tune_cmd(args: Vec<OsString>) -> io::Result<String> {
     let mut benchmark = false;
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--root" => root = it.next().ok_or_else(|| bad(usage))?.into(),
-            "--agent" => agent = Some(it.next().ok_or_else(|| bad(usage))?),
-            "--model" => model = Some(it.next().ok_or_else(|| bad(usage))?),
+            "--root" => root = it.next().ok_or_else(wrong_line)?.into(),
+            "--agent" => agent = Some(it.next().ok_or_else(wrong_line)?),
+            "--model" => model = Some(it.next().ok_or_else(wrong_line)?),
             "--mode" if it.next().as_deref() == Some("benchmark") => benchmark = true,
-            "--approved" => approved = Some(it.next().ok_or_else(|| bad(usage))?),
+            "--approved" => approved = Some(it.next().ok_or_else(wrong_line)?),
             "--max-usd" => {
                 max_usd = it
                     .next()
@@ -610,7 +605,7 @@ pub fn execute_tune_cmd(args: Vec<OsString>) -> io::Result<String> {
                     .next()
                     .and_then(|v| v.parse::<f64>().ok())
                     .filter(|v| *v > 0.0 && *v <= 1.0)
-                    .ok_or_else(|| bad("--setpoint must be within (0, 1]"))?
+                    .ok_or_else(|| wrong_words("--setpoint must be within (0, 1]"))?
             }
             "--all" => all = true,
             "--due" => due = true,
@@ -618,18 +613,20 @@ pub fn execute_tune_cmd(args: Vec<OsString>) -> io::Result<String> {
             "--effort-sweep" => sweep = true,
             "--context-sweep" => context_sweep = true,
             "--prompt-sweep" => prompt_sweep = true,
-            "--role" => role = Some(it.next().ok_or_else(|| bad(usage))?),
+            "--role" => role = Some(it.next().ok_or_else(wrong_line)?),
             "--ignore-off" => ignore_off = true,
             "--pace" => {
                 pace = Some(
                     it.next()
                         .and_then(|v| v.parse::<f64>().ok())
                         .filter(|v| v.is_finite() && *v > 0.0)
-                        .ok_or_else(|| bad("--pace must be attempts per minute, above 0"))?,
+                        .ok_or_else(|| {
+                            wrong_words("--pace must be attempts per minute, above 0")
+                        })?,
                 )
             }
             "--json" => {}
-            _ => return Err(bad(usage)),
+            _ => return Err(wrong_line()),
         }
     }
     if agent.is_some() == all
@@ -643,7 +640,7 @@ pub fn execute_tune_cmd(args: Vec<OsString>) -> io::Result<String> {
             .as_deref()
             .is_some_and(|r| !prompt_sweep || !sweep::ROLES.contains(&r))
     {
-        return Err(bad(usage));
+        return Err(wrong_line());
     }
     // A real pass calibrates (runs benchmarks): benchmark mode only.
     if approved.is_some() && !benchmark {
@@ -667,13 +664,7 @@ pub fn execute_tune_cmd(args: Vec<OsString>) -> io::Result<String> {
         prompt_sweep: prompt_sweep.then_some(role.as_deref().unwrap_or("all")),
         ignore_off,
         pace,
-        now: chrono::DateTime::from_timestamp(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs() as i64),
-            0,
-        )
-        .unwrap_or_default(),
+        now: crate::clock::now(),
     };
     let mut runner = tune::BenchRunner {
         root: root.clone(),
@@ -709,13 +700,14 @@ pub const TUNING_FIELDS: &[&str] = &[
 /// tuning-state.json, agents by name, optionally one agent (any case).
 /// Read only: nothing is applied or written, not even for a broken file.
 pub fn tuning(root: &Path, agent: Option<&str>) -> io::Result<Value> {
-    let state: Value = match ab::read_state_text(root) {
+    let mut state: Value = match ab::read_state_text(root) {
         Ok(t) => serde_json::from_str(&t).map_err(|e| {
             io::Error::new(io::ErrorKind::InvalidData, format!("{}: {e}", ab::STATE))
         })?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => json!({}),
         Err(e) => return Err(e),
     };
+    tune::evidence::strike(&mut state, &*crate::strike::Strikes::load(root)?);
     let mut agents = serde_json::Map::new();
     if let Some(all) = state["agents"].as_object() {
         let mut names: Vec<&String> = all.keys().collect();
@@ -736,15 +728,14 @@ pub fn tuning(root: &Path, agent: Option<&str>) -> io::Result<Value> {
 
 /// `tune show [--agent X] [--root DIR] [--json]`.
 fn execute_tuning_read(args: impl Iterator<Item = OsString>) -> io::Result<String> {
-    let usage = "expected tune show [--agent X] [--root DIR] [--json]";
     let mut it = args.map(|a| a.to_string_lossy().into_owned());
     let (mut root, mut agent) = (crate::store::default_root(), None);
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--root" => root = it.next().ok_or_else(|| bad(usage))?.into(),
-            "--agent" if agent.is_none() => agent = Some(it.next().ok_or_else(|| bad(usage))?),
+            "--root" => root = it.next().ok_or_else(wrong_line)?.into(),
+            "--agent" if agent.is_none() => agent = Some(it.next().ok_or_else(wrong_line)?),
             "--json" => {}
-            _ => return Err(bad(usage)),
+            _ => return Err(wrong_line()),
         }
     }
     Ok(crate::canonical::to_string_pretty(&tuning(
@@ -753,9 +744,8 @@ fn execute_tuning_read(args: impl Iterator<Item = OsString>) -> io::Result<Strin
     )?)?)
 }
 
-/// `prompt tune-step [--agent X] [--metric landed|lpd] [--setpoint V] [--dry-run] [--root DIR] --json` (T623).
+/// `prompt tune-step [--agent X] [--metric landed|lpd] [--setpoint V] [--dry-run] [--root DIR] --json`.
 fn execute_tune(args: Vec<String>) -> io::Result<String> {
-    let usage = "expected prompt tune-step [--agent X] [--metric landed|lpd] [--setpoint V] [--dry-run] [--root DIR] --json";
     let mut it = args.into_iter();
     let (mut root, mut agent, mut metric, mut setpoint) = (
         crate::store::default_root(),
@@ -766,13 +756,13 @@ fn execute_tune(args: Vec<String>) -> io::Result<String> {
     let (mut dry, mut js) = (false, false);
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--root" => root = it.next().ok_or_else(|| bad(usage))?.into(),
-            "--agent" => agent = Some(it.next().ok_or_else(|| bad(usage))?),
+            "--root" => root = it.next().ok_or_else(wrong_line)?.into(),
+            "--agent" => agent = Some(it.next().ok_or_else(wrong_line)?),
             "--metric" => {
                 metric = match it.next().as_deref() {
                     Some("landed") => pid::Metric::Landed,
                     Some("lpd") => pid::Metric::LinesPerDime,
-                    _ => return Err(bad("--metric must be landed or lpd")),
+                    _ => return Err(wrong_words("--metric must be landed or lpd")),
                 }
             }
             "--setpoint" => {
@@ -780,22 +770,25 @@ fn execute_tune(args: Vec<String>) -> io::Result<String> {
                     .next()
                     .and_then(|v| v.parse::<f64>().ok())
                     .filter(|v| v.is_finite() && *v > 0.0);
-                setpoint = Some(v.ok_or_else(|| bad("--setpoint must be a positive number"))?);
+                setpoint =
+                    Some(v.ok_or_else(|| wrong_words("--setpoint must be a positive number"))?);
             }
             "--dry-run" => dry = true,
             "--json" => js = true,
-            _ => return Err(bad(usage)),
+            _ => return Err(wrong_line()),
         }
     }
     if !js {
-        return Err(bad(usage));
+        return Err(wrong_line());
     }
     let setpoint = match (setpoint, metric) {
         (Some(v), _) => v,
         (None, pid::Metric::Landed) => pid::DEFAULT_SETPOINT,
-        (None, pid::Metric::LinesPerDime) => return Err(bad("--metric lpd needs --setpoint")),
+        (None, pid::Metric::LinesPerDime) => {
+            return Err(wrong_words("--metric lpd needs --setpoint"));
+        }
     };
-    let now = now_utc();
+    let now = crate::clock::seconds(crate::clock::now());
     let doc = pid::tune_step(
         &root,
         &pid::Tune {
@@ -813,15 +806,8 @@ fn execute_tune(args: Vec<String>) -> io::Result<String> {
 mod tuning_tests {
     use super::*;
 
-    fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "aeon-tuning-{name}-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    fn temp(name: &str) -> crate::scratch::Scratch {
+        crate::scratch::test_dir(&format!("tuning-{name}"))
     }
 
     #[test]
@@ -859,7 +845,6 @@ mod tuning_tests {
         assert_eq!(one["agents"]["Grok"]["seed"], 7);
         // Served, never applied: the state file is unchanged.
         assert_eq!(fs::read_to_string(root.join(ab::STATE)).unwrap(), text);
-        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -878,7 +863,6 @@ mod tuning_tests {
         assert!(err.to_string().contains("--mode benchmark"));
         // Nothing was written by the refused pass.
         assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
-        let _ = fs::remove_dir_all(&root);
     }
 }
 
@@ -906,12 +890,11 @@ mod mod_edge_tests {
 
     #[test]
     fn stored_tags_are_validated_and_missing_tags_inferred() {
-        let root = Path::new(".");
-        let inferred = row_tags(root, &json!({"files": ["one.rs"]})).unwrap();
+        let inferred = row_tags(&json!({"files": ["one.rs"]})).unwrap();
         assert!(inferred.inferred);
         let stored = json!({"tags": {"kind": "fix", "scope": "file", "context": "read", "checkable": "review"}});
-        assert!(!row_tags(root, &stored).unwrap().inferred);
-        assert!(row_tags(root, &json!({"tags": {"kind": "nonsense"}})).is_err());
+        assert!(!row_tags(&stored).unwrap().inferred);
+        assert!(row_tags(&json!({"tags": {"kind": "nonsense"}})).is_err());
     }
 
     #[test]
@@ -971,7 +954,7 @@ mod mod_edge_tests {
 
     #[test]
     fn queue_lookup_list_and_tag_handle_missing_and_malformed_rows() {
-        let root = std::env::temp_dir().join(format!("aeon-mod-edge-{}", std::process::id()));
+        let root = crate::scratch::test_dir("mod-edge");
         fs::create_dir_all(crate::store::tasks(&root)).unwrap();
         let path = crate::store::tasks(&root).join("Alpha.json");
         fs::write(

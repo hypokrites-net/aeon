@@ -69,7 +69,7 @@ impl Cell {
             accuracy: f64::from(passed) / f64::from(judged),
             repeat_rates,
             stddev: variance.sqrt(),
-            ci95: crate::profile::wilson(passed, judged),
+            ci95: crate::profile::wilson(passed.into(), judged.into()),
             charged_usd,
         })
     }

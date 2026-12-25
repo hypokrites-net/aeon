@@ -2,11 +2,12 @@
 //! A single as-of view for the live table and hourly report. OpenRouter
 //! credits measure the account, while charges identify individual clients.
 use super::metered;
+use crate::names::agent_name;
 use crate::{
-    brief::pacific,
     history::amount,
     ledger::Ledger,
-    report::hourly::{RETIRED, agent_name, is_retired, when},
+    report::hourly::{is_retired, when},
+    target::{self, Standing},
 };
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
@@ -15,7 +16,7 @@ use std::collections::BTreeMap;
 
 type Time = DateTime<Utc>;
 
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, Clone)]
 pub(crate) struct Usage {
     pub balance_usd: Option<f64>,
     pub balance_pct: Option<f64>,
@@ -23,6 +24,9 @@ pub(crate) struct Usage {
     pub pace: &'static str,
     pub eta: Option<String>,
     pub models: BTreeMap<String, Model>,
+    /// Where it is to be by a date, when somebody said so ([`crate::target`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<Standing>,
     /// When the window of the last good reading ended, or the newest probe
     /// failed with no good reading at all: usage is then unknown and
     /// `last_good` says how old the old figure is.
@@ -37,15 +41,25 @@ pub(crate) struct Usage {
     /// When the reading in use was taken.
     #[serde(skip)]
     pub read_at: Option<Time>,
+    /// That reading, or the last one, came by itself with the agent's work,
+    /// not by hand.
+    #[serde(skip)]
+    pub automatic: bool,
+    /// It is from a file that changes only while the agent works.
+    #[serde(skip)]
+    pub last_run: bool,
+    /// How much of the money last paid in is left, from 0 to 1.
+    #[serde(skip)]
+    pub left_share: Option<f64>,
     #[serde(skip)]
     probe: Option<f64>,
     #[serde(skip)]
-    reset: Option<Time>,
+    pub reset: Option<Time>,
     #[serde(skip)]
     spent: Option<f64>,
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, Clone)]
 pub(crate) struct Model {
     pub spent_usd: Option<f64>,
     pub used_pct: Option<f64>,
@@ -68,15 +82,28 @@ impl Usage {
             });
         }
     }
-    /// How old the reading in use is: once that is over an hour, or at any
+    /// How old the reading in use is: once that is over 20 minutes, or at any
     /// age when a later probe failed.
     pub fn note(&self, now: Time) -> Option<String> {
         let old = now - self.read_at?;
-        let read = format!("read {} ago", age(old));
+        let read = match self.last_run {
+            true => format!("last run {} ago", age(old)),
+            false => format!("read {} ago", age(old)),
+        };
         if self.probe_failed_at.is_some() {
             return Some(format!("{read}, probe failed"));
         }
-        (old > Duration::hours(1)).then_some(read)
+        (old > Duration::minutes(20)).then_some(read)
+    }
+    /// What is left of the plan now at an even pace to the end of the window
+    /// or, before that, to the target.
+    pub fn even(&self, now: Time) -> Option<f64> {
+        let reset = self.reset?;
+        Some(match &self.target {
+            Some(t) => 1. - line(reset - Duration::weeks(1), now, t) / 100.,
+            None => days(now, reset) / 7.,
+        })
+        .map(|even| even.clamp(0., 1.))
     }
     pub fn balance(&self) -> String {
         if self.unavailable_since.is_some() {
@@ -117,6 +144,18 @@ fn days(start: Time, now: Time) -> f64 {
     (now - start).num_milliseconds() as f64 / 86_400_000.
 }
 
+/// The percent to have used by `now`, on a straight line from the start of the
+/// period to the target.
+fn line(start: Time, now: Time, target: &Standing) -> f64 {
+    let whole = days(start, target.ends_effective);
+    let part = if whole > 0. {
+        days(start, now) / whole
+    } else {
+        1.
+    };
+    target.used * part.clamp(0., 1.)
+}
+
 fn daily(cost: Option<f64>, elapsed: Option<f64>) -> Option<f64> {
     let rate = cost? / elapsed?.max(1. / 24.);
     rate.is_finite().then_some(rate)
@@ -139,15 +178,19 @@ struct Account {
     failed: Option<Time>,
 }
 
+/// Whether a balance was read after money was paid in: what is spent counts
+/// anew from there.
+pub(crate) fn paid_in(balance: &Value) -> bool {
+    let note = balance["note"].as_str().unwrap_or("").to_ascii_lowercase();
+    note.starts_with("opening") || note.starts_with("deposit")
+}
+
 impl Account {
     fn observe(&mut self, at: Time, event: &Value) {
         let Some(value) = event["usd_remaining"].as_f64() else {
             return;
         };
-        let note = event["note"].as_str().unwrap_or("").to_ascii_lowercase();
-        if (note.starts_with("opening") || note.starts_with("deposit"))
-            && self.opening.is_none_or(|(prev, _)| at >= prev)
-        {
+        if paid_in(event) && self.opening.is_none_or(|(prev, _)| at >= prev) {
             self.opening = Some((at, value.max(0.)));
         }
         if self.balance.is_none_or(|(prev, _)| at >= prev) {
@@ -169,6 +212,9 @@ impl Account {
         row.observe(since, left, now);
         if since.is_none() {
             row.balance_usd = self.balance.map(|(_, usd)| usd);
+            let paid = self.opening.map(|(_, usd)| usd).filter(|usd| *usd > 0.);
+            let share = |(left, paid): (f64, f64)| (left / paid).clamp(0., 1.);
+            row.left_share = row.balance_usd.zip(paid).map(share);
         }
     }
 
@@ -184,16 +230,19 @@ impl Account {
         })
     }
 
-    fn eta(&self, now: Time, spent: Option<f64>) -> Option<String> {
-        let (start, _) = self.opening?;
+    /// When all is spent at this rate, or as much as the target says.
+    fn eta(&self, now: Time, spent: Option<f64>, target: Option<&Standing>) -> Option<String> {
+        let (start, paid) = self.opening?;
         let (_, balance) = self.balance?;
+        let kept = target.map_or(0., |t| paid * (1. - t.used / 100.));
+        let balance = (balance - kept).max(0.);
         let rate = daily(spent, Some(days(start, now)))?;
         if rate == 0. {
             return Some("no spend yet".into());
         }
         let seconds = balance / rate * 86400.;
         let date = now.checked_add_signed(Duration::try_seconds(seconds.round() as i64)?)?;
-        Some(format!("ETA {}", pacific(date).format("%a %-d %b")))
+        Some(format!("ETA {}", date.format("%a %-d %b")))
     }
 }
 
@@ -294,6 +343,9 @@ fn subscriptions(ledger: &Ledger, now: Time, rows: &mut Rows) {
         let since = newest.unknown_since();
         let good = newest.good.as_ref();
         row.probe_failed_at = newest.failed.map(|t| t.to_rfc3339());
+        let source = good.map_or("", |g| g.source.as_str());
+        row.automatic = matches!(source, crate::store::statusline::SOURCE | "claude-stream");
+        row.last_run = matches!(source, "rollout.rate_limits" | "session");
         row.reset = good.and_then(|g| g.reset).filter(|t| *t > now);
         let used = good.map(|g| (g.at, format!("{}% used", (g.used_pct * 10.).round() / 10.)));
         row.observe(since, used, now);
@@ -308,16 +360,17 @@ pub(crate) fn percent(p: f64) -> f64 {
     (p * 100.).round() / 100.
 }
 
-pub(crate) fn age(span: Duration) -> String {
-    let mins = span.num_minutes().max(0);
-    match mins {
-        m if m < 60 => format!("{m}m"),
-        m if m < 48 * 60 => format!("{}h", m / 60),
-        m => format!("{}d", m / (24 * 60)),
-    }
+/// How old something is, and 0 when the clock is behind it.
+pub(crate) fn age(old: Duration) -> String {
+    crate::words::largest(old.to_std().unwrap_or_default())
 }
 
 pub(crate) fn rows(ledger: &Ledger, now: Time) -> Rows {
+    rows_without(ledger, now, &super::retired())
+}
+
+/// [`rows`] without those of the `retired` agents.
+pub(crate) fn rows_without(ledger: &Ledger, now: Time, retired: &[&str]) -> Rows {
     let mut rows = Rows::new();
     subscriptions(ledger, now, &mut rows);
     let (account, mut charges, unlinked) = credits(ledger, now, &mut rows);
@@ -353,9 +406,8 @@ pub(crate) fn rows(ledger: &Ledger, now: Time) -> Rows {
         let row = rows.entry(name).or_default();
         let cost = in_period
             .then(|| {
-                charge
-                    .map(|(_, _, cost)| cost)
-                    .or_else(|| amount(&end["cost_usd"]))
+                amount(&end["cost_usd"])
+                    .or(charge.map(|(_, _, cost)| cost))
                     .or_else(|| amount(&end["usd"]))
                     .or_else(|| amount(&run.get("progress")?["cost_usd"]))
             })
@@ -365,7 +417,7 @@ pub(crate) fn rows(ledger: &Ledger, now: Time) -> Rows {
         if (!live && text(run, "model").is_none())
             || end["retired"] == true
             || run.get("start").is_some_and(|s| s["retired"] == true)
-            || is_retired(label.split('·').next().unwrap_or(""), RETIRED)
+            || is_retired(label.split('·').next().unwrap_or(""), retired)
         {
             continue;
         }
@@ -383,7 +435,13 @@ pub(crate) fn rows(ledger: &Ledger, now: Time) -> Rows {
             add(&mut rows.entry(name).or_default().spent, Some(cost));
         }
     }
-    compute_rates(&mut rows, &account, now);
+    let targets = target::holding(ledger, now);
+    for (name, row) in &mut rows {
+        // Money at OpenRouter is one account for all who are paid from it.
+        let account = || targets.get("OpenRouter").filter(|_| metered(name));
+        row.target = targets.get(name).or_else(account).cloned();
+    }
+    compute_rates(&mut rows, &account, now, retired);
     rows
 }
 
@@ -394,10 +452,11 @@ pub(crate) fn router(ledger: &Ledger, now: Time) -> Option<Usage> {
     account.balance.map(|(t, _)| t).or(account.failed)?;
     let mut row = Usage::default();
     account.fill(&mut row, now);
+    row.target = target::holding(ledger, now).remove("OpenRouter");
     Some(row)
 }
 
-fn compute_rates(rows: &mut Rows, account: &Account, now: Time) {
+fn compute_rates(rows: &mut Rows, account: &Account, now: Time, retired: &[&str]) {
     let opening = account.opening.map(|(t, _)| t);
     let total = rows
         .iter()
@@ -405,8 +464,7 @@ fn compute_rates(rows: &mut Rows, account: &Account, now: Time) {
         .filter_map(|(_, r)| r.spent)
         .sum();
     let spent = account.spend(total);
-    let eta = account.eta(now, spent);
-    rows.retain(|name, _| name != "OpenRouter" && !is_retired(name, RETIRED));
+    rows.retain(|name, _| name != "OpenRouter" && !is_retired(name, retired));
     let single = rows.keys().filter(|a| metered(a)).count() == 1;
     for (name, row) in rows {
         let paid = metered(name);
@@ -416,7 +474,11 @@ fn compute_rates(rows: &mut Rows, account: &Account, now: Time) {
             row.reset.map(|t| t - Duration::weeks(1))
         };
         let elapsed = start.map(|t| days(t, now));
-        let target = elapsed.map(|d| if paid { 10. * d } else { 98. * d / 7. });
+        let target = start.zip(elapsed).map(|(start, d)| match &row.target {
+            Some(target) => line(start, now, target),
+            None if paid => 10. * d,
+            None => 98. * d / 7.,
+        });
         let share = |cost: Option<f64>| {
             let (_, budget) = account.opening?;
             (budget > 0.).then_some(100. * cost? / budget)
@@ -427,7 +489,8 @@ fn compute_rates(rows: &mut Rows, account: &Account, now: Time) {
             row.usd_per_day = daily(cost, elapsed);
             // The pace stands with the reading: unknown when that is.
             let current = row.unavailable_since.is_none();
-            row.eta = eta.clone().filter(|_| current);
+            let eta = account.eta(now, spent, row.target.as_ref());
+            row.eta = eta.filter(|_| current);
             row.pace = pace(share(cost).filter(|_| current), target);
         } else {
             let used = row.probe;
@@ -467,6 +530,33 @@ mod tests {
     }
 
     #[test]
+    fn a_figure_shows_its_age_after_twenty_minutes_and_how_it_came() {
+        let row = |source: &str, at: &str| {
+            let line = format!(
+                r#"{{"event":"probe","agent":"Claude","window":"weekly","used_pct":40,"resets_at":"2026-12-20T00:00:00Z","ts":"{at}","source":"{source}"}}"#
+            );
+            let row = read(&line).remove("Claude").unwrap();
+            (row.note(time("2026-12-17T12:00:00Z")), row.automatic)
+        };
+        assert_eq!(row("record", "2026-12-17T11:40:00Z"), (None, false));
+        let read = |s: &str| Some(s.to_owned());
+        assert_eq!(
+            row("record", "2026-12-17T11:39:00Z"),
+            (read("read 21m ago"), false)
+        );
+        assert_eq!(
+            row("claude-code", "2026-12-17T11:39:00Z"),
+            (read("read 21m ago"), true)
+        );
+        assert!(row("claude-stream", "2026-12-17T11:39:00Z").1);
+        // Codex writes its file only while it works.
+        assert_eq!(
+            row("rollout.rate_limits", "2026-12-17T11:39:00Z"),
+            (read("last run 21m ago"), false)
+        );
+    }
+
+    #[test]
     fn account_readings_without_charges_and_zero_or_missing_balance() {
         let opening = r#"{"event":"balance","agent":"DeepSeek-OR","usd_remaining":51,"note":"Opening","ts":"2026-12-14T00:00:00Z"}"#;
         let none = read(opening);
@@ -501,6 +591,47 @@ mod tests {
         assert_eq!(row.daily(), "$24.00/day");
         assert_eq!(row.balance(), "$0.00");
         assert_eq!(row.eta.as_deref(), Some("ETA Thu 17 Dec"));
+    }
+
+    #[test]
+    fn a_run_costs_what_its_corrected_end_says_not_its_balance() {
+        let rows = read(
+            r#"{"event":"balance","agent":"GLM-OR","usd_remaining":60,"note":"opening","ts":"2026-12-16T12:00:00Z"}
+{"event":"end","run_id":"r","agent":"GLM-OR","cost_usd":7,"ts":"2026-12-17T11:00:00Z"}
+{"event":"balance","run_id":"r","agent":"GLM-OR","cost_usd":7,"ts":"2026-12-17T11:01:00Z"}
+{"event":"correction","run_id":"r","cost_usd":9}"#,
+        );
+        assert_eq!(rows["GLM-OR"].daily(), "$9.00/day");
+    }
+
+    #[test]
+    fn only_agents_marked_as_retired_are_left_out() {
+        let input = r#"{"event":"balance","agent":"nemotron","usd_remaining":60,"note":"opening","ts":"2026-12-16T12:00:00Z"}
+{"event":"balance","agent":"GLM-OR","cost_usd":2,"ts":"2026-12-17T11:00:00Z"}"#;
+        let ledger = crate::ledger::read(input.as_bytes()).unwrap();
+        let names = |retired: &[&str]| {
+            let rows = rows_without(&ledger, time("2026-12-17T12:00:00Z"), retired);
+            rows.into_keys().collect::<Vec<_>>()
+        };
+        assert_eq!(names(&[]), ["GLM-OR", "Nemotron-OR"]);
+        assert_eq!(names(&["Nemotron-OR"]), ["GLM-OR"]);
+    }
+
+    #[test]
+    fn money_has_the_share_that_is_left_of_the_last_payment() {
+        let left = |usd: f64| {
+            let lines = format!(
+                r#"{{"event":"balance","agent":"DeepSeek-OR","note":"opening","usd_remaining":50,"ts":"2026-12-16T12:00:00Z"}}
+{{"event":"balance","agent":"DeepSeek-OR","usd_remaining":{usd},"ts":"2026-12-17T09:00:00Z"}}"#
+            );
+            read(&lines)["DeepSeek-OR"].left_share
+        };
+        assert_eq!(left(42.), Some(0.84));
+        assert_eq!((left(0.), left(60.)), (Some(0.), Some(1.)));
+        let unpaid = read(
+            r#"{"event":"balance","agent":"DeepSeek-OR","usd_remaining":42,"ts":"2026-12-17T09:00:00Z"}"#,
+        );
+        assert_eq!(unpaid["DeepSeek-OR"].left_share, None);
     }
 
     #[test]
@@ -584,8 +715,11 @@ mod tests {
             &serde_json::json!({"usd_remaining":99}),
         );
         assert_eq!(account.spend(7.), Some(8.));
-        assert_eq!(account.eta(now, Some(0.)).as_deref(), Some("no spend yet"));
-        assert_eq!(account.eta(now, None), None);
+        assert_eq!(
+            account.eta(now, Some(0.), None).as_deref(),
+            Some("no spend yet")
+        );
+        assert_eq!(account.eta(now, None, None), None);
     }
 
     #[test]

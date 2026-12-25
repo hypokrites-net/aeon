@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: BSD-3-Clause
 use super::{
     Snapshot,
+    errand::Errand,
     jobs::{self, Pick},
     label,
 };
-use crate::{Agent, agents::matches_process, run::policy};
-use std::{collections::VecDeque, path::Path};
+use crate::{Agent, agents::matches_process, run::evaluate, store::kept::Kept};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, SystemTime},
+};
 
 impl Snapshot {
     // Reflow on resize without re-reading action logs.
@@ -32,24 +38,7 @@ impl Snapshot {
             } else {
                 rows.extend(detail.first().cloned());
             }
-            let value = super::panes::detail_context(self, id);
-            let line = format!("Context {value}");
-            let width = super::panes::width(self.size);
-            if self.size.0 == 0 || self.size.1 == 0 || line.len() <= width {
-                rows.push(line);
-            } else {
-                rows.push("Context".into());
-                // The gauge contains only ASCII digits and punctuation.
-                rows.extend(
-                    value
-                        .as_bytes()
-                        .chunks(width)
-                        .map(|part| String::from_utf8_lossy(part).into_owned()),
-                );
-            }
-            if let Some((agent, _)) = self.agents.as_ref().and_then(|f| f.trees.get(&id)) {
-                self.quota(*agent).append(&mut rows, width);
-            }
+            rows.push(self.account());
             self.position(&mut rows);
             rows.extend(detail.iter().skip(1).cloned());
         } else {
@@ -68,6 +57,15 @@ impl Snapshot {
         }
     }
 
+    /// What is left of the selected row's provider, and its pace.
+    pub(super) fn account(&self) -> String {
+        let provider = self.view.selected.as_ref().map_or("", Pick::provider);
+        let (balance, pace) = jobs::reading(self, provider);
+        let note = jobs::reading_note(self, provider);
+        let note = note.map_or(String::new(), |note| format!("  {note}"));
+        format!("Balance {balance}  Pace {pace}{note}")
+    }
+
     /// On a short screen, which of the rows this is.
     fn position(&self, rows: &mut Vec<String>) {
         if self.size.0 == 0 || !(1..24).contains(&self.size.1) {
@@ -80,13 +78,29 @@ impl Snapshot {
         }
     }
 
+    /// The open details as this look has them, and what only the logs say
+    /// asked for: until that is there the last one shows, or that it is read.
+    /// An agent's logs are asked for once at a time, however long that takes.
     pub(super) fn load_detail(&mut self, logs: &Path) {
+        self.ask_words();
+        if let Some(agent) = self.refresh_detail()
+            && !self.view.reading.contains(&agent)
+        {
+            self.view.reading.push(agent);
+            let want = Errand::Actions(agent, logs.to_owned());
+            self.view.wants.push(want);
+        }
+    }
+
+    /// The agent whose logs belong to the details.
+    pub(super) fn refresh_detail(&mut self) -> Option<Agent> {
         let (Some(_), Some(pick)) = (&self.view.detail, self.view.selected.clone()) else {
-            return;
+            return None;
         };
         self.view.detail_state = None;
-        let trees = jobs::trees(self, &pick);
-        let all = jobs::all(self);
+        let now = jobs::Now::of(self);
+        let trees = now.trees(self, &pick);
+        let all = &now.jobs;
         let provider = pick.provider();
         let agent = self.agents.as_ref().and_then(|frame| {
             let first = trees.first().map(|id| frame.trees[id].0);
@@ -94,10 +108,9 @@ impl Snapshot {
         });
         let mut lines = Vec::new();
         match &pick {
+            Pick::Record(p, id) => lines.extend(self.record_facts(p, id)),
             Pick::Job(_, id) => {
-                let Some(job) = all.iter().find(|j| j.id == *id) else {
-                    return;
-                };
+                let job = all.iter().find(|j| j.id == *id)?;
                 lines.push(match (agent, trees.first()) {
                     (Some(agent), Some(tree)) => {
                         format!("{agent:?} #{} | Runs by agent", tree.pid)
@@ -115,6 +128,17 @@ impl Snapshot {
                     lines.push(format!("Session #{host}  {name}"));
                 }
             }
+            Pick::Zombies(_) => {
+                let title =
+                    |z: &&crate::run::condition::Zombie| jobs::zombie_provider(self, z) == provider;
+                let mine: Vec<_> = self.zombies.iter().filter(title).collect();
+                lines.push(super::zombies::counts(&mine).join("  "));
+                lines.extend(mine.into_iter().flat_map(super::zombies::facts));
+            }
+            Pick::Zombie(..) => {
+                let z = self.zombie(&pick)?;
+                lines.extend(super::zombies::facts(z));
+            }
             _ => {
                 let title = match &pick {
                     Pick::Model(_, model) => model,
@@ -124,8 +148,13 @@ impl Snapshot {
                 if matches!(pick, Pick::Provider(_)) {
                     let (balance, pace) = jobs::reading(self, provider);
                     lines.push(format!("Balance {balance}  Pace {pace}"));
+                    let account = super::accounts::nickname(provider);
+                    lines.extend(account.map(|own| format!("Account {own}")));
+                    let target = jobs::usage(self, provider).and_then(|u| u.target.as_ref());
+                    lines.extend(target.map(|t| format!("Target {}", t.say(self.now))));
                     lines.extend(jobs::reading_note(self, provider));
                     lines.extend(jobs::last_seen(self, provider));
+                    lines.extend(self.ended_list(provider));
                 }
             }
         }
@@ -147,11 +176,18 @@ impl Snapshot {
                 }));
             }
         }
+        let mut logged = None;
         if let (Pick::Job(..), Some(agent), Some(id)) = (&pick, agent, trees.first()) {
             self.runs_of(agent, *id, &mut lines);
-            actions(agent, logs, &mut lines);
+            lines.push("Actions tail / flags".into());
+            match &self.view.tail {
+                Some((of, tail)) if *of == agent => lines.extend(tail.iter().cloned()),
+                _ => lines.push("reading...".into()),
+            }
+            logged = Some(agent);
         }
         self.view.detail = Some(lines);
+        logged
     }
 
     /// The agent's live runs; the selected one's state is the detail's.
@@ -165,7 +201,7 @@ impl Snapshot {
             if linked || matches_process(agent, &row.agent) {
                 let reported = row.task.as_deref().and_then(|t| self.reported.get(t));
                 let state = reported
-                    .and_then(|r| super::feed::stage(r.stage.as_deref()?, r.reason.as_deref()))
+                    .and_then(|r| super::feed::stage(r.stage.as_deref()?))
                     .unwrap_or("active");
                 if linked {
                     self.view.detail_state = Some(label(state, 24));
@@ -184,48 +220,121 @@ impl Snapshot {
     }
 }
 
-/// The tail of the agent's action logs, with their flags.
-fn actions(agent: Agent, logs: &Path, lines: &mut Vec<String>) {
-    lines.push("Actions tail / flags".into());
-    let mut found = false;
-    for dir in policy::log_dirs(logs).unwrap_or_default() {
-        let mut tail = VecDeque::new();
-        let row = policy::inspect(&dir, |event| {
-            let kind = event["type"].as_str().unwrap_or_default();
-            if kind == "start" {
-                tail.clear();
-            }
-            if tail.len() == 5 {
-                tail.pop_front();
-            }
-            tail.push_back(format!(
-                "  {} {} {}",
-                label(event["ts"].as_str().unwrap_or("-"), 24),
-                label(kind, 24),
-                label(event["op"].as_str().unwrap_or(""), 16)
-            ));
-        });
-        let Ok(Some(row)) = row else { continue };
-        if !matches_process(agent, row["agent"].as_str().unwrap_or_default()) {
-            continue;
+/// A run's agent, and the end of its action log with its flags.
+type Tail = Option<(String, Vec<String>)>;
+
+/// The state of a run can change this long after its log did, by the clock.
+const SETTLES: Duration = Duration::from_secs(24 * 3600);
+
+/// The tail of the agent's action logs, with their flags. What a log said is
+/// kept until a file of its run changes.
+pub(super) fn actions(agent: Agent, logs: &Path) -> Vec<String> {
+    static KEPT: Mutex<BTreeMap<PathBuf, Kept<Tail>>> = Mutex::new(BTreeMap::new());
+    let dirs = evaluate::dirs_with(logs, evaluate::LOG, |_, _| Ok(()));
+    let dirs = dirs.unwrap_or_default();
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    kept.retain(|dir, _| !dir.starts_with(logs) || dirs.contains(dir));
+    let mut lines = Vec::new();
+    for dir in dirs {
+        let files = ["actions.jsonl", "ledger.jsonl", "stdout.log", "stderr.log"];
+        let files = files.map(|name| dir.join(name));
+        let written = files[0].metadata().and_then(|m| m.modified());
+        let settled = written.is_ok_and(|t| t.elapsed().is_ok_and(|old| old > SETTLES));
+        let minute = || SystemTime::UNIX_EPOCH.elapsed().map(|t| t.as_secs() / 60);
+        let with = match settled {
+            true => String::new(),
+            false => format!("{:?}", minute().ok()),
+        };
+        let tail = kept.entry(dir.clone()).or_default();
+        if let Some((name, tail)) = tail.get(files, with, || tail_of(&dir))
+            && matches_process(agent, name)
+        {
+            lines.extend_from_slice(tail);
         }
-        found = true;
-        lines.push(format!(
-            "{} {} flags {}",
-            label(row["run_id"].as_str().unwrap_or("-"), 40),
-            label(row["state"].as_str().unwrap_or("-"), 20),
-            label(&row["flags"].to_string(), 100)
-        ));
-        lines.extend(tail);
     }
-    if !found {
+    if lines.is_empty() {
         lines.push("No matching action logs".into());
     }
+    lines
+}
+
+fn tail_of(dir: &Path) -> Tail {
+    let mut tail = VecDeque::new();
+    let row = evaluate::inspect(dir, |event| {
+        let kind = event["type"].as_str().unwrap_or_default();
+        if kind == "start" {
+            tail.clear();
+        }
+        if tail.len() == 5 {
+            tail.pop_front();
+        }
+        tail.push_back(format!(
+            "  {} {} {}",
+            label(event["ts"].as_str().unwrap_or("-"), 24),
+            label(kind, 24),
+            label(event["op"].as_str().unwrap_or(""), 16)
+        ));
+    });
+    let row = row.ok()??;
+    tail.push_front(format!(
+        "{} {} flags {}",
+        label(row["run_id"].as_str().unwrap_or("-"), 40),
+        label(row["state"].as_str().unwrap_or("-"), 20),
+        label(&row["flags"].to_string(), 100)
+    ));
+    let agent = row["agent"].as_str().unwrap_or_default().to_owned();
+    Some((agent, tail.into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::tests::process_fixture;
+    use super::*;
+
+    #[test]
+    fn an_agents_logs_are_asked_for_once_at_a_time() {
+        let mut s = process_fixture();
+        s.reconcile();
+        let logs = Path::new("logs");
+        s.handle(b'j', logs);
+        s.view.detail = Some(vec![]);
+        let asked = |s: &mut Snapshot| {
+            s.load_detail(logs);
+            s.errands().len()
+        };
+        assert_eq!([asked(&mut s), asked(&mut s), asked(&mut s)], [1, 0, 0]);
+        let done = |lines| super::super::errand::Done::Actions(Agent::Codex, lines);
+        s.done(done(vec!["one".into()]), std::time::Instant::now());
+        assert_eq!([asked(&mut s), asked(&mut s)], [1, 0]);
+    }
+
+    #[test]
+    fn a_log_is_read_again_only_when_it_changed() {
+        let logs = crate::scratch::test_dir("detail-logs");
+        let dir = logs.join("run");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("actions.jsonl");
+        let old = SystemTime::now() - 2 * SETTLES;
+        let write = |kind: &str| {
+            let start = r#"{"schema":1,"type":"start","run_id":"r","agent":"Codex"}"#;
+            let more = format!(r#"{{"schema":1,"type":"{kind}","run_id":"r"}}"#);
+            std::fs::write(&path, format!("{start}\n{more}\n")).unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(old).unwrap();
+        };
+        let says = |kind: &str| actions(Agent::Codex, &logs).join("\n").contains(kind);
+        write("first");
+        assert!(says("first"));
+        // Of the same size and time: it is not opened.
+        write("other");
+        assert!(says("first"));
+        write("longer than before");
+        assert!(says("longer than before"));
+        assert_eq!(
+            actions(Agent::Grok, &logs),
+            ["No matching action logs".to_owned()]
+        );
+    }
 
     #[test]
     fn detail_rows_fit_narrow_and_wide_widths() {

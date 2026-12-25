@@ -44,7 +44,49 @@ impl ProcSource for Proc {
 }
 
 pub(super) fn sample_agents(elapsed: Duration) -> io::Result<crate::Snapshot> {
-    Ok(collect(&Proc, 0, elapsed, crate::run::clock_ticks())?.snapshot)
+    collect(&Proc, 0, elapsed, crate::run::clock_ticks())
+}
+
+/// Where a process's command costs little to read, none is kept.
+#[derive(Default)]
+pub(super) struct Commands {}
+
+impl Commands {
+    pub fn sample(&self, elapsed: Duration) -> io::Result<crate::Snapshot> {
+        sample_agents(elapsed)
+    }
+}
+
+/// The live view's quick figures: no list of all processes is made.
+pub(super) struct Os;
+
+/// The part of the memory in use: what is not available to programs.
+fn in_use(meminfo: &str) -> Option<f64> {
+    let kib = |name: &str| {
+        let line = meminfo.lines().find_map(|l| l.strip_prefix(name))?;
+        let number = line.strip_prefix(':')?.trim().strip_suffix(" kB")?;
+        number.trim().parse::<u64>().ok()
+    };
+    let (total, free) = (kib("MemTotal")?, kib("MemAvailable")?);
+    (total > 0).then(|| total.saturating_sub(free) as f64 / total as f64)
+}
+
+impl super::Machine for Os {
+    fn host(&self) -> crate::HostSample {
+        let text = Proc.read("stat");
+        text.map(|t| crate::linux::host(&t)).unwrap_or_default()
+    }
+    fn memory(&self) -> Option<f64> {
+        in_use(&Proc.read("meminfo").ok()?)
+    }
+    fn times(&self, pid: u32) -> io::Result<(u64, Option<crate::CpuTicks>)> {
+        let text = Proc.read(&format!("{pid}/stat"))?;
+        let p = crate::linux::process(pid, &text).ok_or(io::ErrorKind::InvalidData)?;
+        Ok((p.start, p.cpu))
+    }
+    fn hz(&self) -> u64 {
+        crate::run::clock_ticks()
+    }
 }
 
 #[cfg(test)]
@@ -54,24 +96,14 @@ mod tests {
 
     /// Joining an absolute path replaces `/proc`, so a file of any chosen
     /// size can stand in for a proc file.
-    struct Temp(PathBuf);
+    struct Temp(crate::scratch::Scratch);
 
     impl Temp {
         fn new(name: &str) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("aeon-live-proc-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir(&dir).unwrap();
-            Self(dir)
+            Self(crate::scratch::test_dir(&format!("live-proc-{name}")))
         }
         fn path(&self) -> &str {
             self.0.to_str().unwrap()
-        }
-    }
-
-    impl Drop for Temp {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 
@@ -156,6 +188,14 @@ mod tests {
         fs::write(dir.0.join("one-more"), "").unwrap();
         let error = Proc.list(dir.path()).unwrap_err();
         assert_eq!(error.to_string(), "proc listing too large");
+    }
+
+    #[test]
+    fn memory_in_use_is_what_no_program_can_have() {
+        let text = "MemTotal:       1000 kB\nMemFree:    10 kB\nMemAvailable:    430 kB\n";
+        assert_eq!(in_use(text), Some(0.57));
+        assert_eq!(in_use("MemTotal:       1000 kB\nMemFree:    10 kB\n"), None);
+        assert_eq!(in_use("MemTotal: 0 kB\nMemAvailable: 0 kB\n"), None);
     }
 
     #[test]

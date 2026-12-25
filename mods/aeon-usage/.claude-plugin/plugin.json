@@ -1,0 +1,15 @@
+{
+  "name": "aeon-usage",
+  "version": "0.1.0",
+  "description": "Hands the plan usage that Claude Code already knows to Aeon, at most every 10 minutes",
+  "author": { "name": "Aeon" },
+  "license": "BSD-3-Clause",
+  "userConfig": {
+    "aeon": {
+      "type": "string",
+      "title": "Aeon program",
+      "description": "The aeon program: its full path with forward slashes, or just aeon when it is on the PATH",
+      "default": "aeon"
+    }
+  }
+}

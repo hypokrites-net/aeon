@@ -3,11 +3,9 @@ use super::*;
 use crate::{git::LocalGit, ledger::Replay};
 use chrono::Utc;
 use std::{
-    env,
     fs::{self, File, OpenOptions},
-    io::{self, BufReader, Read, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
-    time::SystemTime,
 };
 
 const LIMIT: u64 = 16 * 1024 * 1024;
@@ -25,7 +23,7 @@ pub(crate) fn optional(path: &Path) -> io::Result<Option<Value>> {
         Ok(f) => bounded(&f)
             .and_then(|bytes| Ok(serde_json::from_slice(&bytes)?))
             .map(Some)
-            .map_err(|e| crate::store::at(path, e)),
+            .map_err(|e| crate::files::at(path, e)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
@@ -127,20 +125,35 @@ pub(crate) fn landed(
     if git.trees.is_empty() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let planning = Path::new(".git").canonicalize().ok();
-    Counts::daily_by(&git, &git.trees, planning.as_deref(), first, last, date)
+    Counts::daily_by(
+        &git,
+        &git.trees,
+        &crate::git::authors(config),
+        first,
+        last,
+        date,
+    )
 }
 
 pub(crate) fn state_dir() -> io::Result<PathBuf> {
-    resolve_state(|key| env::var_os(key))
+    state_of(crate::settings::here(), crate::settings::var)
 }
 
-// AEON_HISTORY_DIR, else `.aeon` under the user's own data folder. Keep the
-// journal and its lock together.
-fn resolve_state(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> io::Result<PathBuf> {
-    if let Some(dir) = get("AEON_HISTORY_DIR").filter(|v| !v.is_empty()) {
-        return Ok(dir.into());
+/// The folder that the variable or these settings name, else the usual one.
+/// An error where nobody can say which it is: no other one takes its place.
+pub(crate) fn state_of(
+    settings: &crate::settings::Settings,
+    get: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> io::Result<PathBuf> {
+    match settings.folder(&get)? {
+        Some(dir) => Ok(dir),
+        None => usual(&get),
     }
+}
+
+/// `.aeon` under the user's own data folder. Keep the journal and its lock
+/// together.
+pub(crate) fn usual(get: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> io::Result<PathBuf> {
     let base = get(if cfg!(windows) {
         "LOCALAPPDATA"
     } else {
@@ -152,12 +165,10 @@ fn resolve_state(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> io::Result
 
 /// `aeon history`: the ledger, prices and journal all live in the state dir.
 pub fn execute(state: &Path, days: u32) -> io::Result<Value> {
-    refresh(
-        state,
-        state,
-        DateTime::<Utc>::from(SystemTime::now()).date_naive(),
-        days,
-    )
+    let today = crate::clock::now().date_naive();
+    let mut doc = refresh(state, state, today, days)?;
+    crate::chain::note(state, &mut doc);
+    Ok(doc)
 }
 
 /// The recorded ledger and its file count; a state dir nothing was recorded
@@ -166,11 +177,21 @@ pub fn execute(state: &Path, days: u32) -> io::Result<Value> {
 /// Plan readings come from both stores: those `aeon run` and `aeon quota` put
 /// into records.db are added to the event files' ([`crate::ledger::newest`]),
 /// and so are the runs in Aeon's own event log ([`crate::ledger::own`]).
+/// Runs that do not count are in `struck`, not in `runs` ([`crate::strike`]).
 pub(crate) fn read_ledger(root: &Path) -> io::Result<(Ledger, usize)> {
-    let (mut ledger, files) = replay(root, Err)?;
+    read_ledger_with_strikes(root, &*crate::strike::Strikes::load(root)?)
+}
+
+pub(crate) fn read_ledger_with_strikes(
+    root: &Path,
+    strikes: &crate::strike::Strikes,
+) -> io::Result<(Ledger, usize)> {
+    let files = crate::ledger::archive::records(&crate::store::ledger_dir(root))?;
+    let mut ledger = replay(&files)?;
     crate::ledger::newest::merge_ledger(&mut ledger, root);
     crate::ledger::own::merge_ledger(&mut ledger, root);
-    Ok((ledger, files))
+    strikes.apply(&mut ledger);
+    Ok((ledger, files.len()))
 }
 
 /// [`read_ledger`] for showing balances: a file that cannot be read is left
@@ -181,7 +202,8 @@ pub(crate) fn read_ledger_lossy(root: &Path) -> Ledger {
 
 /// [`read_ledger_lossy`] with plan readings that neither store may hold.
 pub(crate) fn read_ledger_with(root: &Path, more: &[crate::sessions::Quota]) -> Ledger {
-    let (mut ledger, _) = replay(root, |_| Ok(())).unwrap_or_default();
+    let files = crate::ledger::archive::readable(&crate::store::ledger_dir(root));
+    let mut ledger = replay(&files).unwrap_or_default();
     for q in more {
         let pool = crate::ledger::Pool {
             agent: q.agent.clone(),
@@ -197,34 +219,14 @@ pub(crate) fn read_ledger_with(root: &Path, more: &[crate::sessions::Quota]) -> 
     ledger
 }
 
-fn replay(
-    root: &Path,
-    unreadable: impl Fn(io::Error) -> io::Result<()>,
-) -> io::Result<(Ledger, usize)> {
-    let dir = crate::store::ledger_dir(root);
-    let entries = match fs::read_dir(&dir) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound && !dir.try_exists()? => {
-            return Ok(Default::default());
-        }
-        found => found.map_err(|e| crate::store::at(&dir, e))?,
-    };
-    let mut paths = entries
-        .map(|e| e.map(|e| e.path()))
-        .collect::<io::Result<Vec<_>>>()?;
-    paths.sort();
+fn replay(files: &[(String, String)]) -> io::Result<Ledger> {
     let mut replay = Replay::default();
-    let mut files = 0;
-    for p in paths
-        .iter()
-        .filter(|p| p.extension().is_some_and(|s| s == "jsonl"))
-    {
-        files += 1;
-        File::open(p)
-            .and_then(|f| replay.append(BufReader::new(f)))
-            .or_else(&unreadable)?;
+    for (_, text) in files {
+        replay.append(text.as_bytes())?;
     }
-    Ok((replay.finish(), files))
+    Ok(replay.finish())
 }
+
 fn refresh(root: &Path, state: &Path, last: NaiveDate, n: u32) -> io::Result<Value> {
     if !(1..=30).contains(&n) {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -247,11 +249,11 @@ fn refresh(root: &Path, state: &Path, last: NaiveDate, n: u32) -> io::Result<Val
     let (ledger, _) = read_ledger(root)?;
     let git = landed(|t| t.date_naive(), &config["git"], first, last)?;
     let mut market = BTreeMap::new();
-    let brief = crate::store::market_dir(root);
-    let current = optional(&brief.join("prices.json"))?;
+    let archive = crate::store::market_archive(root);
+    let current = optional(&crate::store::market_prices(root))?;
     for date in first.iter_days().take_while(|d| *d <= last) {
-        let archive = optional(&brief.join(format!("archive/{date}.json")))?;
-        if let Some(v) = archive.as_ref().or(current.as_ref())
+        let day = optional(&archive.join(format!("{date}.json")))?;
+        if let Some(v) = day.as_ref().or(current.as_ref())
             && v["schema"] == 1
             && crate::market::supported_source(&v["source"])
             && v["date"] == date.to_string()
@@ -264,6 +266,7 @@ fn refresh(root: &Path, state: &Path, last: NaiveDate, n: u32) -> io::Result<Val
     let fresh = aggregate(&ledger, &git, &config["agents"], &market, first, last);
     let mut report = reconcile(&mut file.0, fresh, first, last)?;
     report["malformed"] = json!(ledger.malformed);
+    crate::strike::Left::of_ledger(&ledger).note(&mut report);
     report["git_configured"] = json!(!git.is_empty());
     Ok(report)
 }
@@ -271,15 +274,15 @@ fn refresh(root: &Path, state: &Path, last: NaiveDate, n: u32) -> io::Result<Val
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git::{Git, Query};
+    use crate::git::Git;
 
     struct Fixture;
     impl Git for Fixture {
         fn common(&self, _: &Path) -> io::Result<PathBuf> {
             Ok("common".into())
         }
-        fn read(&self, _: &Path, query: Query) -> io::Result<Vec<u8>> {
-            assert_eq!(query, Query::Main(1767225600));
+        fn landed(&self, _: &Path, since: u64) -> io::Result<Vec<u8>> {
+            assert_eq!(since, 1767225600);
             Ok(format!(
                 "@{} 1767225610\0fix\n\nCoded-By: Meter\n\0\n8\t2\tsrc/x.rs\0",
                 "a".repeat(40)
@@ -299,7 +302,15 @@ mod tests {
 "#;
     fn rows(input: &str, rates: Value) -> Vec<Value> {
         let d = "2026-01-01".parse().unwrap();
-        let git = Counts::daily(&Fixture, &["a".into(), "b".into()].into(), None, d, d).unwrap();
+        let git = Counts::daily_by(
+            &Fixture,
+            &["a".into(), "b".into()].into(),
+            &Default::default(),
+            d,
+            d,
+            |t| t.date_naive(),
+        )
+        .unwrap();
         let ledger = crate::ledger::read(input.as_bytes()).unwrap();
         aggregate(&ledger, &git, &rates, &[(d, 10.)].into(), d, d)
             .remove(&d)
@@ -377,35 +388,51 @@ mod tests {
         assert_eq!(r[1]["cost_usd"], Value::Null);
     }
 
+    /// Where the settings may name another folder that nobody can tell, there
+    /// is none, and nothing can be written to what stands in its place.
+    #[test]
+    fn the_settings_name_the_state_folder() {
+        let home = crate::scratch::test_dir("state-settings");
+        let trial = crate::settings::tests::trial(&home, "[ledger]\nfolder = ~");
+        assert_eq!(state_dir().unwrap(), *home);
+        assert_eq!(crate::store::default_root(), *home);
+        drop(trial);
+        let _trial = crate::settings::tests::trial(&home, "[ledger]\nfoldr = ~");
+        assert_eq!(state_dir().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        let nowhere = crate::store::default_root();
+        assert!(fs::create_dir_all(&nowhere).is_err());
+        assert!(fs::write(nowhere.join("events.jsonl"), "x").is_err());
+    }
+
     #[test]
     fn state_precedence() -> io::Result<()> {
         let root = temp_root("state")?;
         let state = |named: Option<&str>| {
-            resolve_state(|key| match key {
+            state_of(&Default::default(), |key| match key {
                 "AEON_HISTORY_DIR" => named.map(Into::into),
                 "HOME" | "LOCALAPPDATA" => Some(root.clone().into_os_string()),
                 _ => None,
             })
         };
         assert_eq!(state(Some("named"))?, Path::new("named"));
+        // AEON_HOME is the agent registry's folder: records stay found where
+        // they are when it is set.
+        let home = state_of(&Default::default(), |key| match key {
+            "AEON_HOME" => Some("registry".into()),
+            "HOME" | "LOCALAPPDATA" => Some(root.clone().into_os_string()),
+            _ => None,
+        });
+        assert_eq!(home?, root.join(".aeon"));
         // An empty value counts as unset.
         assert_eq!(state(Some(""))?, root.join(".aeon"));
         assert_eq!(state(None)?, root.join(".aeon"));
         assert!(!root.join(".aeon").exists());
-        assert!(resolve_state(|_| None).is_err());
+        assert!(state_of(&Default::default(), |_| None).is_err());
         fs::remove_dir_all(root)
     }
 
-    fn temp_root(tag: &str) -> io::Result<PathBuf> {
-        let root = env::temp_dir().join(format!(
-            "aeon-history-{tag}-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir(&root)?;
+    fn temp_root(tag: &str) -> io::Result<crate::scratch::Scratch> {
+        let root = crate::scratch::test_dir(&format!("history-{tag}"));
         fs::create_dir(crate::store::ledger_dir(&root))?;
         fs::create_dir(crate::store::market_dir(&root))?;
         Ok(root)
@@ -462,6 +489,34 @@ mod tests {
                 .is_empty()
         );
         fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn a_packed_file_counts_like_a_live_one() -> io::Result<()> {
+        let root = temp_root("packed")?;
+        let dir = crate::store::ledger_dir(&root);
+        fs::write(dir.join("2026-01-01.jsonl"), INPUT)?;
+        fs::write(dir.join("2026-03-01.jsonl"), "{}\n")?;
+        crate::ledger::db::build(&root).unwrap();
+        let state = root.join("state");
+        let d = "2026-01-01".parse().unwrap();
+        let live = refresh(&root, &state, d, 1)?;
+        let shown = read_ledger_lossy(&root).to_json();
+        assert!(shown["probes"]["Plan"].is_array(), "{shown}");
+        let journal = fs::read(state.join("history.jsonl"))?;
+        let options = crate::ledger::archive::Options {
+            older_than: 14,
+            dry_run: false,
+            today: "2026-03-02".parse().unwrap(),
+            archived_at: "now".into(),
+        };
+        let done = crate::ledger::archive::run(&root, &options).unwrap();
+        assert_eq!(done.ledger_files, ["2026-01-01.jsonl"]);
+        assert_eq!(refresh(&root, &state, d, 1)?, live);
+        assert_eq!(fs::read(state.join("history.jsonl"))?, journal);
+        assert_eq!(read_ledger_lossy(&root).to_json(), shown);
+        assert_eq!(read_ledger(&root)?.1, 2);
+        Ok(())
     }
 
     #[test]
@@ -604,12 +659,11 @@ mod tests {
 
     #[test]
     fn history_reads_the_state_dir_and_an_empty_one_has_no_days() -> io::Result<()> {
-        let state = env::temp_dir().join(format!("aeon-history-state-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&state);
+        let state = crate::scratch::test_dir("history-state");
         // Nothing recorded yet, not even the folder.
         let empty = execute(&state, 7)?;
         assert_eq!(empty["days"], json!([]));
-        let now = DateTime::<Utc>::from(SystemTime::now()).to_rfc3339();
+        let now = crate::clock::now().to_rfc3339();
         fs::create_dir(crate::store::ledger_dir(&state))?;
         fs::write(
             crate::store::records_file(&state),

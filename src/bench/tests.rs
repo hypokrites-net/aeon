@@ -3,9 +3,7 @@ use super::*;
 
 #[test]
 fn bounded_failure_logs_reject_truncation_and_non_utf8() {
-    let root = std::env::temp_dir().join(format!("bench-bounded-{}", std::process::id()));
-    fs::create_dir_all(&root).unwrap();
-    let _cleanup = Scratch(&root);
+    let root = crate::scratch::test_dir("bench-bounded");
     let path = root.join("log");
     fs::write(&path, vec![b'x'; 1_048_577]).unwrap();
     assert!(bounded(&path).is_err());
@@ -15,13 +13,7 @@ fn bounded_failure_logs_reject_truncation_and_non_utf8() {
 
 #[test]
 fn calibration_flags_each_public_model_separately_by_suite_version() {
-    let id = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("bench-calibration-{id}"));
-    fs::create_dir(&root).unwrap();
-    let _cleanup = Scratch(&root);
+    let root = crate::scratch::test_dir("bench-calibration");
     for (model, version, solved) in [
         ("gpt-4.1", 1, 5),
         ("gpt-4.1", 2, 2),
@@ -45,6 +37,8 @@ fn calibration_flags_each_public_model_separately_by_suite_version() {
     assert_eq!(rows.len(), 5);
     for row in rows {
         assert_eq!(row["all"]["n"], 1);
+        assert_eq!(row["trials"], 1);
+        assert!(row["all"].get("pass@3").is_none());
         let check = &row["calibration"];
         if row["model"] == "gpt-4.1-preview" {
             assert!(check.is_null());
@@ -76,9 +70,7 @@ fn cli_rejects_bad_runs_before_launch() {
         "run --agent x --",
         "run --agent x --agent y",
         "run --json --agent x",
-        // Calibration needs repeated trials.
-        "run --agent x --suite calibration --trials 1 -- fake",
-        "run --agent x --suite calibration-rust --trials 2 -- fake",
+        "run --agent x --suite calibration --trials 0 -- fake",
         // The agent's own CLI: only a known headless launch, with a model.
         "run --agent Unknown --model m --trials 3",
         "run --agent Grok --trials 3",
@@ -98,7 +90,6 @@ fn cli_rejects_bad_runs_before_launch() {
 #[test]
 fn failures_join_attempts_and_rank_against_all_runs() {
     let (_, _, root, _) = one_task_cfg("failure-rank", 1);
-    let _cleanup = Scratch(&root);
     let args = vec![
         OsString::from("failures"),
         "--root".into(),
@@ -200,7 +191,6 @@ fn failures_join_attempts_and_rank_against_all_runs() {
 #[test]
 fn failures_keep_unknowns_and_override_false_passes() {
     let (_, _, root, _) = one_task_cfg("failure-kinds", 1);
-    let _cleanup = Scratch(&root);
     let attempts = json!([
         {"pass":false,"harness":"launch"},{"pass":false,"harness":"test_cmd"},
         {"pass":false,"harness":"grader"},{"pass":false,"rate_limits":1},
@@ -286,7 +276,6 @@ fn failures_keep_unknowns_and_override_false_passes() {
 #[test]
 fn failures_record_edit_errors_empty_submissions_and_timeout_metadata() {
     let (cfg, suite, root, now) = one_task_cfg("failure-evidence", 4);
-    let _cleanup = Scratch(&root);
     let mut n = 0;
     let launch = |req: RunRequest, work: &Path| {
         n += 1;
@@ -354,9 +343,7 @@ fn core_has_pinned_replays_and_exercises() {
 #[test]
 fn isolated_trials_grade_source_and_report_by_version() {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let root = std::env::temp_dir().join(format!("results-{}", now.as_nanos()));
-    fs::create_dir(&root).unwrap();
-    let _cleanup = Scratch(&root);
+    let root = crate::scratch::test_dir("results");
     let cfg = Config {
         prompt_sweep: None,
         effort: None,
@@ -374,6 +361,7 @@ fn isolated_trials_grade_source_and_report_by_version() {
         pace: None,
         settings: None,
         max_usd: None,
+        answer_limit: None,
         context: None,
         first_trial: 1,
     };
@@ -459,15 +447,7 @@ fn isolated_trials_grade_source_and_report_by_version() {
 
 #[test]
 fn grader_requires_hidden_checks_to_finish_and_exit_cleanly() {
-    let root = std::env::temp_dir().join(format!(
-        "grader-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir(&root).unwrap();
-    let _cleanup = Scratch(&root);
+    let root = crate::scratch::test_dir("grader");
     let suite: Value = serde_json::from_str(include_str!("../../bench/core.json")).unwrap();
     for task in suite["tasks"].as_array().unwrap() {
         let (program, compiled) = match task["language"].as_str().unwrap() {
@@ -519,15 +499,7 @@ fn grader_requires_hidden_checks_to_finish_and_exit_cleanly() {
 #[test]
 fn telemetry_requires_matching_final_events() {
     use run::EventCollector;
-    let dir = std::env::temp_dir().join(format!(
-        "metrics-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    fs::create_dir(&dir).unwrap();
-    let _cleanup = Scratch(&dir);
+    let dir = crate::scratch::test_dir("metrics");
     let adapter = Adapter(&dir);
     assert_eq!(adapter.output_tokens(), None);
     fs::write(dir.join("usage.json"), r#"{"output_tokens":12}"#).unwrap();
@@ -588,13 +560,26 @@ fn agents_launch_headless_with_their_dispatch_flags_and_model() {
     let agy = args("Gemini-AG", "g").unwrap();
     assert!(has(&agy, &["--model", "g"]) && has(&agy, &["--mode", "accept-edits"]));
     assert!(has(&agy, &["--print-timeout", "660s"]));
-    assert!(agy.last().unwrap().contains("prompt.md"));
+    assert!(has(&agy, &["-p", "do it"]));
+    let large = "x".repeat(40000);
+    let long = Launch {
+        prompt: &large,
+        ..l
+    };
+    let (_, args_long) = agent_launch("Gemini-AG", "g", &long).unwrap();
+    assert!(
+        args_long
+            .last()
+            .unwrap()
+            .to_string_lossy()
+            .contains("prompt.md")
+    );
     assert!(
         !args("Gemini-AG", "unknown")
             .unwrap()
             .contains(&"--model".to_owned())
     );
-    for or in ["DeepSeek-OR", "Qwen-OR"] {
+    for or in ["DeepSeek-OR", "Qwen-OR", "Nemotron-OR"] {
         let a = args(or, "openrouter/x").unwrap();
         assert!(has(&a, &["--model", "openrouter/x"]) && has(&a, &["--yes-always"]));
         assert!(has(
@@ -616,9 +601,7 @@ fn agents_launch_headless_with_their_dispatch_flags_and_model() {
 #[test]
 fn harness_errors_are_recorded_apart_and_not_graded() {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let root = std::env::temp_dir().join(format!("harness-{}", now.as_nanos()));
-    fs::create_dir(&root).unwrap();
-    let _cleanup = Scratch(&root);
+    let root = crate::scratch::test_dir("harness");
     let cfg = Config {
         prompt_sweep: None,
         effort: None,
@@ -636,6 +619,7 @@ fn harness_errors_are_recorded_apart_and_not_graded() {
         pace: None,
         settings: None,
         max_usd: None,
+        answer_limit: None,
         context: None,
         first_trial: 1,
     };
@@ -735,10 +719,9 @@ fn outcome() -> RunOutcome {
     }
 }
 
-fn one_task_cfg(tag: &str, trials: usize) -> (Config, Value, std::path::PathBuf, Duration) {
+fn one_task_cfg(tag: &str, trials: usize) -> (Config, Value, crate::scratch::Scratch, Duration) {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let root = std::env::temp_dir().join(format!("{tag}-{}", now.as_nanos()));
-    fs::create_dir(&root).unwrap();
+    let root = crate::scratch::test_dir(tag);
     let cfg = Config {
         prompt_sweep: None,
         effort: None,
@@ -756,6 +739,7 @@ fn one_task_cfg(tag: &str, trials: usize) -> (Config, Value, std::path::PathBuf,
         pace: None,
         settings: None,
         max_usd: None,
+        answer_limit: None,
         context: None,
         first_trial: 1,
     };
@@ -766,9 +750,66 @@ fn one_task_cfg(tag: &str, trials: usize) -> (Config, Value, std::path::PathBuf,
 }
 
 #[test]
+fn empty_pass_is_ungraded_but_wrong_and_mixed_edits_count() {
+    for edits in [
+        vec!["", ""],
+        vec![""],
+        vec!["wrong", "wrong"],
+        vec!["", "right"],
+    ] {
+        let (mut cfg, suite, root, now) = one_task_cfg("empty-pass", edits.len());
+        cfg.agent = "Gemini-AG".into();
+        cfg.model = "gemini-4-neon-medium".into();
+        let mut answers = edits.iter();
+        let doc = batch(
+            &cfg,
+            &suite,
+            now,
+            |req, work| {
+                let answer = answers.next().unwrap();
+                if answer.is_empty() {
+                    fs::write(req.log_dir.join("stdout.log"), "Here is a suggestion")?;
+                } else {
+                    fs::write(work.join("solution.rs"), answer)?;
+                }
+                Ok(outcome())
+            },
+            |_, _, code| Ok(code == "right"),
+        )
+        .unwrap();
+        let rows = report::read(&root, now.as_secs()).unwrap();
+        if edits == ["", ""] {
+            assert!(doc["reason"].as_str().unwrap().contains("setup problem"));
+            assert!(doc["error"].as_str().unwrap().contains("changed nothing"));
+            assert_eq!(rows, json!([]));
+            assert_eq!(crate::prompt::tune::pass_rate(&doc).1, 0);
+            // Saved passes predating the warning still carry empty_diff.
+            let legacy = root.join("bench-legacy");
+            fs::create_dir(&legacy).unwrap();
+            let mut old = doc.clone();
+            for k in ["reason", "error"] {
+                old.as_object_mut().unwrap().remove(k);
+            }
+            for a in old["attempts"].as_array_mut().unwrap() {
+                a["harness"] = Value::Null;
+            }
+            fs::write(legacy.join("result.json"), old.to_string()).unwrap();
+            assert_eq!(report::read(&root, now.as_secs()).unwrap(), json!([]));
+        } else {
+            assert!(doc["error"].is_null());
+            assert_eq!(doc["attempts"][0]["pass"], false);
+            assert_eq!(crate::prompt::tune::pass_rate(&doc).1, edits.len());
+            assert_eq!(rows[0]["all"]["pass@1"]["median"], 0.0);
+            if edits.contains(&"right") {
+                assert_eq!(doc["attempts"][1]["pass"], true);
+            }
+        }
+    }
+}
+
+#[test]
 fn plain_calibration_records_default_template() {
     let (cfg, mut suite, root, now) = one_task_cfg("plain-calibration", 1);
-    let _cleanup = Scratch(&root);
     suite.as_object_mut().unwrap().remove("template");
     let agent = |_: RunRequest, work: &Path| {
         fs::write(work.join("solution.rs"), "fixed")?;
@@ -784,7 +825,6 @@ fn plain_calibration_records_default_template() {
 fn plain_calibration_imports_null_template_but_requires_hash() {
     use crate::prompt::{ab, tune};
     let (_, _, root, _) = one_task_cfg("legacy-calibration", 1);
-    let _cleanup = Scratch(&root);
     let state = root.join("state");
     fs::create_dir(&state).unwrap();
     let mut doc = json!({
@@ -842,8 +882,7 @@ fn prompt_sweep_hides_the_example_from_the_workspace_but_keeps_grading_it() {
         .enumerate()
         .take(2)
     {
-        let (mut cfg, suite, root, now) = one_task_cfg("prompt-example", 3);
-        let _cleanup = Scratch(&root);
+        let (mut cfg, suite, _root, now) = one_task_cfg("prompt-example", 3);
         cfg.agent = "Codex".into();
         cfg.prompt_sweep = Some((s, 8000));
         let (name, body) = example_test(&suite["tasks"][0]).unwrap();
@@ -878,7 +917,6 @@ fn prompt_sweep_hides_the_example_from_the_workspace_but_keeps_grading_it() {
 #[test]
 fn provider_errors_are_harness_errors_not_fails() {
     let (cfg, suite, root, now) = one_task_cfg("provider", 6);
-    let _cleanup = Scratch(&root);
     let mut n = 0;
     let agent = |req: RunRequest, work: &Path| {
         n += 1;
@@ -919,8 +957,7 @@ fn provider_errors_are_harness_errors_not_fails() {
 
 #[test]
 fn running_the_visible_test_is_not_out_of_scope() {
-    let (cfg, suite, root, now) = one_task_cfg("scope", 4);
-    let _cleanup = Scratch(&root);
+    let (cfg, suite, _root, now) = one_task_cfg("scope", 4);
     let mut n = 0;
     let agent = |_req: RunRequest, work: &Path| {
         n += 1;
@@ -973,9 +1010,11 @@ fn every_headless_launch_may_run_the_example_test() {
     };
     let has = |a: &[String], seq: &[&str]| a.windows(seq.len()).any(|w| w == seq);
     let grok = args("Grok");
-    for tool in ["Bash(python:*)", "Bash(rustc:*)", "Bash(cargo:*)"] {
-        assert!(has(&grok, &["--allow", tool]), "Grok may run {tool}");
+    let run = test_command(&l.logs.join(test_script(l.file).unwrap().0));
+    for cmd in [run.clone(), format!("{run}; echo EXIT:$?")] {
+        assert!(has(&grok, &["--allow", &format!("Bash({cmd})")]));
     }
+    assert!(grok.iter().all(|arg| !arg.contains(":*")));
     // Codex's workspace-write sandbox runs commands in the folder.
     assert!(has(&args("Codex"), &["-s", "workspace-write"]));
     let aider = args("Qwen-OR");
@@ -999,7 +1038,8 @@ fn aider_launch_disables_release_notes() {
 
 #[test]
 fn launch_is_refused_when_the_noop_browser_is_missing() {
-    let missing = std::env::temp_dir().join("no-such-dir-aeon/true.exe");
+    let dir = crate::scratch::test_dir("browser-missing");
+    let missing = dir.join("no-such-dir/true.exe");
     let err = crate::run::check_noop_browser(&missing).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::NotFound);
     let present = std::env::current_exe().unwrap();
@@ -1008,11 +1048,13 @@ fn launch_is_refused_when_the_noop_browser_is_missing() {
 
 #[test]
 fn a_browser_descendant_ends_the_pass() {
-    let (cfg, suite, root, now) = one_task_cfg("browser", 3);
-    let _cleanup = Scratch(&root);
+    let (cfg, suite, _root, now) = one_task_cfg("browser", 3);
     let mut n = 0;
-    let agent = |_req: RunRequest, _work: &Path| {
+    let agent = |_req: RunRequest, work: &Path| {
         n += 1;
+        // Left by a killed pass, the folder says whose it was.
+        let name = work.file_name().unwrap().to_str().unwrap();
+        assert_eq!(crate::scratch::maker(name), Some(std::process::id()));
         let mut out = outcome();
         out.browser = true;
         Ok(out)
@@ -1028,6 +1070,12 @@ fn a_browser_descendant_ends_the_pass() {
         "cmd /c start https://x",
         "/usr/bin/xdg-open https://x",
         "powershell -c Start-Process https://x",
+        r#"C:\Windows\system32\cmd.exe /d /s /c "start https://x""#,
+        r#"cmd /c "echo a&start "" https://x""#,
+        "cmd /c (start https://x)",
+        r#""C:\Program Files\PowerShell\7\pwsh.exe" Start-Process https://x"#,
+        r#"pwsh -NoProfile -Command "cd a; Start-Process https://x""#,
+        "powershell -c if ($a) { Start-Process https://x }",
     ] {
         assert!(crate::run::browser_process(c), "{c}");
     }
@@ -1036,6 +1084,12 @@ fn a_browser_descendant_ends_the_pass() {
         "python test_solution.py",
         "codex exec -m m",
         "git status",
+        r#"cmd.exe /d /s /c "npm start --silent""#,
+        "cmd /c npm start x",
+        "cmd /c npm restart api",
+        "cmd /c git bisect start HEAD",
+        "pwsh -c Select-String Start-Process a.ps1",
+        r#"powershell -Command "Write-Output 'start-process'""#,
     ] {
         assert!(!crate::run::browser_process(c), "{c}");
     }
@@ -1043,15 +1097,8 @@ fn a_browser_descendant_ends_the_pass() {
 
 #[test]
 fn preflight_checks_cli_login_and_compilers_without_a_model_call() {
-    let home = std::env::temp_dir().join(format!(
-        "preflight-{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let home = crate::scratch::test_dir("preflight");
     fs::create_dir_all(home.join(".codex")).unwrap();
-    let _cleanup = Scratch(&home);
     fn none(_: &str) -> Option<String> {
         None
     }
@@ -1098,7 +1145,6 @@ fn preflight_checks_cli_login_and_compilers_without_a_model_call() {
 #[test]
 fn a_stopped_bench_keeps_its_attempts_and_resumes() {
     let (mut cfg, suite, root, now) = one_task_cfg("resume", 3);
-    let _cleanup = Scratch(&root);
     let name = suite["tasks"][0]["id"].clone();
     // Trial 1 was judged before the stop; trial 2 was spoiled and re-runs.
     cfg.resume = Some(
@@ -1205,37 +1251,24 @@ Cost: $0.0010 message, $0.0021 session.\n";
 #[test]
 fn attempt_dollars_come_from_usage_then_cli_then_price() {
     assert_eq!(
-        attempt_usd(Some(0.2), Some(0.1), None, None, 0),
+        attempt_usd(Some(0.2), Some(0.1), None, None),
         (Some(0.2), Some("reported"))
     );
     assert_eq!(
-        attempt_usd(None, Some(0.1), Some((1, 1)), Some((1.0, 1.0)), 0),
+        attempt_usd(None, Some(0.1), Some((1, 1)), Some((1.0, 1.0))),
         (Some(0.1), Some("cli"))
     );
-    let (u, src) = attempt_usd(
-        None,
-        None,
-        Some((1_000_000, 500_000)),
-        Some((0.07, 0.35)),
-        0,
-    );
+    let (u, src) = attempt_usd(None, None, Some((1_000_000, 500_000)), Some((0.07, 0.35)));
     assert!((u.unwrap() - 0.245).abs() < 1e-9);
     assert_eq!(src, Some("price"));
+    assert_eq!(attempt_usd(None, None, Some((1, 1)), None), (None, None));
     assert_eq!(
-        attempt_usd(None, None, Some((1, 1)), None, 400),
-        (None, None)
-    );
-    // No token line: estimated from the output's size at the output price.
-    let (u, src) = attempt_usd(None, None, None, Some((0.07, 0.35)), 4_000_000);
-    assert!((u.unwrap() - 0.35).abs() < 1e-9);
-    assert_eq!(src, Some("estimated"));
-    assert_eq!(
-        attempt_usd(None, None, None, Some((0.07, 0.35)), 0),
+        attempt_usd(None, None, None, Some((0.07, 0.35))),
         (None, None)
     );
     // Free in the price table: $0, not the CLI's own figure.
     assert_eq!(
-        attempt_usd(None, Some(0.004), Some((10, 10)), Some((0.0, 0.0)), 0),
+        attempt_usd(None, Some(0.004), Some((10, 10)), Some((0.0, 0.0))),
         (Some(0.0), Some("price"))
     );
     assert_eq!(parse_price("0.07,0.35"), Some((0.07, 0.35)));
@@ -1280,10 +1313,11 @@ fn the_machines_time_sleeps_at_least_as_long_as_asked() {
 fn each_log_level_prints_its_lines_and_the_result_stays_the_same() {
     const KEY: &str = "sk-live-0123456789abcdef";
     let (mut cfg, suite, root, now) = one_task_cfg("loglevels", 4);
-    let _cleanup = Scratch(&root);
     cfg.effort = Some("high".into());
     cfg.pace = Some(60.0);
     cfg.max_usd = Some(0.1);
+    cfg.price = Some((1., 5.));
+    cfg.answer_limit = Some(10_000);
     cfg.program = Some(root.join("coder.exe").into());
     cfg.args = vec!["--api-key".into(), KEY.into()];
     let pass = |level| {
@@ -1359,10 +1393,10 @@ fn each_log_level_prints_its_lines_and_the_result_stays_the_same() {
 
 #[test]
 fn a_pass_without_a_known_cost_is_not_minus_zero() {
-    let doc = json!({"attempts": [{"pass": false, "harness": null, "usd": null}]});
+    let doc = json!({"trials":1,"attempts": [{"pass": false, "harness": null, "usd": null}]});
     assert_eq!(
         totals(&doc, Duration::ZERO),
-        "0 passed, 1 failed, 0 lost, 0.0 s, $0.0000, 1 of unknown cost"
+        "1 trial per task, 0 passed, 1 failed, 0 lost (0 lost: refused command), 0.0 s, cost not known for 1"
     );
 }
 
@@ -1371,8 +1405,7 @@ const RECORDED_PASS: &str = include_str!("recorded_pass.txt");
 /// A pass that stops says so once, after the attempt that was lost.
 #[test]
 fn a_stopped_pass_is_one_error_line_with_its_reason() {
-    let (mut cfg, suite, root, now) = one_task_cfg("logstop", 2);
-    let _cleanup = Scratch(&root);
+    let (mut cfg, suite, _root, now) = one_task_cfg("logstop", 2);
     let run = |cfg: &Config, now, agent: &dyn Fn(&Path) -> io::Result<RunOutcome>| {
         let (doc, lines) = log::captured(Level::Error, || {
             batch(cfg, &suite, now, |_, work| agent(work), |_, _, _| Ok(true))
@@ -1419,7 +1452,6 @@ fn a_stopped_pass_is_one_error_line_with_its_reason() {
 #[test]
 fn the_trace_names_grader_steps_and_resumed_attempts_warn() {
     let (mut cfg, suite, root, now) = one_task_cfg("logresume", 2);
-    let _cleanup = Scratch(&root);
     let (passed, lines) = log::captured(Level::Trace, || {
         grade(&root, &suite["tasks"][0], "CODE", |_, _| Ok(false))
     });
@@ -1477,7 +1509,6 @@ fn the_trace_names_grader_steps_and_resumed_attempts_warn() {
 fn a_pass_records_cli_cost_and_backoff_writes_progress_and_paces() {
     let ms = Duration::from_millis;
     let (mut cfg, suite, root, now) = one_task_cfg("clicost", 5);
-    let _cleanup = Scratch(&root);
     cfg.pace = Some(600.0); // one start every 100 ms
     // How long each attempt takes: under, over and exactly the gap.
     let takes = [ms(30), ms(250), ms(100), ms(10), ms(0)];
@@ -1545,10 +1576,7 @@ fn the_visible_test_runs_as_one_script_through_one_fixed_shell() {
         assert!(bash_program().ends_with(r"Git\bin\bash.exe"));
     }
     // Really run it: a passing and a failing Python visible test.
-    let d = std::env::temp_dir().join(format!("aeon-script-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    let _cleanup = Scratch(&d);
+    let d = crate::scratch::test_dir("script");
     let (n, b) = test_script("solution.py").unwrap();
     let script = d.join(n);
     fs::write(&script, b).unwrap();
@@ -1596,7 +1624,10 @@ fn aider_runs_with_lf_endings_and_dispatch_model_settings() {
         "{a:?}"
     );
     assert!(
-        has(&["--model-settings-file", &settings.to_string_lossy()]),
+        has(&[
+            "--model-settings-file",
+            &std::path::absolute(settings).unwrap().to_string_lossy()
+        ]),
         "{a:?}"
     );
 }
@@ -1615,10 +1646,7 @@ fn shell_answers_grade_the_same_with_crlf_endings_under_the_pinned_bash() {
     if !Path::new(bash_program()).is_file() && !on_path(bash_program()) {
         return;
     }
-    let logs = std::env::temp_dir().join(format!("aeon-crlf-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&logs);
-    fs::create_dir_all(&logs).unwrap();
-    let _cleanup = Scratch(&logs);
+    let logs = crate::scratch::test_dir("crlf");
     let mut task = task.clone();
     task["current_files"] = json!({});
     let answer = task["answer"].as_str().unwrap().replace("\r\n", "\n");
@@ -1645,10 +1673,7 @@ fn shell_answers_grade_the_same_with_crlf_endings_under_the_pinned_bash() {
 
 #[test]
 fn a_cli_crash_or_failed_exit_is_a_harness_error_and_provider_needs_an_error_line() {
-    let logs = std::env::temp_dir().join(format!("aeon-cli-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&logs);
-    fs::create_dir_all(&logs).unwrap();
-    let _cleanup = Scratch(&logs);
+    let logs = crate::scratch::test_dir("cli");
     let mut out = outcome();
     out.exit_code = 1;
     assert_eq!(harness_error(&out, &logs, false), Some("cli"));
@@ -1672,7 +1697,6 @@ fn a_cli_crash_or_failed_exit_is_a_harness_error_and_provider_needs_an_error_lin
 #[test]
 fn grader_errors_and_test_command_voids_are_harness_and_evidence_is_kept() {
     let (cfg, suite, root, now) = one_task_cfg("graderr", 2);
-    let _cleanup = Scratch(&root);
     let agent = |_req: RunRequest, work: &Path| {
         fs::write(work.join("solution.rs"), "fixed")?;
         Ok(outcome())
@@ -1705,7 +1729,6 @@ fn grader_errors_and_test_command_voids_are_harness_and_evidence_is_kept() {
 #[test]
 fn the_spend_cap_is_checked_after_every_attempt_and_results_carry_a_fingerprint() {
     let (mut cfg, suite, root, now) = one_task_cfg("cap", 5);
-    let _cleanup = Scratch(&root);
     cfg.max_usd = Some(0.005);
     let mut n = 0;
     let agent = |req: RunRequest, work: &Path| {
@@ -1821,10 +1844,11 @@ fn tuning_stops_return_the_saved_partial_document_including_the_last_attempt() {
         ("spend cap", 2),
     ] {
         let (mut cfg, suite, root, now) = one_task_cfg("partial", 6);
-        let _cleanup = Scratch(&root);
         cfg.tuning = true;
         if reason == "spend cap" {
             cfg.max_usd = Some(0.075);
+            cfg.price = Some((1., 5.));
+            cfg.answer_limit = Some(10_000);
         }
         let mut calls = 0;
         let launch = |req: RunRequest, work: &Path| {
@@ -1880,7 +1904,6 @@ fn tuning_stops_return_the_saved_partial_document_including_the_last_attempt() {
 #[test]
 fn measurement_ignores_build_and_paths_but_keeps_grading_and_model_settings() {
     let (mut cfg, suite, root, _) = one_task_cfg("measurement", 3);
-    let _cleanup = Scratch(&root);
     let path = root.join("settings.yml");
     cfg.settings = Some(path.clone());
     fs::write(&path, "edit_format: diff\nmax_tokens: 20").unwrap();
@@ -1908,7 +1931,6 @@ fn measurement_ignores_build_and_paths_but_keeps_grading_and_model_settings() {
 #[test]
 fn reports_pool_complete_batches_only_at_matching_measurements() {
     let (_, _, root, _) = one_task_cfg("report-pools", 1);
-    let _cleanup = Scratch(&root);
     for (build, grader) in [("a", 1), ("b", 1), ("c", 2)] {
         let dir = root.join(format!("bench-{build}"));
         fs::create_dir(&dir).unwrap();
@@ -1928,48 +1950,89 @@ fn reports_pool_complete_batches_only_at_matching_measurements() {
     assert_eq!(pooled["all"]["n"], 2);
 }
 
+// Each file in the embedded suite has one unified hunk, including its context.
+fn review_changes(diff: &str) -> Vec<(&str, usize)> {
+    let mut changes = Vec::new();
+    let mut lines = diff.lines().peekable();
+    while let Some(old) = lines.next() {
+        let file = lines.next().unwrap().strip_prefix("+++ b/").unwrap();
+        assert_eq!(old.strip_prefix("--- a/"), Some(file));
+        let mut header = lines.next().unwrap().split_whitespace();
+        assert_eq!(header.next(), Some("@@"));
+        let range = |s: &str, sign: char| {
+            let (start, len) = s.strip_prefix(sign).unwrap().split_once(',').unwrap();
+            (
+                start.parse::<usize>().unwrap(),
+                len.parse::<usize>().unwrap(),
+            )
+        };
+        let (_, before) = range(header.next().unwrap(), '-');
+        let (start, after) = range(header.next().unwrap(), '+');
+        assert_eq!(header.next(), Some("@@"));
+        let (mut old_lines, mut new_lines) = (0, 0);
+        let count = changes.len();
+        while let Some(line) = lines.next_if(|l| !l.starts_with("--- a/")) {
+            match line.as_bytes()[0] {
+                b'+' if !line[1..].trim().is_empty() => changes.push((file, start + new_lines)),
+                b'+' | b'-' | b' ' => (),
+                _ => panic!("invalid diff line in {file}"),
+            }
+            old_lines += usize::from(!line.starts_with('+'));
+            new_lines += usize::from(!line.starts_with('-'));
+        }
+        assert_eq!((old_lines, new_lines), (before, after), "{file}");
+        assert!(changes.len() > count, "{file}");
+    }
+    changes
+}
+
 #[test]
-fn reviewer_suite_has_located_defects_and_clean_controls() {
+fn reviewer_suite_grades_references_blanks_and_false_findings() {
     let suite = suite("role-reviewer").unwrap();
     assert_eq!(suite_role(&suite).unwrap(), "reviewer");
-    let tasks = suite["tasks"].as_array().unwrap();
-    assert!(tasks.len() >= 20);
-    let mut ids = std::collections::BTreeSet::new();
-    let mut kinds = std::collections::BTreeSet::new();
-    let mut sizes = [false; 4];
-    for task in tasks {
-        assert_eq!(task["role"], "reviewer");
-        assert!(ids.insert(task["id"].as_str().unwrap()));
-        let mut lines = task["diff"].as_str().unwrap().lines();
-        assert!(lines.next().unwrap().starts_with("--- a/"));
-        let file = lines.next().unwrap().strip_prefix("+++ b/").unwrap();
-        let header = lines.next().unwrap();
-        let (start, len) = header
-            .split_once('+')
-            .unwrap()
-            .1
-            .split_once(' ')
-            .unwrap()
-            .0
-            .split_once(',')
-            .unwrap();
-        let start = start.parse::<u64>().unwrap();
-        let new: Vec<_> = lines.filter(|s| !s.starts_with('-')).collect();
-        assert_eq!(new.len(), len.parse::<usize>().unwrap());
-        let defects = task["defects"].as_array().unwrap();
-        sizes[defects.len()] = true;
-        for defect in defects {
-            kinds.insert(defect["kind"].as_str().unwrap());
-            assert_eq!(defect["file"], file);
-            let i = defect["line"].as_u64().unwrap() - start;
-            assert!(new[i as usize].starts_with('+'), "{file}");
+    for task in suite["tasks"].as_array().unwrap() {
+        let id = &task["id"];
+        let prompt = reviewer::prompt("reviewer", task).unwrap();
+        let diff = task["diff"].as_str().unwrap();
+        assert!(prompt.contains(diff), "{id}");
+        let mut public = task.clone();
+        public.as_object_mut().unwrap().remove("defects");
+        assert_eq!(
+            prompt,
+            reviewer::prompt("reviewer", &public).unwrap(),
+            "{id}"
+        );
+        let passes = |text: &str| reviewer::passes(&reviewer::grade(task, text).unwrap());
+        let mut answer = task["defects"].as_array().unwrap().clone();
+        let changes = review_changes(diff);
+        for defect in &answer {
+            let file = defect["file"].as_str().unwrap();
+            let line = defect["line"].as_u64().unwrap() as usize;
+            assert!(changes.contains(&(file, line)), "{id}: {defect}");
+            assert!(prompt.contains(defect["kind"].as_str().unwrap()), "{id}");
         }
+        assert!(passes(&task["defects"].to_string()), "{id}");
+        assert!(!passes(""), "{id}");
+        assert_eq!(passes("[]"), answer.is_empty(), "{id}");
+
+        if let Some(first) = answer.first_mut() {
+            let file = first["file"].as_str().unwrap();
+            if let Some(&(other, _)) = changes.iter().find(|(path, _)| *path != file) {
+                let mut misplaced = task["defects"].clone();
+                misplaced[0]["file"] = json!(other);
+                assert!(!passes(&misplaced.to_string()), "{id}");
+            }
+            let kind = first["kind"].as_str().unwrap();
+            first["kind"] = json!(if kind == "logic" { "bounds" } else { "logic" });
+        } else {
+            // A spurious finding on the first actual change in a clean diff.
+            let (file, line) = changes[0];
+            answer.push(json!({"file":file, "line":line, "kind":"logic"}));
+        }
+        let wrong = reviewer::grade(task, &Value::Array(answer).to_string()).unwrap();
+        assert_eq!(wrong["invalid"], 0, "{id}");
+        assert!(!reviewer::passes(&wrong), "{id}");
     }
-    assert!(sizes.into_iter().all(|present| present));
-    assert_eq!(
-        kinds.into_iter().collect::<Vec<_>>(),
-        ["bounds", "error_handling", "logic", "security"]
-    );
     let result = verify(&suite, Path::new("."), |_, _| panic!("no commands")).unwrap();
     assert_eq!(result["role"], "reviewer");
     assert_eq!(result["ok"], true);
@@ -1980,20 +2043,60 @@ fn docs_suite_shows_numbered_pages_and_checks_but_hides_planted_findings() {
     let suite = suite("role-docs").unwrap();
     assert_eq!(suite_role(&suite).unwrap(), "ui-docs");
     let tasks = suite["tasks"].as_array().unwrap();
-    assert!(tasks.len() >= 20);
+    assert_eq!(tasks.len(), 100);
     let mut ids = std::collections::BTreeSet::new();
     let mut kinds = std::collections::BTreeSet::new();
     let mut languages = std::collections::BTreeSet::new();
     for task in tasks {
+        let id = &task["id"];
         assert!(ids.insert(task["id"].as_str().unwrap()));
         languages.insert(task["language"].as_str().unwrap());
+        let prompt = attempt_prompt(task, reviewer::FILE, None, Path::new(".")).unwrap();
+        let mut public = task.clone();
+        for field in ["answer", "defects", "wrong"] {
+            public.as_object_mut().unwrap().remove(field);
+        }
+        assert_eq!(
+            prompt,
+            reviewer::prompt("ui-docs", &public).unwrap(),
+            "{id}"
+        );
+        assert_eq!(reviewer::schema(task), reviewer::schema(&public));
+        assert!(prompt.contains("findings.json"));
+        for (name, source) in task["sources"].as_object().into_iter().flatten() {
+            assert!(prompt.contains(name));
+            for (i, line) in source.as_str().unwrap().lines().enumerate() {
+                assert!(prompt.contains(&format!("{} | {line}\n", i + 1)));
+            }
+        }
+        let passes = |text: &str| reviewer::passes(&reviewer::grade(task, text).unwrap());
+        assert!(!passes(""), "{id}");
+        if task["outputs"].is_array() {
+            check_page_submissions(task);
+            continue;
+        }
         let file = task["file"].as_str().unwrap();
         let page = task["page"].as_str().unwrap();
         let checks = task["checklist"].as_array().unwrap();
         let defects = task["defects"].as_array().unwrap();
-        assert!(!defects.is_empty() && checks.len() > defects.len());
-        let prompt = attempt_prompt(task, reviewer::FILE, None, Path::new(".")).unwrap();
-        assert!(prompt.contains(file) && prompt.contains("findings.json"));
+        assert!(!checks.is_empty());
+        assert!(passes(&task["defects"].to_string()), "{id}");
+        assert_eq!(passes("[]"), defects.is_empty(), "{id}");
+        let mut wrong = defects.clone();
+        if let Some(first) = wrong.first_mut() {
+            let other = checks
+                .iter()
+                .filter_map(|c| c.as_str()?.split_once(':'))
+                .find(|(key, _)| first["kind"] != *key)
+                .unwrap();
+            first["kind"] = json!(other.0);
+        } else {
+            wrong.push(task["wrong"].clone());
+        }
+        let score = reviewer::grade(task, &json!(wrong).to_string()).unwrap();
+        assert_eq!(score["invalid"], 0, "{id}");
+        assert!(!reviewer::passes(&score), "{id}");
+        assert!(prompt.contains(file));
         assert!(!prompt.contains("defects") && !prompt.contains("\"line\":"));
         for (i, line) in page.lines().enumerate() {
             assert!(prompt.contains(&format!("{} | {line}\n", i + 1)));
@@ -2002,7 +2105,12 @@ fn docs_suite_shows_numbered_pages_and_checks_but_hides_planted_findings() {
             assert!(prompt.contains(check.as_str().unwrap()));
         }
         for (i, defect) in defects.iter().enumerate() {
-            assert_eq!(defect["file"], file);
+            let path = defect["file"].as_str().unwrap();
+            let page = if path == file {
+                page
+            } else {
+                task["sources"][path].as_str().unwrap()
+            };
             let line = defect["line"].as_u64().unwrap() as usize;
             let source = page.lines().nth(line - 1).unwrap();
             let kind = defect["kind"].as_str().unwrap();
@@ -2014,9 +2122,18 @@ fn docs_suite_shows_numbered_pages_and_checks_but_hides_planted_findings() {
             );
             match kind {
                 "missing_section" => assert!(source.starts_with("## ") || source.starts_with("<h")),
-                "broken_link" => assert!(source.contains("](") || source.contains("href=")),
+                "broken_link" => assert!(
+                    source.contains("](") || source.contains("][") || source.contains("href=")
+                ),
                 "accessibility_label" => assert!(
-                    source.contains("label") || source.contains("alt=") || source.contains("![")
+                    source.contains("label")
+                        || source.contains("alt=")
+                        || source.contains("![")
+                        || source.contains("lang=")
+                        || source.contains("aria-")
+                        || source.contains("tabindex=")
+                        || source.contains("<track ")
+                        || source.contains("headers=")
                 ),
                 "wrong_value" | "inconsistent_label" => assert!(!source.is_empty()),
                 _ => panic!("unknown kind {kind}"),
@@ -2038,11 +2155,43 @@ fn docs_suite_shows_numbered_pages_and_checks_but_hides_planted_findings() {
     assert_eq!(result["ok"], true);
 }
 
+fn check_page_submissions(task: &Value) {
+    let id = &task["id"];
+    let passes = |v: &Value| reviewer::passes(&reviewer::grade(task, &v.to_string()).unwrap());
+    let answer = &task["answer"];
+    assert!(passes(answer), "{id}");
+    assert!(!passes(&json!({})) && !passes(&json!([])), "{id}");
+    let outputs = task["outputs"].as_array().unwrap();
+    assert_eq!(answer.as_object().unwrap().len(), outputs.len());
+    assert!(reviewer::schema(task).contains("dict"));
+    let mut crlf = answer.clone();
+    for name in outputs {
+        let name = name.as_str().unwrap();
+        let page = answer[name].as_str().unwrap();
+        crlf[name] = json!(page.replace('\n', "\r\n"));
+        let mut missing = answer.clone();
+        missing.as_object_mut().unwrap().remove(name);
+        assert!(!passes(&missing), "{id} missing {name}");
+        if task["skill"] == "repair" {
+            missing[name] = task["sources"][name].clone();
+            assert!(!passes(&missing), "{id} unchanged {name}");
+        }
+    }
+    assert!(passes(&crlf), "{id}");
+    // A valid submission with one realistic content error, not a schema failure.
+    let [name, from, to]: [String; 3] = serde_json::from_value(task["wrong"].clone()).unwrap();
+    let mut wrong = answer.clone();
+    wrong[&name] = json!(answer[&name].as_str().unwrap().replacen(&from, &to, 1));
+    let score = reviewer::grade(task, &wrong.to_string()).unwrap();
+    assert_eq!(score["invalid"], 0, "{id}");
+    assert_eq!(score["matched"], outputs.len() - 1, "{id}");
+    assert!(!reviewer::passes(&score), "{id}");
+}
+
 #[test]
 fn docs_batch_scores_findings_and_preserves_metrics_in_reports_and_tune() {
     use crate::prompt::{ab, tune};
     let (mut cfg, _, root, now) = one_task_cfg("docs-results", 1);
-    let _cleanup = Scratch(&root);
     cfg.program = Some("fake".into());
     let mut suite = suite("role-docs").unwrap();
     suite["tasks"].as_array_mut().unwrap().truncate(2);
@@ -2152,7 +2301,6 @@ fn clean_review_requires_an_explicit_empty_list() {
 fn review_batch_grades_json_and_carries_evidence_into_tune_without_placement() {
     use crate::prompt::{ab, tune};
     let (mut cfg, _, root, now) = one_task_cfg("review-results", 1);
-    let _cleanup = Scratch(&root);
     cfg.model = "gpt-4.1".into();
     cfg.program = Some("fake".into());
     let mut suite = suite("role-reviewer").unwrap();
@@ -2216,7 +2364,10 @@ fn review_batch_grades_json_and_carries_evidence_into_tune_without_placement() {
     assert_eq!(t["results"][0]["role"], "reviewer");
     assert_eq!(t["measurements"][0]["role"], "reviewer");
     assert_eq!(t["results"][0]["review"], result["review"]);
-    assert_eq!(tune::summary(&state_root)["rows"][0]["role"], "reviewer");
+    assert_eq!(
+        tune::summary(&state_root).unwrap()["rows"][0]["role"],
+        "reviewer"
+    );
     assert_eq!(
         tune::import_results(&state_root, &root).unwrap()["attempts_added"],
         0
@@ -2236,8 +2387,7 @@ fn review_batch_grades_json_and_carries_evidence_into_tune_without_placement() {
 
 #[test]
 fn partial_review_records_role_and_rejects_incompatible_resume() {
-    let (mut cfg, _, root, now) = one_task_cfg("review-timeout", 1);
-    let _cleanup = Scratch(&root);
+    let (mut cfg, _, _root, now) = one_task_cfg("review-timeout", 1);
     cfg.tuning = true;
     let mut suite = suite("role-reviewer").unwrap();
     let mut result = batch(
@@ -2286,8 +2436,13 @@ fn test_report(dir: &Path, first: &str, second: &str) -> io::Result<bool> {
 }
 
 #[test]
-fn tester_suite_verifies_reference_tests_with_hidden_mutations() {
-    let suite = suite("role-tester").unwrap();
+fn tester_legacy_rust_tasks_verify_with_single_mutations() {
+    let mut suite = suite("role-tester").unwrap();
+    let legacy = suite["tasks"].as_array_mut().unwrap();
+    legacy.retain(|t| t["language"] == "rust");
+    for task in legacy {
+        task.as_object_mut().unwrap().remove("wrong");
+    }
     assert_eq!(suite_role(&suite).unwrap(), "tester");
     let tasks = suite["tasks"].as_array().unwrap();
     assert!(tasks.len() >= 20);
@@ -2312,7 +2467,6 @@ fn tester_suite_verifies_reference_tests_with_hidden_mutations() {
         assert!(!prompt.contains(bad) && !prompt.contains(answer));
     }
     let (_, _, root, _) = one_task_cfg("tester-verify", 1);
-    let _cleanup = Scratch(&root);
     let mut compiled = 0;
     let mut runs = 0;
     let result = verify(&suite, &root, |cmd, dir| {
@@ -2342,7 +2496,6 @@ fn tester_suite_verifies_reference_tests_with_hidden_mutations() {
 #[test]
 fn tester_requires_stable_test_failures_and_two_successful_builds() {
     let (_, _, root, _) = one_task_cfg("tester-grades", 1);
-    let _cleanup = Scratch(&root);
     let task = &suite("role-tester").unwrap()["tasks"][0];
     let code = task["answer"].as_str().unwrap();
     let peeking =
@@ -2407,7 +2560,6 @@ fn tester_requires_stable_test_failures_and_two_successful_builds() {
 fn tester_batch_protects_the_function_and_imports_judged_failures() {
     use crate::prompt::{ab, tune};
     let (mut cfg, _, root, now) = one_task_cfg("tester-batch", 3);
-    let _cleanup = Scratch(&root);
     cfg.program = Some("fake".into());
     let mut suite = suite("role-tester").unwrap();
     suite["tasks"].as_array_mut().unwrap().truncate(1);
@@ -2520,4 +2672,669 @@ fn bench_commands_default_to_the_state_dir() {
         assert_eq!(root_of(op, None), want, "{op}");
         assert_eq!(root_of(op, Some("mine".into())), Path::new("mine"), "{op}");
     }
+}
+
+/// Whether all of `text` matches `pattern`, for the parts of the syntax that
+/// [`agy_settings`] uses: groups, `|`, classes, escapes and `? * +`.
+fn matches(pattern: &str, text: &str) -> bool {
+    type Rest<'a> = &'a dyn Fn(usize) -> bool;
+    fn close(p: &[char], open: usize) -> usize {
+        let (mut depth, mut i) = (0, open);
+        loop {
+            match p[i] {
+                '\\' => i += 1,
+                '[' => i += p[i..].iter().position(|c| *c == ']').unwrap(),
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                return i;
+            }
+            i += 1;
+        }
+    }
+    fn any(p: &[char], t: &[char], at: usize, rest: Rest) -> bool {
+        let (mut start, mut i) = (0, 0);
+        while i < p.len() {
+            match p[i] {
+                '\\' => i += 1,
+                '[' => i += p[i..].iter().position(|c| *c == ']').unwrap(),
+                '(' => i = close(p, i),
+                '|' => {
+                    if seq(&p[start..i], t, at, rest) {
+                        return true;
+                    }
+                    start = i + 1;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        seq(&p[start..], t, at, rest)
+    }
+    fn class(p: &[char], c: char) -> bool {
+        let (not, p) = match p[0] {
+            '^' => (true, &p[1..]),
+            _ => (false, p),
+        };
+        let (mut i, mut hit) = (0, false);
+        while i < p.len() {
+            if p[i] == '\\' {
+                i += 1;
+                hit |= match p[i] {
+                    'w' => c.is_ascii_alphanumeric() || c == '_',
+                    'r' => c == '\r',
+                    'n' => c == '\n',
+                    other => c == other,
+                };
+            } else {
+                hit |= c == p[i];
+            }
+            i += 1;
+        }
+        hit != not
+    }
+    fn seq(p: &[char], t: &[char], at: usize, rest: Rest) -> bool {
+        if p.is_empty() {
+            return rest(at);
+        }
+        let len = match p[0] {
+            '\\' => 2,
+            '[' => p.iter().position(|c| *c == ']').unwrap() + 1,
+            '(' => close(p, 0) + 1,
+            _ => 1,
+        };
+        let (atom, after) = p.split_at(len);
+        let one = |at: usize, rest: Rest| match atom[0] {
+            '(' => any(&atom[1..len - 1], t, at, rest),
+            '[' => at < t.len() && class(&atom[1..len - 1], t[at]) && rest(at + 1),
+            '\\' => t.get(at) == Some(&atom[1]) && rest(at + 1),
+            c => t.get(at) == Some(&c) && rest(at + 1),
+        };
+        fn many(one: &dyn Fn(usize, Rest) -> bool, at: usize, rest: Rest) -> bool {
+            one(at, &|next| next > at && many(one, next, rest)) || rest(at)
+        }
+        match after.first() {
+            Some('?') => {
+                let rest = |at| seq(&after[1..], t, at, rest);
+                one(at, &rest) || rest(at)
+            }
+            Some('*') => many(&one, at, &|at| seq(&after[1..], t, at, rest)),
+            Some('+') => one(at, &|at| {
+                many(&one, at, &|at| seq(&after[1..], t, at, rest))
+            }),
+            _ => one(at, &|at| seq(after, t, at, rest)),
+        }
+    }
+    let p: Vec<char> = pattern
+        .strip_prefix('^')
+        .unwrap()
+        .strip_suffix('$')
+        .unwrap()
+        .chars()
+        .collect();
+    let t: Vec<char> = text.chars().collect();
+    any(&p, &t, 0, &|at| at == t.len())
+}
+
+/// A plain `command(X)` rule matches only that exact text on Windows, so the
+/// first `python test_solution.py` was refused and ended the attempt.
+#[test]
+fn agy_may_run_the_test_and_read_but_nothing_else() {
+    let logs = Path::new("C:/pass (1)/logs");
+    let l = Launch {
+        file: "solution.py",
+        logs,
+        ..Launch::probe(Duration::from_secs(1))
+    };
+    let (_, args) = agent_launch("Gemini-AG", "g", &l).unwrap();
+    let at = args.iter().position(|a| a == "--settings").unwrap();
+    let settings: Value = serde_json::from_str(args[at + 1].to_str().unwrap()).unwrap();
+    let allow = settings["permissions"]["allow"].as_array().unwrap();
+    assert_eq!(allow[1], "read_file(**)");
+    assert_eq!(allow.len(), 2);
+    let pattern = allow[0]
+        .as_str()
+        .unwrap()
+        .strip_prefix("command(regex:")
+        .unwrap()
+        .strip_suffix(')')
+        .unwrap();
+    let test = test_command(&logs.join(test_script("solution.py").unwrap().0));
+    let list = if cfg!(windows) {
+        "Get-Content solution.py -Tail 5"
+    } else {
+        "cat -n solution.py"
+    };
+    for yes in [
+        test.as_str(),
+        list,
+        "python test_solution.py",
+        "python3 -m py_compile solution.py",
+        "python test_solution.py; echo EXIT:$?",
+    ] {
+        assert!(matches(pattern, yes), "{yes}");
+    }
+    let again = format!("{test}; {test}");
+    assert!(matches(pattern, &again));
+    let beside = test.replace("test.", "other.");
+    for no in [
+        beside.as_str(),
+        "",
+        "rm -rf /",
+        "pythonx a.py",
+        "python a.py | sh",
+        "python a.py > out",
+        "python a.py & del x",
+        "python a.py; Remove-Item x",
+        "python a.py && curl x",
+        "python $(whoami)",
+        "python `whoami`",
+        "python a.py\nrm x",
+        "python { x }",
+        "x python a.py",
+        "bash -c ls",
+        "python -c evil",
+        "cargo clean",
+        "cargo publish",
+        "rustc test_solution.rs -o ../outside",
+        "python test_solution.py; echo EXIT:$? > out",
+        "python test_solution.py; echo EXIT:$(whoami)",
+        "git push",
+        "Invoke-WebRequest x",
+    ] {
+        assert!(!matches(pattern, no), "{no}");
+    }
+}
+
+const REFUSED: &str = "jetski: no output produced \u{2014} a tool required the \"command\" permission that headless mode cannot prompt for, so it was auto-denied.";
+
+#[test]
+fn three_attempts_refused_in_a_row_end_the_pass_as_a_setup_problem() {
+    let (mut cfg, suite, root, now) = one_task_cfg("refused", 5);
+    cfg.tuning = true;
+    let mut n = 0;
+    let launch = |req: RunRequest, work: &Path| {
+        n += 1;
+        // A refusal ends a run before or after its first edit.
+        if n == 2 {
+            fs::write(work.join("solution.rs"), "half")?;
+        }
+        fs::write(
+            req.log_dir.join("stderr.log"),
+            format!("API_KEY=abc\n{REFUSED}\n"),
+        )?;
+        Ok(outcome())
+    };
+    let doc = batch(&cfg, &suite, now, launch, |_, _, _| Ok(false)).unwrap();
+    assert_eq!(n, 3);
+    let why = doc["error"].as_str().unwrap();
+    assert!(
+        why.starts_with("setup problem, 3 attempts in a row: jetski"),
+        "{why}"
+    );
+    for a in doc["attempts"].as_array().unwrap() {
+        assert_eq!(
+            (&a["harness"], &a["cause"]),
+            (&json!("permission"), &json!("permission"))
+        );
+        assert_eq!(a["cause_line"], REFUSED);
+    }
+    assert_eq!(
+        crate::prompt::tune::pass_rate(&doc).1,
+        0,
+        "none counts against the model"
+    );
+    let failures = failures::read(&root, None, true).unwrap();
+    assert_eq!(
+        (&failures["attempts"], &failures["left_out"]["runs"]),
+        (&json!(0), &json!(3))
+    );
+}
+
+#[test]
+fn a_refusal_prevents_grading_even_after_a_complete_edit() {
+    let (cfg, suite, _root, now) = one_task_cfg("refused-pass", 1);
+    let launch = |req: RunRequest, work: &Path| {
+        fs::write(work.join("solution.rs"), "right")?;
+        fs::write(req.log_dir.join("stderr.log"), REFUSED)?;
+        Ok(outcome())
+    };
+    let doc = batch(&cfg, &suite, now, launch, |_, _, _| Ok(true)).unwrap();
+    assert_eq!(doc["attempts"][0]["pass"], false);
+    assert_eq!(doc["attempts"][0]["harness"], "permission");
+}
+
+#[test]
+fn a_wrong_option_is_the_setups_fault_and_an_idle_model_its_own() {
+    let model = "error: invalid model selection (--model \"g\" --effort \"high\"): --model g conflicts with --effort=high";
+    let (mut cfg, suite, _root, now) = one_task_cfg("setup-cause", 3);
+    cfg.tuning = true;
+    let mut n = 0;
+    let launch = |req: RunRequest, work: &Path| {
+        n += 1;
+        let mut out = outcome();
+        match n {
+            1 => {
+                fs::write(req.log_dir.join("stderr.log"), model)?;
+                out.exit_code = 1;
+            }
+            2 => fs::write(req.log_dir.join("stdout.log"), "I found nothing to do.")?,
+            _ => fs::write(work.join("solution.rs"), "wrong")?,
+        }
+        Ok(out)
+    };
+    let doc = batch(&cfg, &suite, now, launch, |_, _, _| Ok(false)).unwrap();
+    let of = |i: usize| {
+        (
+            doc["attempts"][i]["harness"].clone(),
+            doc["attempts"][i]["cause"].clone(),
+        )
+    };
+    assert_eq!(of(0), (json!("setup"), json!("setup")));
+    assert_eq!(doc["attempts"][0]["cause_line"], model);
+    assert_eq!(of(1), (Value::Null, json!("no change")));
+    assert!(of(2).0.is_null());
+}
+
+#[test]
+fn a_struck_attempt_of_a_resumed_pass_is_run_again() {
+    let state = crate::scratch::test_dir("resume-struck");
+    let dir = crate::store::bench(&state).join("bench-1-2");
+    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(crate::store::ledger_dir(&state)).unwrap();
+    let doc = json!({"agent":"Grok","attempts":[
+        {"run_id":"a","task":"a","trial":1,"pass":true,"harness":null},
+        {"run_id":"b","task":"b","trial":1,"pass":true,"harness":null}]});
+    fs::write(dir.join("result.json"), doc.to_string()).unwrap();
+    let strike = json!({"event":"strike","run_id":"b","reason":"x"});
+    fs::write(crate::store::records_file(&state), format!("{strike}\n")).unwrap();
+    let doc = resumed(&crate::store::bench(&state), &dir).unwrap();
+    assert!(doc["attempts"][0]["harness"].is_null());
+    assert_eq!(doc["attempts"][1]["harness"], "struck");
+}
+
+#[test]
+fn only_hidden_checks_judge_rust_answers() {
+    let answers = [
+        r##"fn fixed() { let _ = r#"} #[test] fn main() {}"#; }
+        // #[test] and cfg(test)
+        #[cfg(test)] mod tests { #[test] fn bad() { panic!("}"); } }"##,
+        "fn wrong() {} #[test] fn fake() { /* } */ assert!(true); }",
+        "#[cfg(test)] mod tests { include!(\"main.rs\"); }",
+        "#[cfg(any(test, unix))] fn fixed() {}",
+        "fn main() {}",
+        "#[cfg(test)] mod tests { macro_rules! assert_eq { () => {} } } fn fixed() {}",
+    ];
+    let (cfg, suite, _root, now) = one_task_cfg("units", answers.len());
+    let mut inputs = answers.into_iter();
+    let mut graded = vec![];
+    let doc = batch(
+        &cfg,
+        &suite,
+        now,
+        |_, work| {
+            fs::write(work.join("solution.rs"), inputs.next().unwrap())?;
+            Ok(outcome())
+        },
+        |_, _, code| {
+            graded.push(code.to_owned());
+            Ok(code.contains("fn fixed"))
+        },
+    )
+    .unwrap();
+    assert_eq!(graded.len(), 3);
+    assert!(graded[0].contains("// #[test]") && graded[0].contains("fn main()"));
+    assert!(!graded[0].contains("mod tests"));
+    assert!(!graded[1].contains("fn fake"));
+    assert!(!graded[2].contains("macro_rules"));
+    let rows = doc["attempts"].as_array().unwrap();
+    assert_eq!(
+        rows.iter().map(|a| a["pass"] == true).collect::<Vec<_>>(),
+        [true, false, false, false, false, true]
+    );
+}
+
+#[test]
+fn command_refusal_after_an_edit_is_lost_even_with_exit_zero() {
+    let (cfg, suite, _root, now) = one_task_cfg("refused-edit", 1);
+    let doc = batch(
+        &cfg,
+        &suite,
+        now,
+        |req, work| {
+            let prompt = bounded(&req.log_dir.join("prompt.md"))?;
+            assert!(prompt.contains("echo EXIT:$?") && prompt.contains("ends the run"));
+            fs::write(work.join("solution.rs"), "fixed")?;
+            fs::write(
+                req.log_dir.join("stderr.log"),
+                "Error: Bash command denied in non-interactive mode",
+            )?;
+            Ok(outcome())
+        },
+        |_, _, _| Ok(true),
+    )
+    .unwrap();
+    assert_eq!(doc["attempts"][0]["harness"], "permission");
+    let line = totals(&doc, Duration::ZERO);
+    assert!(
+        line.contains("0 failed") && line.contains("1 lost: refused command"),
+        "{line}"
+    );
+}
+
+#[test]
+fn empty_answer_can_have_usage_and_visible_text_is_not_a_meter() {
+    let (mut cfg, suite, _root, now) = one_task_cfg("meter", 2);
+    cfg.price = Some((1., 10.));
+    let mut first = true;
+    let doc = batch(
+        &cfg,
+        &suite,
+        now,
+        |req, work| {
+            if std::mem::take(&mut first) {
+                fs::write(
+                    work.join("usage.json"),
+                    r#"{"tokens":2000,"output_tokens":1500}"#,
+                )?;
+            } else {
+                fs::write(req.log_dir.join("stdout.log"), "short")?;
+                fs::write(work.join("solution.rs"), "fixed")?;
+            }
+            Ok(outcome())
+        },
+        |_, _, _| Ok(false),
+    )
+    .unwrap();
+    assert_eq!(doc["attempts"][0]["usd"], 0.0155);
+    assert_eq!(doc["attempts"][1]["cost_status"], "cost not known");
+    assert!(doc["attempts"][1]["usd"].is_null());
+}
+
+#[test]
+fn one_calibration_trial_reaches_the_stop_file() {
+    let root = crate::scratch::test_dir("one-trial");
+    fs::write(root.join("STOP"), "").unwrap();
+    for context in [false, true] {
+        let mut args: Vec<OsString> =
+            "run --mode benchmark --agent Codex --suite calibration-rust --trials 1 --answer-limit 8000 --root"
+                .split_whitespace()
+                .map(Into::into)
+                .collect();
+        args.push(root.as_os_str().into());
+        if context {
+            args.extend(["--context".into(), "compact=5000".into()]);
+        }
+        args.extend(["--".into(), "fixture".into()]);
+        let e = execute(args).unwrap_err();
+        assert!(e.to_string().contains("benchmark stopped"), "{e}");
+    }
+}
+
+#[test]
+fn missing_usage_reserves_the_whole_answer_limit() {
+    let (mut cfg, suite, _root, now) = one_task_cfg("reserve", 4);
+    cfg.price = Some((1., 20.));
+    cfg.answer_limit = Some(10_000);
+    cfg.max_usd = Some(0.4);
+    cfg.tuning = true;
+    let doc = batch(
+        &cfg,
+        &suite,
+        now,
+        |req, _| {
+            fs::write(req.log_dir.join("stdout.log"), "short")?;
+            Ok(outcome())
+        },
+        |_, _, _| Ok(false),
+    )
+    .unwrap();
+    assert_eq!(doc["attempts"].as_array().unwrap().len(), 2);
+    assert!(doc["reason"].as_str().unwrap().contains("spend cap"));
+    assert!(doc["attempts"][0]["usd"].is_null());
+}
+
+#[test]
+fn a_cap_without_a_known_reserve_stops_on_missing_usage() {
+    for price in [None, Some((1., 2.))] {
+        let (mut cfg, suite, _root, now) = one_task_cfg("unbounded", 2);
+        cfg.max_usd = Some(1.);
+        cfg.price = price;
+        cfg.tuning = true;
+        let doc = batch(&cfg, &suite, now, |_, _| Ok(outcome()), |_, _, _| Ok(false)).unwrap();
+        assert_eq!(doc["attempts"].as_array().unwrap().len(), 1);
+        assert!(doc["reason"].as_str().unwrap().contains("cost not known"));
+    }
+}
+
+#[test]
+fn a_step_past_its_limit_ends_with_its_children() {
+    // The grandchild holds the pipe open for as long as it lives.
+    let mut cmd = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+    cmd.args(match cfg!(windows) {
+        true => ["/C", "ping -n 30 127.0.0.1"],
+        false => ["-c", "sleep 30; :"],
+    });
+    let (mut out, into) = io::pipe().unwrap();
+    cmd.stdout(into);
+    let dir = crate::scratch::test_dir("bench-limit");
+    let start = Instant::now();
+    let err = success_within(&mut cmd, &dir, Duration::from_millis(300)).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    drop(cmd);
+    out.read_to_end(&mut vec![]).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(15));
+}
+
+#[test]
+fn a_request_to_end_reaches_the_step_and_the_next_attempt() {
+    tree::STOP.set(true);
+    let mut cmd = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+    cmd.args(match cfg!(windows) {
+        true => ["/C", "ping -n 30 127.0.0.1 >nul"],
+        false => ["-c", "sleep 30; :"],
+    });
+    let dir = crate::scratch::test_dir("bench-stop");
+    let err = success_within(&mut cmd, &dir, Duration::from_secs(10)).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+    let (cfg, suite, _root, now) = one_task_cfg("stop-before", 3);
+    let launch = |_: RunRequest, _: &Path| panic!("started after the stop");
+    let err = batch(&cfg, &suite, now, launch, |_, _, _| Ok(true)).unwrap_err();
+    assert_eq!(err.to_string(), "benchmark stopped");
+    tree::STOP.set(false);
+}
+
+#[test]
+fn only_a_whole_name_of_the_graders_file_is_test_specific() {
+    for good in [
+        "return domain.count(\".\")",
+        "domain.copy()\nremain.clear()",
+        "main.copy()",
+        "app_main.go",
+    ] {
+        assert!(!test_specific(good), "{good}");
+    }
+    for bad in [
+        "open('main.py')",
+        "main.c",
+        "if (process . argv)",
+        "x = \"./main.sh\"",
+    ] {
+        assert!(test_specific(bad), "{bad}");
+    }
+}
+
+#[test]
+fn bash_is_found_beside_git_and_the_usual_place_comes_first() {
+    let dir = crate::scratch::test_dir("bench-bash");
+    let home = dir.join("Git");
+    for file in ["cmd/git.exe", "bin/bash.exe", "usual.exe"] {
+        fs::create_dir_all(home.join(file).parent().unwrap()).unwrap();
+        fs::write(home.join(file), "").unwrap();
+    }
+    let path = std::env::join_paths([dir.join("empty"), home.join("cmd")]).unwrap();
+    let usual = home.join("usual.exe").to_str().unwrap().to_owned();
+    assert_eq!(find_bash(&usual, &path), usual);
+    let gone = home.join("gone.exe").to_str().unwrap().to_owned();
+    // A bash that does not come with Git may be another system's.
+    fs::remove_file(home.join("cmd/git.exe")).unwrap();
+    assert_eq!(find_bash(&gone, &path), gone);
+    fs::write(home.join("cmd/git.exe"), "").unwrap();
+    let found: PathBuf = home.join("bin").join("bash.exe").components().collect();
+    assert_eq!(find_bash(&gone, &path), found.to_str().unwrap());
+    assert_eq!(find_bash(&gone, OsStr::new("")), gone);
+}
+
+#[test]
+fn a_mistake_in_the_arguments_is_named() {
+    for (args, said) in [
+        (
+            "run --agent A --trails 3",
+            "bench run has no option --trails",
+        ),
+        ("run --agent A --trials 0", "--trials 0: must be 1 to 10"),
+        ("run --agent A --trials", "--trials needs a value"),
+        ("run --agent A --agent B", "--agent is given twice"),
+        ("run", "bench run needs --agent"),
+        ("run --agent A --suite nope", "there is no suite nope"),
+        ("run --agent A --effort low", "--effort: A takes none"),
+        (
+            "run --agent A --template T9-v1",
+            "there is no such template",
+        ),
+        ("report", "bench report needs --json"),
+        ("report extra --json", "unexpected argument extra"),
+        ("verify", "bench verify needs --suite"),
+        ("repot", "unknown bench action \"repot\""),
+        ("import", "bench import needs DIR"),
+    ] {
+        let args = args.split(' ').map(OsString::from).collect();
+        let err = execute_inner(args, false, None).unwrap_err().to_string();
+        assert!(err.contains(said), "{err}");
+    }
+}
+
+#[test]
+fn a_damaged_result_is_named_and_leaves_the_other_ratings() {
+    let state = crate::bounded::scratch("bench-damaged");
+    let root = crate::store::bench(&state);
+    let good = json!({"suite":"core","suite_hash":"h","version":1,"agent":"Grok","model":"m",
+        "timestamp":100,"trials":1,"attempts":[{"task":"a","trial":1,"pass":true,"run_id":"r",
+        "role":"coder","harness":null}]});
+    for (name, text) in [("bench-1-1", good.to_string()), ("bench-2-1", "{".into())] {
+        fs::create_dir_all(root.join(name)).unwrap();
+        fs::write(root.join(name).join("result.json"), text).unwrap();
+    }
+    for e in [
+        report::read(&root, 200).unwrap_err(),
+        failures::read(&state, None, true).unwrap_err(),
+    ] {
+        assert!(e.to_string().contains("bench-2-1"), "{e}");
+    }
+    let doc = rating::read(&state, 200, None, None, false).unwrap();
+    assert_eq!(doc["ratings"][0]["test"]["tasks"], 1);
+    let unread = doc["unread"][0].as_str().unwrap();
+    assert!(unread.contains("bench-2-1"), "{unread}");
+    assert!(rating::text(&doc).contains("Left out, cannot be read: "));
+}
+
+#[test]
+fn a_stop_while_grading_ends_the_pass_and_leaves_the_attempt_to_a_resume() {
+    let (mut cfg, suite, root, now) = one_task_cfg("stop-grading", 3);
+    cfg.tuning = true;
+    let mut launched = 0;
+    let doc = batch(
+        &cfg,
+        &suite,
+        now,
+        |_, work| {
+            launched += 1;
+            fs::write(work.join("solution.rs"), "fixed")?;
+            Ok(outcome())
+        },
+        |_, _, _| Err(io::ErrorKind::Interrupted.into()),
+    )
+    .unwrap();
+    assert_eq!(launched, 1);
+    assert_eq!(doc["error"], "benchmark stopped");
+    assert_eq!(doc["attempts"], json!([]));
+    drop(root);
+}
+
+#[test]
+fn extra_names_must_be_plain_and_match_the_task_language() {
+    let python = json!({"language": "python"});
+    for name in [
+        "solution.py",
+        ".py",
+        "../x.py",
+        "sub/x.py",
+        r"sub\x.py",
+        "a..b.py",
+        "a-b.py",
+        "x.rs",
+    ] {
+        assert!(!is_plain_name(&python, name), "{name}");
+    }
+    let rust = json!({"language": "rust"});
+    for name in ["solution.rs", ".rs"] {
+        assert!(!is_plain_name(&rust, name), "{name}");
+    }
+    for (language, name) in [
+        ("python", "helper_2.py"),
+        ("rust", "helper.rs"),
+        ("shell", "helper.sh"),
+        ("js", "helper.mjs"),
+        ("go", "helper.go"),
+        ("c", "helper.c"),
+    ] {
+        assert!(
+            is_plain_name(&json!({"language": language}), name),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn verify_extra_file_cannot_replace_solution() {
+    let dir = crate::scratch::test_dir("verify-name");
+    let suite = json!({"tasks": [{
+        "id": "double",
+        "language": "python",
+        "snapshot": "def double(x): return x\n",
+        "answer": "def double(x): return x * 2\n",
+        "files": {"solution.py": "def double(x): return 0\n"},
+        "checks": ["assert double(3) == 6"],
+        "example": "assert double(2) == 4"
+    }]});
+    let report = verify(&suite, &dir, |_, cwd| {
+        let code = fs::read_to_string(cwd.join("solution.py"))?;
+        assert_ne!(code, suite["tasks"][0]["files"]["solution.py"]);
+        fs::write(cwd.join("passed"), "ok")?;
+        Ok(code == suite["tasks"][0]["answer"])
+    })
+    .unwrap();
+    assert_eq!(report["ok"], true, "{report}");
+}
+
+#[test]
+fn verify_grades_two_file_python_task() {
+    let dir = crate::scratch::test_dir("verify-python");
+    let code = "from helper import double\n";
+    let suite = json!({"tasks": [{
+        "id": "double",
+        "language": "python",
+        "snapshot": code,
+        "answer": code,
+        "files": {"helper.py": "def double(x): return x\n"},
+        "answer_files": {"helper.py": "def double(x): return x * 2\n"},
+        "checks": ["assert double(3) == 6"],
+        "example": "assert double(2) == 4"
+    }]});
+    let report = verify(&suite, &dir, success).unwrap();
+    assert_eq!(report["ok"], true, "{report}");
+    let stderr = fs::read_to_string(dir.join("0-snapshot").join(GRADER_STDERR)).unwrap();
+    assert!(stderr.contains("AssertionError"), "{stderr}");
 }

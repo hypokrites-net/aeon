@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-use aeon::linux::{Collection, FdCounts, ProcSource, collect};
-use aeon::{Lifetime, Protocol, Reducer};
+use aeon::linux::{ProcSource, collect};
+use aeon::{Lifetime, Protocol, Reducer, Snapshot};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io;
@@ -70,7 +70,7 @@ impl Proc {
             }
         }
     }
-    fn sample(&self, seconds: u64) -> Collection {
+    fn sample(&self, seconds: u64) -> Snapshot {
         collect(self, 42, Duration::from_secs(seconds), 100).unwrap()
     }
 }
@@ -93,12 +93,12 @@ fn nested_roots_split_live_gauges_and_deltas() {
     }
     p.file("stat", "cpu 10 0 0 80 10 0 0 0 0 0\ncpu0 1\ncpu1 1");
     let mut reducer = Reducer::default();
-    reducer.reduce(p.sample(1).snapshot);
+    reducer.reduce(p.sample(1));
     p.file("stat", "cpu 70 0 10 160 30 10 10 10 50 0\ncpu0 1\ncpu1 1");
     for pid in 1..=4 {
         p.file(&format!("{pid}/stat"), &stat(pid, pid - 1, 10, 25, 32));
     }
-    let snapshot = p.sample(2).snapshot;
+    let snapshot = p.sample(2);
     let cpu = snapshot.processes[&4].cpu.unwrap();
     assert_eq!((cpu.user, cpu.system), (25, 32));
     let frame = reducer.reduce(snapshot);
@@ -106,13 +106,27 @@ fn nested_roots_split_live_gauges_and_deltas() {
 }
 
 #[test]
+fn a_cli_that_runs_as_its_search_tool_is_no_agent() {
+    let mut p = Proc::default();
+    p.add(1, 0, "claude");
+    p.file("1/cmdline", "claude\0-p\0hi\0");
+    p.add(2, 1, "claude");
+    p.file("2/cmdline", "rg\0--ant-search-server\0");
+    // Without a command line the name is all there is.
+    p.add(3, 0, "claude");
+    let processes = p.sample(1).processes;
+    let agents: Vec<_> = processes.values().map(|p| p.entry.is_some()).collect();
+    assert_eq!(agents, [true, false, true]);
+}
+
+#[test]
 fn reused_pid_breaks_delta_even_if_counters_grew() {
     let mut p = Proc::default();
     p.add(1, 0, "codex");
     let mut reducer = Reducer::default();
-    reducer.reduce(p.sample(1).snapshot);
+    reducer.reduce(p.sample(1));
     p.file("1/stat", &stat(1, 0, 20, 100, 50));
-    let frame = reducer.reduce(p.sample(2).snapshot);
+    let frame = reducer.reduce(p.sample(2));
     let tree = &frame.trees[&Lifetime { start: 20, ..id(1) }].1;
     assert_eq!(tree.cpu_ticks.known, 0);
     assert_eq!(tree.cores, None);
@@ -126,8 +140,7 @@ fn unstable_or_missing_identity_is_skipped() {
     p.files.remove("2/stat");
     p.first_stat.set(Some(stat(1, 0, 999, 1, 1)));
     let sample = p.sample(1);
-    assert_eq!(sample.skipped, [1, 2]);
-    assert!(sample.snapshot.processes.is_empty());
+    assert!(sample.processes.is_empty());
 }
 
 fn network() -> Proc {
@@ -179,17 +192,7 @@ fn network() -> Proc {
 #[test]
 fn four_tables_decode_ports_and_preserve_shared_owners() {
     let sample = network().sample(1);
-    assert_eq!(
-        sample.descriptors[&1],
-        FdCounts {
-            files: 1,
-            pipes: 1,
-            sockets: 5,
-            anonymous: 1,
-            unknown: 0
-        }
-    );
-    let frame = Reducer::default().reduce(sample.snapshot);
+    let frame = Reducer::default().reduce(sample);
     assert_eq!(frame.trees[&id(1)].1.open_resources.value, Some(8));
     assert_eq!(frame.sockets.len(), 4);
     let socket = |inode| {
@@ -228,9 +231,9 @@ fn denied_reads_are_distinct_from_observed_empty() {
     p.fds(3, &[""]);
     p.file("3/status", "VmRSS: 18446744073709551615 kB");
     let sample = p.sample(1);
-    assert_eq!(sample.snapshot.host.total, None);
-    assert_eq!(sample.descriptors[&3].unknown, 1);
-    let frame = Reducer::default().reduce(sample.snapshot);
+    assert_eq!(sample.host.total, None);
+    assert!(sample.processes[&3].sockets_incomplete);
+    let frame = Reducer::default().reduce(sample);
     let tree = |pid| &frame.trees[&id(pid)].1;
     assert_eq!(tree(1).resident_bytes.value, None);
     assert_eq!(tree(1).open_resources.value, None);
@@ -246,7 +249,7 @@ fn denied_reads_are_distinct_from_observed_empty() {
 fn unreadable_table_keeps_visible_rows_with_partial_coverage() {
     let mut p = network();
     p.files.remove("net/tcp6");
-    let frame = Reducer::default().reduce(p.sample(1).snapshot);
+    let frame = Reducer::default().reduce(p.sample(1));
     let partial = &frame.trees[&id(1)].1.sockets;
     assert_eq!(partial.value.as_ref().unwrap().len(), 3);
     assert_eq!(partial.known, 0);

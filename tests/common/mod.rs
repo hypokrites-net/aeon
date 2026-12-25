@@ -9,7 +9,6 @@ pub fn id(pid: u32) -> Lifetime {
 }
 
 pub fn check_nested(frame: Frame, hz: u128) {
-    assert_eq!(frame.host_busy, Some(0.5));
     assert_eq!(frame.trees.len(), 2);
     for (pid, agent) in [(1, Agent::Codex), (3, Agent::ClaudeCode)] {
         let (owner, tree) = &frame.trees[&id(pid)];

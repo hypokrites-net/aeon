@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! T619 (A1-PROMPT run records): every run's end record carries finish_reason,
+//! Every run's end record carries finish_reason,
 //! the provider request id, prompt class/tier/template and usd with usd_source;
 //! a failed OpenRouter run keeps its real cost, and a failed run of unknown
 //! cost makes its task's cost unknown in `ledger report`, never $0.
 use aeon::ledger::{cost, report};
 use rusqlite::Connection;
-use std::{fs, path::PathBuf};
+use std::fs;
 
 const LEDGER: &str = r#"{"ts":"2026-12-17T00:00:00Z","event":"start","run_id":"or1","agent":"GLM-OR","model":"z-ai/glm-4.6","task":"T1"}
 {"ts":"2026-12-17T00:10:00Z","event":"end","run_id":"or1","agent":"GLM-OR","task":"T1","exit":5,"finish_reason":"length","request_id":"gen-111","prompt_class":null,"tier":null,"template_version":null,"usd":0.0123,"usd_source":"openrouter:generation","tokens":{"in":9000,"fresh_in":9000,"cached_in":0,"out":4000,"source":"openrouter:generation"}}
@@ -19,9 +19,8 @@ const LEDGER: &str = r#"{"ts":"2026-12-17T00:00:00Z","event":"start","run_id":"o
 {"ts":"2026-12-17T03:20:00Z","event":"outcome","run_id":"or4","result":"landed","commit":"c2","landed_added":5,"landed_removed":0,"test_lines":0,"code_lines":5}
 "#;
 
-fn root(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("aeon-run-records-{name}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+fn root(name: &str) -> aeon::scratch::Scratch {
+    let dir = aeon::scratch::test_dir(&format!("run-records-{name}"));
     fs::create_dir_all(aeon::store::ledger_dir(&dir)).unwrap();
     fs::write(
         aeon::store::ledger_dir(&dir).join("2026-12-14.jsonl"),
@@ -49,7 +48,6 @@ fn end_record_fields_reach_the_run_table() {
     assert!((row.3 - 0.0123).abs() < 1e-12);
     assert_eq!(row.4, "openrouter:generation");
     drop(c);
-    let _ = fs::remove_dir_all(&r);
 }
 
 #[test]
@@ -60,7 +58,6 @@ fn failed_openrouter_run_keeps_its_real_cost() {
     assert_eq!(t1.failed, 1);
     assert!((t1.failed_usd - 0.0123).abs() < 1e-12, "{}", t1.failed_usd);
     assert_eq!(t1.failed_unknown, 0);
-    let _ = fs::remove_dir_all(&r);
 }
 
 #[test]
@@ -85,7 +82,7 @@ fn unknown_cost_of_a_failed_run_is_not_zero() {
         .unwrap();
     assert_eq!(fu, 1);
     // Need survival rows for days; the report's usd per group is what matters.
-    let v = report::compute(&c, None).unwrap();
+    let v = report::compute(&c, None, &Default::default()).unwrap();
     let t = |name: &str| {
         v["tasks"]
             .as_array()
@@ -107,7 +104,6 @@ fn unknown_cost_of_a_failed_run_is_not_zero() {
     assert!(flint["usd"].is_null());
     assert!(report::text(&v).contains("$unknown"));
     drop(c);
-    let _ = fs::remove_dir_all(&r);
 }
 
 #[test]
