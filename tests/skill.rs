@@ -451,8 +451,9 @@ fn manual_commands(path: &Path, source: &str) -> String {
     out
 }
 
-// The version lives in Cargo.toml only. The lock entry and the newest
-// CHANGELOG section must name the same one.
+// The version lives in Cargo.toml only, and the lock entry names the same
+// one. A release (an even SUB) has a CHANGELOG section of its own; a
+// development build (an odd SUB) has its changes under Unreleased.
 #[test]
 fn version_is_the_same_everywhere() {
     let version = env!("CARGO_PKG_VERSION");
@@ -467,8 +468,13 @@ fn version_is_the_same_everywhere() {
         .filter_map(|l| l.split_whitespace().next())
         .find(|v| *v != "Unreleased");
     let shown = env!("AEON_VERSION");
-    assert_eq!(shown, version.replacen('-', "", 1));
-    assert_eq!(newest, Some(shown), "newest CHANGELOG.md section");
+    let sub: u32 = env!("CARGO_PKG_VERSION_PATCH").parse().unwrap();
+    if sub.is_multiple_of(2) {
+        assert_eq!(newest, Some(shown), "newest CHANGELOG.md section");
+    } else {
+        assert_ne!(newest, Some(shown), "a development build is no release");
+        assert!(include_str!("../CHANGELOG.md").contains("\n## Unreleased"));
+    }
 }
 
 #[test]

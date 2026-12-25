@@ -1,5 +1,7 @@
 //! Records the commit the binary was built from (the harness fingerprint) and
-//! the version as Aeon shows it: Cargo needs `1.0.0-a`, people read `1.0.0a`.
+//! the version as Aeon shows it, MAJOR.MINOR.SUB.REVISION and a letter: Cargo
+//! needs `1.1.1-a.52`, people read `1.1.1.52a`; `1.0.0-a` is `1.0.0a`. An odd
+//! SUB is development, an even one a release; REVISION counts the builds.
 use std::fs::canonicalize;
 use std::path::Path;
 
@@ -22,8 +24,9 @@ fn main() {
     let commit = commit.as_deref().unwrap_or("unknown");
     println!("cargo:rustc-env=AEON_COMMIT={commit}");
     let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_default();
-    println!(
-        "cargo:rustc-env=AEON_VERSION={}",
-        version.replacen('-', "", 1)
-    );
+    let shown = match version.split_once("-a.") {
+        Some((numbers, revision)) => format!("{numbers}.{revision}a"),
+        None => version.replacen('-', "", 1),
+    };
+    println!("cargo:rustc-env=AEON_VERSION={shown}");
 }

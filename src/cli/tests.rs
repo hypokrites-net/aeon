@@ -218,7 +218,11 @@ fn version_comes_from_the_manifest() {
         .find_map(|l| l.strip_prefix("version = \""))
         .and_then(|l| l.strip_suffix('"'))
         .unwrap();
-    assert_eq!(version(), format!("aeon {}", manifest.replacen('-', "", 1)));
+    let shown = match manifest.split_once("-a.") {
+        Some((numbers, revision)) => format!("{numbers}.{revision}a"),
+        None => manifest.replacen('-', "", 1),
+    };
+    assert_eq!(version(), format!("aeon {shown}"));
     // The help lists the switch that prints it.
     assert!(USAGE.lines().any(|line| line == "aeon --version"));
 }

@@ -8,10 +8,12 @@
 
 ## Release
 
-This is 1.1.0a, an alpha; [CHANGELOG.md](../../CHANGELOG.md) lists what it holds. Every command of 1.0.0a is
+This is an alpha; [CHANGELOG.md](../../CHANGELOG.md) lists what it holds. Every command of 1.0.0a is
 still there. Each line shows one invocation and the list has every command of `aeon --help` (tests/skill.rs
 fails when either side lacks one). Replace uppercase arguments with your own values. The CLI and MCP server
-both report the version from Cargo.toml, where `1.1.0a` is written `1.1.0-a`.
+both report the version from Cargo.toml: `1.1.1.52a` is written `1.1.1-a.52` there. The numbers are
+MAJOR.MINOR.SUB.REVISION: an odd SUB is a build in development, an even one a release, and REVISION counts
+the builds.
 
 - `aeon --version` prints the installed version.
 - `aeon setup` looks at what is set up here and asks for [what is missing](settings.md#aeon-setup), one question at a time.
