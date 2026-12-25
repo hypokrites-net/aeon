@@ -21,7 +21,7 @@ fn text<'a>(r: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 /// The number of a task before its name, as in `T1::Shop`: a word of letters and digits.
-fn number(task: &str) -> Option<&str> {
+pub(super) fn number(task: &str) -> Option<&str> {
     let id = task.split("::").next()?.trim();
     let word = id.len() <= 16
         && id.starts_with(|c: char| c.is_ascii_alphabetic())
@@ -213,6 +213,11 @@ impl Snapshot {
         let mut new = ended.take_while(|id| !self.older(id, SHOWN));
         let last = new.find(|id| self.just_ended(id));
         first.into_iter().chain(last).map(String::as_str).collect()
+    }
+
+    /// Whether the task of a finished run has a number.
+    pub(super) fn numbered(&self, id: &str) -> bool {
+        text(self.run(id), "task").and_then(number).is_some()
     }
 
     /// Whether its finished runs alone keep a provider in the table.

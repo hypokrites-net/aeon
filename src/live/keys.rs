@@ -13,18 +13,32 @@ pub(super) use super::hold::Prompt;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(super) enum Sort {
+    /// The providers by name, their tasks by number: no row moves by itself.
     #[default]
+    Task,
     Cpu,
     Memory,
     /// What started first on top.
     Time,
-    /// By name and start: no row moves by itself.
-    Usual,
+    /// What worked the longest on top.
+    Worked,
+    Tokens,
+    State,
+    Title,
 }
 
 impl Sort {
     /// The orders of the agents, as `s` goes through them.
-    pub const ALL: [Self; 4] = [Self::Cpu, Self::Memory, Self::Time, Self::Usual];
+    pub const ALL: [Self; 8] = [
+        Self::Task,
+        Self::Cpu,
+        Self::Memory,
+        Self::Time,
+        Self::Worked,
+        Self::Tokens,
+        Self::State,
+        Self::Title,
+    ];
 
     /// The one after this, or the one before it.
     pub fn step(self, next: bool) -> Self {
@@ -227,7 +241,7 @@ pub(super) const KEYS: [Key; 40] = [
     key(Act::Strike, &[F0 + 8], "F8", "F8", "Actions: strike, restore or review it. View: expand tree"),
     // Its code is the one of Quit: the Actions line takes it first.
     key(Act::Slow, &[], "F10", "F10", "Actions: 25% of the processor for the run, or full speed"),
-    key(Act::Sort, b"s", "s", "s", "sort by CPU, by memory, by time, or as usual"),
+    key(Act::Sort, b"s", "s", "s", "sort by task, CPU, memory, time, time worked, tokens, state, title"),
     key(Act::Reverse, b"r", "r", "r", "reverse that order"),
     key(Act::FoldAll, b"p", "p", "p", "collapse every provider, or expand all"),
     key(Act::Feedback, b"f", "f", "f", "strike, restore or review a run; Up/Down choose a run"),
@@ -1167,7 +1181,7 @@ mod tests {
         send(&mut s, left);
         assert_eq!(pick(&s), Pick::Job(claude.into(), "200".into()));
         send(&mut s, left);
-        assert!(matches!(pick(&s), Pick::Model(p, _) if p == claude));
+        assert!(matches!(pick(&s), Pick::Model(p, ..) if p == claude));
         // In a detail they fold nothing.
         s.view.selected = Some(own);
         send(&mut s, b"\r \x1b[Dp");

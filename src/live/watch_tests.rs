@@ -399,9 +399,9 @@ fn everything_works_while_a_look_hangs_whatever_the_delay() {
         stage.when(|s| menu(s).is_some() && menu(s) != line);
         // View in its place: sort, collapse, expand.
         stage.keys(F4);
-        stage.until("Sort by CPU: on");
-        stage.keys(F6);
         stage.until("Sort by CPU: off");
+        stage.keys(F6);
+        stage.until("Sort by CPU: on");
         stage.keys(F7);
         stage.until("[+] ");
         stage.keys("\x1b[19~");
@@ -626,7 +626,7 @@ fn a_new_look_changes_nothing_the_user_did() {
     s.settle();
     assert_eq!((s.offset, s.view.follow), (at, false));
     // The help, and where the list stood behind it.
-    let mut s = ready(b"JJ");
+    let mut s = ready(b"JJJ");
     let at = s.offset;
     for key in *b"?jjj" {
         s.handle(key, logs);

@@ -59,12 +59,12 @@ pub(super) fn sorted(s: &Snapshot, mut ids: Vec<Lifetime>) -> Vec<Lifetime> {
         let x = &frame.trees[&a].1;
         let y = &frame.trees[&b].1;
         match view.sort {
-            Sort::Usual | Sort::Time => (a.start, a.pid).cmp(&(b.start, b.pid)),
             Sort::Cpu => y
                 .host_share
                 .partial_cmp(&x.host_share)
                 .unwrap_or(std::cmp::Ordering::Equal),
             Sort::Memory => y.resident_bytes.value.cmp(&x.resident_bytes.value),
+            _ => (a.start, a.pid).cmp(&(b.start, b.pid)),
         }
     });
     if view.reversed {

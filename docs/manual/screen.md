@@ -73,7 +73,7 @@ with the time left or `until you resume`.
   disks is worked out from the bytes that programs read and write, some of
   which never reach a disk, so it has a `≈`. In [admin mode](#admin-mode) it is
   counted from what reached a disk, and has none.
-- **Sorting.** What a panel is sorted by stands in its frame (`< cpu >`). `s`
+- **Sorting.** What a panel is sorted by stands in its frame (`< task >`). `s`
   goes on to the next order and `r` reverses it, on the agents as in the classic
   view. Left and Right collapse and expand the agents' providers, as there; in the
   other panels they change the sorting.
@@ -166,6 +166,9 @@ until you resume` stands in place of the processor and memory use.
   [when a provider's account is read](usage.md#when-a-providers-account-is-read).
 - A model·effort row shows only while a job of it runs. What ran before stays
   in the instance store and in `aeon agents list`.
+- Under a provider, what has no task number (a chat, or work without one) is a
+  block of its own above the tasks that have one, in every order. A model with
+  jobs of both kinds stands in both blocks, each with the sums of its own.
 - Each job is one row under its model, its background agents indented under
   it; an agent's row names its model when that differs from its session's. A
   job whose model or effort is unknown stands directly under its provider, so
@@ -408,8 +411,8 @@ item that can't be used is dimmed, and choosing it says why.
   While no second
   line is open, F6 to F8 open this one on their item, F9 pauses or resumes, and F10 quits.
 - F4, View: how the table is shown. F6 switches Sort by CPU on and off (off is
-  the usual order: running providers first, by name, and what started first on
-  top), F7 collapses every provider, F8 expands every level. The line stays open
+  the order by task: running providers first, by name, and their tasks by
+  number, so that no row moves by itself), F7 collapses every provider, F8 expands every level. The line stays open
   after a choice. F9 opens the [settings](#settings).
 
 F1 lists all keys:
@@ -423,12 +426,12 @@ F1 lists all keys:
 | F5 | Reload: reads the account figures of all providers now |
 | <, > (or , and .) | the account figures of the selected row's provider: read a minute more or less often, 1 to 90 minutes |
 | -, + | the figures of the screen: read 100 ms more or less often, 100 to 10000 ms |
-| F6 | Actions: freezes the task, or lets a frozen one go on. View: sorts by CPU, or in the usual order |
+| F6 | Actions: freezes the task, or lets a frozen one go on. View: sorts by CPU, or by task |
 | F7 | Actions: halts the task after a `y`. View: collapses every provider |
 | F8 | Actions: strikes, restores or reviews the run. View: expands every level |
 | F9 | On the row of a run that Aeon started: pause it, or let it go on. Elsewhere: [all runs](runs.md#f9-in-the-live-view), after it said how many it can hold; it reads Resume while a pause is on. In Actions, choose priority. View: opens the settings |
-| s | sorts by CPU, by memory, by time (what started first on top) or as usual |
-| r | reverses that order |
+| s | the next order: by task (T9 before T10, as it starts), CPU, memory, time (what started first on top), time worked, tokens, state or title. What has no task number stays above what has one. The providers follow CPU, memory and time, else they stand by name |
+| r | reverses that order. What is not known, as the tokens of some agents, stays last |
 | p | collapses every provider, or expands all |
 | f | opens feedback on the selected run or an agent's finished runs. Click the row to do the same (in the panels a click opens its details); the wheel moves the selection, and Shift with the mouse selects text |
 | n, i, t, l | list the runs that [landed, failed, were lost or are left out](#the-runs-behind-a-count); there 1, 7 and 0 choose the days, and `f` restores, strikes or reviews one |

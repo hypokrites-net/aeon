@@ -659,10 +659,10 @@ fn worker_line_reads_the_event_log() {
     assert_eq!(
         under,
         [
-            "  T1347q  Codex·model not reported  finished-unreviewed  1m34s",
-            "    tokens 251004:52873",
             // Nothing more is known of T9, so it has no second line.
             "  T9  Codex·model not reported  running  1m34s",
+            "  T1347q  Codex·model not reported  finished-unreviewed  1m34s",
+            "    tokens 251004:52873",
         ],
         "{frame}"
     );
@@ -1179,7 +1179,7 @@ fn a_provider_and_a_model_total_their_processes() {
             300 + 150 + 90 + 400 + 8 + 380,
         ),
         (
-            jobs::Pick::Model("Codex (OpenAI)".into(), model.into()),
+            jobs::Pick::Model("Codex (OpenAI)".into(), model.into(), true),
             "  Codex·",
             2,
             60 + 120,
@@ -1250,7 +1250,11 @@ fn details_show_the_pids_and_each_process() {
     has(&inside, &["Started as agent (its events name process 200)"]);
     has(&inside, &["Session #200"]);
     let astra = "Codex·gpt-6.3-astra·high";
-    let model = detail(jobs::Pick::Model("Codex (OpenAI)".into(), astra.into()));
+    let model = detail(jobs::Pick::Model(
+        "Codex (OpenAI)".into(),
+        astra.into(),
+        true,
+    ));
     has(&model, &["Codex·gpt-6.3-astra·high"]);
     // Behind the memory stand the threads, the age and the number.
     let pids = |detail: &str| -> Vec<String> {
@@ -1286,7 +1290,7 @@ fn hosted_tasks_are_read_from_lmpid() {
     );
 }
 
-fn send(s: &mut Snapshot, bytes: &[u8]) -> bool {
+pub(in crate::live) fn send(s: &mut Snapshot, bytes: &[u8]) -> bool {
     let mut decoder = keys::Decoder::default();
     let bytes = bytes.iter().copied().map(Some).chain([None]);
     let keys: Vec<_> = bytes.filter_map(|b| decoder.feed(b)).collect();
@@ -1383,6 +1387,7 @@ fn sorting_and_small_viewport() {
     };
     last(&mut s, &|t| t.resident_bytes.value = Some(128 << 20));
     s.reconcile();
+    s.view.sort = keys::Sort::Cpu;
     let first = |s: &Snapshot| s.picks()[0].provider().to_owned();
     assert_eq!(first(&s), "Codex (OpenAI)");
     assert!(!send(&mut s, b"s"));
@@ -1390,8 +1395,9 @@ fn sorting_and_small_viewport() {
     assert_eq!(s.view.selected, Some(provider("Codex (OpenAI)")));
     s.size = (40, 2);
     assert!(table(&s).contains("> Codex"));
-    // By time, as usual, and by CPU again.
-    assert!(!send(&mut s, b"sss"));
+    // On through the others, and by CPU again.
+    let others = keys::Sort::ALL.len() - 1;
+    assert!(!send(&mut s, "s".repeat(others).as_bytes()));
     assert_eq!(first(&s), "Codex (OpenAI)");
     last(&mut s, &|t| t.host_share = Some(0.9));
     assert_eq!(first(&s), "Grok (xAI)");
@@ -1666,8 +1672,8 @@ fn one_table_aligns_models_and_sums_only_linked_processes() {
             more("Claude·claude-opus-5-5·medium 0.1% 150MiB 1019", "- 2")
         );
         assert!(lines[6].starts_with("  Claude"));
-        assert!(lines[7].starts_with("    T1178  "));
-        assert!(lines[8].starts_with("    T2  "));
+        assert!(lines[7].starts_with("    T2  "));
+        assert!(lines[8].starts_with("    T1178  "));
         assert_eq!(under(&frame, "OpenRouter").len(), 1, "{frame}");
         assert!(!frame.contains("·?"));
         for (i, value, column) in [

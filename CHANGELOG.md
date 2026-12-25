@@ -8,6 +8,8 @@ If you come from 1.0.0a, read the part on 1.1.0a below as well.
 
 - A version has four numbers now, MAJOR.MINOR.SUB.REVISION, and a letter for an alpha. An odd SUB, as in 1.1.1.52a, is a
   build in development and an even one a release; REVISION counts the builds.
+- The tasks under a provider are sorted by task number now, and `s` also sorts them by time worked, tokens, state and
+  title. Chats and work without a task number always stand above the numbered tasks.
 
 In short:
 

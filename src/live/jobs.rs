@@ -4,7 +4,7 @@
 //! running process of an agent belongs to one. A model shows only while it
 //! runs; the providers Aeon knows always show.
 use super::{
-    Snapshot, accounts, feed, hosted, keys, label,
+    Snapshot, accounts, feed, hosted, keys, label, order,
     origin::{self, Origin},
     panes::{self, Columns, Resources},
     procs,
@@ -44,7 +44,8 @@ pub(super) const NATIVE: [Agent; 4] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Pick {
     Provider(String),
-    Model(String, String),
+    /// Provider and model, and whether it is the one of the tasks with a number.
+    Model(String, String, bool),
     /// A provider's desktop app.
     App(String),
     /// Provider and job id.
@@ -62,7 +63,7 @@ pub(super) enum Pick {
 impl Pick {
     pub fn provider(&self) -> &str {
         match self {
-            Pick::Provider(p) | Pick::Model(p, _) | Pick::App(p) | Pick::Job(p, _) => p,
+            Pick::Provider(p) | Pick::Model(p, ..) | Pick::App(p) | Pick::Job(p, _) => p,
             Pick::Record(p, _) | Pick::Zombies(p) | Pick::Zombie(p, _) => p,
             Pick::Host(_) | Pick::Writer(..) => "",
         }
@@ -104,7 +105,9 @@ impl Now {
     pub fn trees(&self, s: &Snapshot, pick: &Pick) -> Vec<Lifetime> {
         let wanted = |g: &Group| match pick {
             Pick::Provider(p) => g.provider == *p,
-            Pick::Model(p, m) => g.provider == *p && g.model.as_ref() == Some(m),
+            Pick::Model(p, m, n) => {
+                g.provider == *p && g.model.as_ref() == Some(m) && g.numbered == *n
+            }
             Pick::App(p) => g.provider == *p && g.app,
             _ => false,
         };
@@ -121,6 +124,8 @@ struct Group {
     provider: String,
     model: Option<String>,
     app: bool,
+    /// Its job, or the one it is an agent of, has a task number.
+    numbered: bool,
 }
 
 fn titles(s: &Snapshot) -> BTreeMap<&str, String> {
@@ -356,10 +361,11 @@ fn timed(s: &Snapshot, job: &mut Run) {
 
 /// The rows each process tree's figures count in.
 fn groups(s: &Snapshot, jobs: &[Run]) -> BTreeMap<Lifetime, Group> {
-    let by_pid: BTreeMap<u32, &Run> = jobs
-        .iter()
-        .filter(|j| !j.inside())
-        .filter_map(|j| Some((j.pid()?, j)))
+    let families = jobs.chunk_by(|_, next| next.depth > 0);
+    let by_pid: BTreeMap<u32, (&Run, bool)> = families
+        .flat_map(|f| f.iter().map(|j| (j, order::numbered(&f[0]))))
+        .filter(|(j, _)| !j.inside())
+        .filter_map(|(j, numbered)| Some((j.pid()?, (j, numbered))))
         .collect();
     let trees = s.agents.iter().flat_map(|f| &f.trees);
     trees
@@ -369,15 +375,17 @@ fn groups(s: &Snapshot, jobs: &[Run]) -> BTreeMap<Lifetime, Group> {
                     provider: feed::process_title(*agent).unwrap_or(OTHER).into(),
                     model: None,
                     app: true,
+                    numbered: false,
                 };
                 return Some((id, group));
             }
             let mut members = std::iter::once(id).chain(tree.members.iter().copied());
-            let job = members.find_map(|m| by_pid.get(&m.pid))?;
+            let (job, numbered) = *members.find_map(|m| by_pid.get(&m.pid))?;
             let group = Group {
                 provider: job.provider.clone(),
                 model: job.model.clone(),
                 app: false,
+                numbered,
             };
             Some((id, group))
         })
@@ -528,10 +536,11 @@ fn providers(s: &Snapshot, now: &Now, order: &[Lifetime]) -> Vec<String> {
     let mut names: Vec<_> = names.collect();
     names.sort_by_cached_key(|n| {
         let first = order.iter().position(|id| groups[id].provider == *n);
-        // The usual order is by name, the running ones first all the same.
+        // The other orders are of tasks alone: here it is by name, the
+        // running ones first all the same.
         let first = match s.view.sort {
-            keys::Sort::Usual => first.map(|_| 0),
-            _ => first,
+            keys::Sort::Cpu | keys::Sort::Memory | keys::Sort::Time => first,
+            _ => first.map(|_| 0),
         };
         (first.unwrap_or(usize::MAX), n == OTHER)
     });
@@ -561,7 +570,7 @@ fn title(s: &Snapshot, name: &str, selected: bool, foldable: Option<(bool, bool)
 }
 
 /// The jobs of a provider by model, each with those under it.
-type Families<'a> = BTreeMap<Option<&'a String>, Vec<Vec<&'a Run>>>;
+type Families<'a> = BTreeMap<Option<&'a String>, Vec<order::Family<'a>>>;
 
 /// What stands under a provider that is folded: a pause, and how many of what.
 fn folded_lines(own: &Families, app: bool, ill: &[&crate::run::condition::Zombie]) -> Vec<String> {
@@ -691,14 +700,18 @@ pub(super) fn table(s: &Snapshot, now: &Now) -> (Vec<String>, Vec<Row>) {
             lines,
             more,
         };
-        for id in &ended {
-            let pick = Pick::Record(name.clone(), id.to_string());
-            let mut lines = s.record_lines(id, &ended, base + 2, width);
-            if mark(&pick) {
-                select(&mut lines, base + 2);
+        // What just ended stands above the running ones of its block.
+        let past = |rows: &mut Vec<Row>, numbered: bool| {
+            for id in ended.iter().filter(|id| s.numbered(id) == numbered) {
+                let pick = Pick::Record(name.clone(), id.to_string());
+                let mut lines = s.record_lines(id, &ended, base + 2, width);
+                if mark(&pick) {
+                    select(&mut lines, base + 2);
+                }
+                rows.push(row(pick, 1, lines, Vec::new()));
             }
-            rows.push(row(pick, 1, lines, Vec::new()));
-        }
+        };
+        past(&mut rows, false);
         if !ill.is_empty() {
             let pick = Pick::Zombies(name.clone());
             let open = !screen || s.view.unfolded.contains(name);
@@ -742,11 +755,20 @@ pub(super) fn table(s: &Snapshot, now: &Now) -> (Vec<String>, Vec<Row>) {
             }
             rows.push(row(pick, 1, lines, Vec::new()));
         }
-        for (model, mut families) in own {
-            families.sort_by_key(|f| place(f[0]));
+        let own: Vec<_> = own.into_iter().collect();
+        let [plain, tasks] = order::blocks(&own, s.view.sort, s.view.reversed, place);
+        let plain = plain.into_iter().map(|m| (false, Some(m)));
+        let tasks = tasks.into_iter().map(|m| (true, Some(m)));
+        for (numbered, block) in plain.chain([(true, None)]).chain(tasks) {
+            let Some((model, families)) = block else {
+                past(&mut rows, true);
+                continue;
+            };
             if let Some(model) = model {
-                let pick = Pick::Model(name.clone(), model.clone());
-                let totals = sum(&|g| g.provider == *name && g.model.as_ref() == Some(model));
+                let pick = Pick::Model(name.clone(), model.clone(), numbered);
+                let totals = sum(&|g| {
+                    g.provider == *name && g.model.as_ref() == Some(model) && g.numbered == numbered
+                });
                 let mut lines = Vec::new();
                 let at = base + 2;
                 cols.model(&mut lines, &format!("{:at$}{model}", ""), totals.as_ref());

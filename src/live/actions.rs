@@ -108,7 +108,7 @@ impl Snapshot {
                 let name = self.ended_name(id, &self.ended_rows(self.past().of(p)));
                 format!("{name} by {agent}")
             }
-            Pick::Model(_, model) => super::label(model, 64),
+            Pick::Model(_, model, _) => super::label(model, 64),
             Pick::Host(id) | Pick::Writer(id, _) => super::label(id, 64),
             Pick::App(p) => format!("the app of {p}"),
             Pick::Provider(p) | Pick::Zombies(p) => p.clone(),
@@ -398,7 +398,7 @@ impl Snapshot {
         match act {
             Act::SortCpu => {
                 self.view.sort = match self.view.sort {
-                    Sort::Cpu => Sort::Usual,
+                    Sort::Cpu => Sort::Task,
                     _ => Sort::Cpu,
                 };
                 self.view.follow = true;

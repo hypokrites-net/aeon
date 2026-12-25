@@ -860,6 +860,7 @@ fn the_view_line_sorts_folds_and_opens_and_stays() {
     s.size = (80, 60);
     // It needs no row and names none.
     s.view.selected = None;
+    s.view.sort = Sort::Cpu;
     send(&mut s, F4);
     let full = |sort: &str| {
         format!(">F6 Sort by CPU: {sort}   F7 Collapse   F8 Expand tree   F9 Settings")
@@ -870,7 +871,7 @@ fn the_view_line_sorts_folds_and_opens_and_stays() {
     assert_eq!(line(&s).trim(), full("on"));
     // A switch, by key, Enter and click.
     send(&mut s, F6);
-    assert_eq!(s.view.sort, Sort::Usual);
+    assert_eq!(s.view.sort, Sort::Task);
     assert_eq!(line(&s).trim(), full("off"));
     send(&mut s, b"\r");
     assert_eq!(s.view.sort, Sort::Cpu);
@@ -915,6 +916,7 @@ fn the_view_line_sorts_folds_and_opens_and_stays() {
 #[test]
 fn only_one_second_line_is_open_and_each_key_swaps_or_closes() {
     let mut s = some();
+    s.view.sort = Sort::Cpu;
     let above = shown(&s).len() - 2;
     let before = shown(&s);
     send(&mut s, F4);
@@ -960,7 +962,8 @@ fn the_view_line_at_every_width() {
         assert!(line.chars().count() < usize::from(width), "{width}: {line}");
         assert!(line.contains('>'), "{width}: {line}");
         // Words shorten before an item is left out.
-        if width >= 30 {
+        // `off` is a cell longer than `on`.
+        if width >= 31 {
             for key in ["F6", "F7", "F8"] {
                 assert!(line.contains(key), "{width}: {line}");
             }
@@ -969,14 +972,14 @@ fn the_view_line_at_every_width() {
 }
 
 #[test]
-fn the_usual_order_does_not_follow_the_load() {
+fn the_first_order_does_not_follow_the_load() {
     let mut s = some();
     let names = |s: &Snapshot| -> Vec<String> {
         let rows = jobs::rows(s);
         let own = rows.iter().filter(|r| r.level == 0 && r.children);
         own.map(|r| r.pick.provider().to_owned()).collect()
     };
-    s.view.sort = Sort::Usual;
+    s.view.sort = Sort::Task;
     let usual = names(&s);
     let mut by_name = usual.clone();
     by_name.sort();
@@ -1061,7 +1064,7 @@ fn while_the_actions_are_off_no_key_and_no_click_opens_them() {
     send(&mut s, b"\r");
     send(&mut s, F4);
     send(&mut s, F6);
-    assert_eq!(s.view.sort, Sort::Usual);
+    assert_eq!(s.view.sort, Sort::Cpu);
     send(&mut s, F3);
     refused(&mut s, "with View open");
     send(&mut s, F4);
@@ -1119,9 +1122,9 @@ fn a_sorted_list_does_not_go_back_to_where_it_stood() {
 }
 
 #[test]
-fn in_the_usual_order_the_first_start_is_on_top() {
+fn in_the_first_order_what_is_alike_goes_by_its_start() {
     let mut s = some();
-    s.view.sort = Sort::Usual;
+    s.view.sort = Sort::Task;
     let ids: Vec<_> = s.agents.as_ref().unwrap().trees.keys().copied().collect();
     let mut turned = ids.clone();
     turned.reverse();

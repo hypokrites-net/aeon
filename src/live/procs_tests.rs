@@ -398,7 +398,7 @@ fn the_other_panes_say_which_rows_show_in_their_upper_line() {
     let said = top.split("agents and tasks┌").nth(1).unwrap();
     let said = said.split('╮').next().unwrap();
     assert!(said.contains(" rows 1-"), "{}", all.join("\n"));
-    assert!(said.find(" rows 1-") < said.find("< cpu >"), "{top}");
+    assert!(said.find(" rows 1-") < said.find("< task >"), "{top}");
     let form = said.split("┐<").next().unwrap().trim_matches(['─', ' ']);
     let form = form.replace(|c: char| c.is_ascii_digit(), "0");
     assert_eq!(form.replace("00", "0"), "rows 0-0 of 0", "{top}");

@@ -411,3 +411,43 @@ fn a_longer_list_of_finished_runs_says_which_of_them_it_shows() {
     assert_eq!(lines.len(), 21, "{lines:#?}");
     assert!(lines.iter().all(|l| !l.contains(" of ")), "{lines:#?}");
 }
+
+#[test]
+fn what_just_ended_stands_in_the_block_of_its_number() {
+    for (task, first) in [("T7", false), ("tidy up", true)] {
+        let mut s = fed(
+            &[
+                (
+                    1,
+                    "Codex",
+                    "codex",
+                    None,
+                    None,
+                    Some("T9"),
+                    "2026-12-17T11:58:26Z",
+                ),
+                (
+                    2,
+                    "Codex",
+                    "codex",
+                    None,
+                    None,
+                    None,
+                    "2026-12-17T11:58:26Z",
+                ),
+            ],
+            &[],
+        );
+        s.size = (100, 40);
+        let records = [end("r1", "Codex", task, "2026-12-17T11:59:00Z")];
+        s.strikes = Arc::new(Strikes::from_events(&records));
+        s.outcomes = s.outcomes.judged(&s.strikes);
+        s.reconcile();
+        let rows = super::super::jobs::rows(&s);
+        let at = |pick: Pick| rows.iter().position(|r| r.pick == pick).unwrap();
+        let ended = at(Pick::Record(CODEX.into(), "r1".into()));
+        let job = |id: &str| at(Pick::Job(CODEX.into(), id.into()));
+        assert_eq!(ended < job("2"), first, "{task}");
+        assert!(ended < job("1") && job("2") < job("1"), "{task}");
+    }
+}

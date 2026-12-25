@@ -1,6 +1,6 @@
 [package]
 name = "aeon"
-version = "1.1.1-a.53"
+version = "1.1.1-a.54"
 edition = "2024"
 description = "Monitor, run and value AI coding agents from the terminal"
 repository = "https://github.com/hypokrites-net/aeon"

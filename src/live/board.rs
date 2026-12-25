@@ -37,7 +37,9 @@ const TRAFFIC: f64 = 1e5;
 const SORTS: [&[&str]; 5] = [
     &["fixed", "busiest"],
     &["usual", "name", "left", "pace"],
-    &["cpu", "memory", "time", "usual"],
+    &[
+        "task", "cpu", "memory", "time", "worked", "tokens", "state", "title",
+    ],
     &["time", "outcome", "agent", "task"],
     &["last", "records", "rate", "size", "name"],
 ];

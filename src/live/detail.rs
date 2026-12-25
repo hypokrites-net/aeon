@@ -234,7 +234,7 @@ impl Snapshot {
             }
             _ => {
                 let title = match &pick {
-                    Pick::Model(_, model) => model,
+                    Pick::Model(_, model, _) => model,
                     _ => provider,
                 };
                 lines.push(title.to_owned());

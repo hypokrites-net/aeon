@@ -657,14 +657,14 @@ fn every_key_does_the_same_in_both_views_but_the_keys_of_the_panes() {
         assert!(s.view.folded.is_empty(), "{panels}");
         let first = s.picks();
         send(&mut s, b"s");
-        assert_eq!(s.view.sort, keys::Sort::Memory, "{panels}");
-        send(&mut s, b"sss");
         assert_eq!(s.view.sort, keys::Sort::Cpu, "{panels}");
         send(&mut s, b"r");
         assert!(s.view.reversed && s.picks() != first, "{panels}");
+        send(&mut s, b"sssssss");
+        assert_eq!(s.view.sort, keys::Sort::Task, "{panels}");
     }
     let mut s = view(State::Task, 120, true);
     send(&mut s, b"e\x1b[C");
     assert!(rows(&s).iter().any(|r| r.contains("< outcome >")));
-    assert!(s.view.folded.is_empty() && s.view.sort == keys::Sort::Cpu);
+    assert!(s.view.folded.is_empty() && s.view.sort == keys::Sort::Task);
 }

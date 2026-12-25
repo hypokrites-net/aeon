@@ -191,7 +191,9 @@ fn what_a_pause_came_to_is_one_sentence_and_the_agents_are_a_window() {
         let hosted = saying(&s, "inside another session; it stops with that one");
         assert_eq!(hosted.len(), 2, "{:#?}", rows(&s));
         let own = saying(&s, "T1505 ");
-        assert!(own[0].contains("  not started by Aeon; stop it where it runs"));
+        // In the panels its row may show beside the window.
+        let why = "  not started by Aeon; stop it where it runs";
+        assert!(own.iter().any(|row| row.contains(why)), "{own:#?}");
         // The sentence stands over them, without the key that was pressed.
         assert!(has(
             &s,

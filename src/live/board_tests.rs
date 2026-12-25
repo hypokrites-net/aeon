@@ -317,6 +317,8 @@ fn what_leaves_without_a_record_is_an_event_until_it_is_back() {
 #[test]
 fn left_and_right_sort_the_selected_panel_and_r_reverses_it() {
     let mut s = some();
+    assert!(has(&s, "< task >"));
+    s.view.sort = Sort::Cpu;
     // On the agents they fold, as in the plain view: `s` sorts there.
     assert!(has(&s, "< cpu >"));
     let provider = s.view.selected.as_ref().unwrap().provider().to_owned();
