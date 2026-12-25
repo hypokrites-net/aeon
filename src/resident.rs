@@ -44,10 +44,18 @@ mod os {
     pub fn start(_: &Path, _: &[&str], _: Option<&Path>) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
+    pub fn begin(_: &mut std::process::Command) -> io::Result<(std::process::Child, bool)> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    pub fn hush() -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    pub fn keep_ends() {}
     pub fn clear(_: &Path) {}
 }
 
 pub use os::{Conn, Door, connect};
+pub(crate) use os::{begin, hush, keep_ends};
 
 /// What the program is started with to be the resident.
 pub const RESIDENT: &str = "--internal-resident";
@@ -71,6 +79,11 @@ const OTHER_VERSION: &str =
     "Aeon in the background was another version: it was ended and a new one started";
 const OTHER_LOOK: &str =
     "Aeon in the background had the other look: it was ended and a new one started";
+/// `aeon serve` is somebody's service: no window ends it for being another.
+const SERVES_OTHER: &str =
+    "`aeon serve` runs another version of Aeon here: start it anew to connect to it";
+const SERVES_LOOK: &str =
+    "this is the look `aeon serve` was started with: `look` in the settings chooses it";
 
 /// Why a resident lets a window go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +105,8 @@ pub enum Message {
         version: String,
         program: String,
         panels: bool,
+        /// It is `aeon serve`.
+        serves: bool,
     },
     /// What the terminal shall show.
     Output(Vec<u8>),
@@ -107,6 +122,20 @@ pub enum Message {
     Size(u16, u16),
     /// End the resident.
     Quit,
+    /// What this terminal can show, before it takes the view.
+    Face(Face),
+}
+
+/// What a terminal can show. The resident may have started without one, or in
+/// another one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Face {
+    /// 0: not the panels. 1: them without colours, 2: with many, 3: with all.
+    pub colours: u8,
+    /// The colours of the classic view, 0 to 2.
+    pub shade: u8,
+    /// Characters beyond ASCII.
+    pub signs: bool,
 }
 
 fn broken(what: &'static str) -> io::Error {
@@ -121,8 +150,9 @@ impl Message {
                 version,
                 program,
                 panels,
+                serves,
             } => {
-                let mut body = vec![u8::from(*panels)];
+                let mut body = vec![u8::from(*panels) | u8::from(*serves) << 1];
                 let version = &version.as_bytes()[..version.len().min(255)];
                 body.push(version.len() as u8);
                 body.extend(version);
@@ -144,6 +174,7 @@ impl Message {
                 (6, body)
             }
             Self::Quit => (7, Vec::new()),
+            Self::Face(face) => (8, vec![face.colours, face.shade, u8::from(face.signs)]),
         };
         let mut all = vec![kind];
         all.extend((body.len() as u32).to_le_bytes());
@@ -163,16 +194,17 @@ impl Message {
         };
         Ok(match kind {
             1 => {
-                let (&panels, rest) = body.split_first().ok_or_else(|| broken("no look"))?;
+                let (&about, rest) = body.split_first().ok_or_else(|| broken("no look"))?;
                 let (&len, rest) = rest.split_first().ok_or_else(|| broken("no version"))?;
                 let cut = usize::from(len);
-                if panels > 1 || rest.len() < cut {
+                if about > 3 || rest.len() < cut {
                     return Err(broken("a welcome that is none"));
                 }
                 Self::Welcome {
                     version: text(&rest[..cut])?,
                     program: text(&rest[cut..])?,
-                    panels: panels == 1,
+                    panels: about & 1 != 0,
+                    serves: about & 2 != 0,
                 }
             }
             2 => Self::Output(body),
@@ -190,6 +222,14 @@ impl Message {
             5 => Self::Input(body),
             6 if body.len() == 4 => Self::Size(pair(0)?, pair(2)?),
             7 if body.is_empty() => Self::Quit,
+            8 => match body[..] {
+                [colours @ 0..=3, shade @ 0..=2, signs @ 0..=1] => Self::Face(Face {
+                    colours,
+                    shade,
+                    signs: signs == 1,
+                }),
+                _ => return Err(broken("an unknown terminal")),
+            },
             _ => return Err(broken("an unknown message")),
         })
     }
@@ -266,12 +306,15 @@ pub(crate) struct Window {
     /// Columns in the upper half, rows in the lower.
     size: AtomicU32,
     fresh: Mutex<Option<u32>>,
+    /// What the terminal of the window can show, where it said so.
+    face: Mutex<Option<Face>>,
     quit: AtomicBool,
     /// The view is no more: no window is taken from now on.
     over: AtomicBool,
     /// Who asked it to end hears of the end by their line's.
     askers: Mutex<Vec<Arc<dyn Line>>>,
     panels: bool,
+    serves: bool,
     program: String,
 }
 
@@ -292,16 +335,18 @@ pub(crate) fn program() -> String {
 }
 
 impl Window {
-    pub fn new(panels: bool, program: String) -> Self {
+    pub fn new(panels: bool, serves: bool, program: String) -> Self {
         Self {
             held: Mutex::default(),
             ids: AtomicU64::new(1),
             size: AtomicU32::new(0),
             fresh: Mutex::default(),
+            face: Mutex::default(),
             quit: AtomicBool::new(false),
             over: AtomicBool::new(false),
             askers: Mutex::default(),
             panels,
+            serves,
             program,
         }
     }
@@ -309,6 +354,18 @@ impl Window {
     pub fn size(&self) -> (u16, u16) {
         let both = self.size.load(Ordering::SeqCst);
         ((both >> 16) as u16, both as u16)
+    }
+
+    pub fn face(&self) -> Option<Face> {
+        *locked(&self.face)
+    }
+
+    /// The size of a view that begins before any window has taken it.
+    pub fn begin(&self, size: (u16, u16)) {
+        let none = self.size.load(Ordering::SeqCst) == 0;
+        if none {
+            self.resize(size);
+        }
     }
 
     fn resize(&self, (columns, rows): (u16, u16)) {
@@ -321,7 +378,7 @@ impl Window {
         self.quit.load(Ordering::SeqCst)
     }
 
-    fn ending(&self) -> bool {
+    pub fn ending(&self) -> bool {
         self.quitting() || self.over.load(Ordering::SeqCst)
     }
 
@@ -377,12 +434,18 @@ impl Window {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             program: self.program.clone(),
             panels: self.panels,
+            serves: self.serves,
         };
         // One that ends welcomes nobody: the caller waits for the next one.
         if !self.ending() && send(&*line, &welcome).is_ok() {
+            let mut face = None;
             loop {
                 match Message::read(&mut Ear(&*line)) {
-                    Ok(Message::Take { size, delay }) => self.take(id, line.clone(), size, delay),
+                    Ok(Message::Face(said)) => face = Some(said),
+                    Ok(Message::Take { size, delay }) => {
+                        *locked(&self.face) = face;
+                        self.take(id, line.clone(), size, delay);
+                    }
                     Ok(Message::Input(bytes)) if self.holds(id) => {
                         if !bytes.into_iter().all(typed) {
                             break;
@@ -451,6 +514,8 @@ pub(crate) enum Alone {
 
 pub(crate) const WITH_RIGHTS: &str =
     "with administrator rights Aeon does not stay in the background";
+pub(crate) const NO_SERVICE: &str =
+    "with administrator rights Aeon does not serve: start it as the account whose runs it shows";
 pub(crate) const NEVER: &str = "the settings say background = never: Aeon ends with this window";
 
 /// Whether the view may run in a resident; else why not.
@@ -516,6 +581,27 @@ pub(crate) fn reach(state: &Path, look: Option<bool>) -> Result<Reached, String>
         .unwrap_or_else(|_| Err(late()))
 }
 
+/// What a window does with the resident that it found, and what it says.
+#[derive(Debug, PartialEq, Eq)]
+enum Met {
+    Take(Option<&'static str>),
+    /// End it and start another.
+    Replace(&'static str),
+    /// Neither: the view runs in the window alone.
+    Leave(&'static str),
+}
+
+/// `same`: it is this program. `looks`: it has the look that was asked for.
+fn met(same: bool, looks: bool, serves: bool) -> Met {
+    match (same, looks, serves) {
+        (true, true, _) => Met::Take(None),
+        (true, false, true) => Met::Take(Some(SERVES_LOOK)),
+        (true, false, false) => Met::Replace(OTHER_LOOK),
+        (false, _, true) => Met::Leave(SERVES_OTHER),
+        (false, _, false) => Met::Replace(OTHER_VERSION),
+    }
+}
+
 fn find(state: &Path, look: Option<bool>, end: Instant) -> Result<Reached, String> {
     let own = program();
     let (mut started, mut note) = (None::<Instant>, None);
@@ -527,19 +613,19 @@ fn find(state: &Path, look: Option<bool>, end: Instant) -> Result<Reached, Strin
                     version,
                     program,
                     panels,
+                    serves,
                 },
             )) => {
-                let other = match () {
-                    () if version != env!("CARGO_PKG_VERSION") || program != own => {
-                        Some(OTHER_VERSION)
+                let same = version == env!("CARGO_PKG_VERSION") && program == own;
+                let looks = look.is_none_or(|look| look == panels);
+                match met(same, looks, serves) {
+                    Met::Take(said) => {
+                        let note = note.or(said);
+                        return Ok(Reached { line, panels, note });
                     }
-                    () if look.is_some_and(|look| look != panels) => Some(OTHER_LOOK),
-                    () => None,
-                };
-                let Some(other) = other else {
-                    return Ok(Reached { line, panels, note });
-                };
-                note = Some(other);
+                    Met::Leave(why) => return Err(why.to_owned()),
+                    Met::Replace(why) => note = Some(why),
+                }
                 let _ = send(&*line, &Message::Quit);
                 // Its end is the end of this line.
                 while Message::read(&mut Ear(&*line)).is_ok() {}
@@ -591,6 +677,11 @@ fn ask_to_end(state: &Path) -> io::Result<bool> {
     send(&*line, &Message::Quit)?;
     while Message::read(&mut Ear(&*line)).is_ok() {}
     Ok(true)
+}
+
+/// Whether a resident of this state folder lives, whatever it answers.
+pub(crate) fn lives(state: &Path) -> bool {
+    !matches!(connect(state), Err(why) if gone(&why))
 }
 
 /// Whether the error says that nobody listens.

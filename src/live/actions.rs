@@ -211,7 +211,8 @@ impl Snapshot {
         let run = self
             .living
             .iter()
-            .find(|r| r.members.iter().any(|p| p.pid == pid))?;
+            // A row of a run whose command is no known agent is its `aeon run`.
+            .find(|r| r.wrapper == pid || r.members.iter().any(|p| p.pid == pid))?;
         let above = run.above(pid);
         let jobs = jobs::all(self);
         let mut others = jobs.iter().filter(|j| !j.inside()).filter_map(|j| j.pid());

@@ -14,7 +14,10 @@ use super::{
 use crate::run::condition::{self, Kind, Living, Member, Zombie};
 use crate::{
     Lifetime,
-    run::acts::{self, Deed, Target},
+    run::{
+        acts::{self, Deed, Target},
+        pause,
+    },
     words::age,
 };
 use std::{
@@ -193,6 +196,16 @@ pub(super) fn name(z: &Zombie) -> String {
     label(if z.task.is_empty() { &z.run } else { &z.task }, 64)
 }
 
+/// What a question calls a run that goes on.
+pub(super) fn called(run: &pause::Run) -> String {
+    let name = if run.task.is_empty() {
+        &run.id
+    } else {
+        &run.task
+    };
+    format!("{} by {}", label(name, 64), label(&run.agent, 32))
+}
+
 /// `cargo, rustc and 3 more`.
 fn processes(z: &Zombie) -> String {
     let mut names: Vec<_> = z.members.iter().map(|p| label(&p.name, 24)).collect();
@@ -294,11 +307,22 @@ pub(super) fn held(zombies: &[&Zombie], panels: bool) -> Option<Table> {
 impl Snapshot {
     /// What its row says of a run: also that it was just stopped.
     fn condition(&self, z: &Zombie) -> &'static str {
-        let is = |target: &Target| matches!(target, Target::Run(run, _) if *run == z.run);
-        match self.view.stopped.iter().any(is) {
+        match self.halted(&z.run) {
             true => STOPPED,
             false => z.kind.name(),
         }
+    }
+
+    /// Whether this view ended the run just now.
+    pub(super) fn halted(&self, id: &str) -> bool {
+        let is = |target: &Target| matches!(target, Target::Run(run, _) if run == id);
+        self.view.stopped.iter().any(is)
+    }
+
+    /// The runs without a window that go on, each with the folder of its log.
+    pub(super) fn background(&self) -> impl Iterator<Item = (&pause::Run, Target)> {
+        let runs = self.pauses.runs.iter().filter(|r| !self.halted(&r.id));
+        runs.filter_map(|r| Some((r, Target::Run(r.id.clone(), r.background.clone()?))))
     }
 
     /// The run or agent a row stands for.
@@ -366,7 +390,13 @@ impl Snapshot {
         let Target::Run(run, _) = target else {
             return None;
         };
-        let z = self.zombies.iter().find(|z| z.run == *run)?;
+        let Some(z) = self.zombies.iter().find(|z| z.run == *run) else {
+            let (run, _) = self.background().find(|(r, _)| r.id == *run)?;
+            return Some(format!(
+                "Stop {}?  y ends it, any other key does not",
+                called(run)
+            ));
+        };
         let what = match (z.kind, z.members.len()) {
             (Kind::Stalled, _) => format!("Stop {}?", name(z)),
             (_, 1) => format!("End 1 process of {} ({})?", name(z), processes(z)),

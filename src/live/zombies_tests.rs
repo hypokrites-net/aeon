@@ -129,7 +129,8 @@ fn the_details_name_the_run_and_its_processes() {
         let lines = frame.split("\r\n");
         let lines = lines.skip_while(|l| !l.starts_with("PROCESS "));
         lines
-            .take_while(|l| !l.is_empty())
+            // What the run printed stands under them.
+            .take_while(|l| !l.is_empty() && !l.starts_with("Output"))
             .map(str::to_owned)
             .collect()
     };

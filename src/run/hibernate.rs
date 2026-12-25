@@ -619,12 +619,8 @@ impl Hands for Os {
         crate::rights::may_start()?;
         let mut cmd = crate::quiet::command(std::env::current_exe()?);
         crate::settings::hand(&mut cmd);
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
-        cmd.args(["run", "--wake", run]);
+        // It has no window, whatever the run had before its sleep.
+        cmd.args(["run", super::background::WORD, "--wake", run]);
         if due {
             cmd.arg("--when-due");
         }
@@ -632,7 +628,8 @@ impl Hands for Os {
         if crate::rights::held() {
             cmd.arg(crate::rights::FLAG);
         }
-        let mut child = cmd.spawn()?;
+        // As every run in the background: outside what holds this command.
+        let (mut child, _) = crate::resident::begin(&mut cmd)?;
         std::thread::spawn(move || child.wait());
         Ok(())
     }

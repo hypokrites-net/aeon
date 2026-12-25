@@ -10,6 +10,7 @@ Aeon\n\naeon [top]
 aeon top --refresh 100ms..10s
 aeon top --look|--classic
 aeon top --quit
+aeon serve
 aeon help [COMMAND [ACTION]]
 aeon --version
 aeon setup|--setup [--check [--json]]
@@ -31,11 +32,12 @@ aeon bench book add --from FILE.jsonl --out DIR
 aeon bench book pilot RESULTS
 aeon bench book import --cache DIR [--out DIR] [--plan FILE]
 aeon bench book difficulty [--root DIR] [--out DIR] [--work-db FILE]
-aeon run --agent NAME --task ID::PROJECT --run-id ID --log DIR [--title TEXT] [--prompt FILE] [--accept COMMAND] [--role code|review] [--size small|medium|large] [--orchestrator NAME [--for PERSON]] [--timeout SECS] [--error-pattern TEXT]... -- COMMAND [ARGS...]
-aeon run --a2a FILE|- [--agent NAME] [--run-id ID] [--log DIR] [--title TEXT] [--prompt FILE] [--accept COMMAND] [--role code|review] [--size small|medium|large] [--orchestrator NAME [--for PERSON]] [--timeout SECS] [--error-pattern TEXT]... [-- COMMAND [ARGS...]]
+aeon run --agent NAME --task ID::PROJECT --run-id ID --log DIR [--title TEXT] [--prompt FILE] [--accept COMMAND] [--role code|review] [--size small|medium|large] [--orchestrator NAME [--for PERSON]] [--timeout SECS] [--error-pattern TEXT]... [--background] -- COMMAND [ARGS...]
+aeon run --a2a FILE|- [--agent NAME] [--run-id ID] [--log DIR] [--background] [--title TEXT] [--prompt FILE] [--accept COMMAND] [--role code|review] [--size small|medium|large] [--orchestrator NAME [--for PERSON]] [--timeout SECS] [--error-pattern TEXT]... [-- COMMAND [ARGS...]]
 aeon run --summary DIR [--error-pattern TEXT]...
 aeon run --explain RUN-ID [--root DIR] [--json]
 aeon run --wake RUN-ID [--when-due]
+aeon log --follow RUN-ID [--root DIR]
 aeon log --scrub RUN-ID|--all [--yes] [--root DIR] [--json]
 aeon validate RUN-ID... [--reason TEXT] [--by NAME] [--root DIR] [--json]
 aeon dispute RUN-ID --reason TEXT [--evidence TEXT] [--by NAME] [--root DIR] [--json]

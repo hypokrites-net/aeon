@@ -12,6 +12,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 use std::sync::Mutex;
 
 fn uid() -> u32 {
@@ -136,15 +137,21 @@ pub fn connect(state: &Path) -> io::Result<Conn> {
     Conn::new(UnixStream::connect(socket(state))?)
 }
 
-/// Start `program` in a session of its own, so no terminal's end reaches it.
+/// Start `program` in a session of its own.
 pub fn start(program: &Path, args: &[&str], home: Option<&Path>) -> io::Result<()> {
-    unsafe extern "C" {
-        fn setsid() -> i32;
-    }
     let mut command = crate::quiet::command(program);
     command.args(args);
     if let Some(home) = home {
         command.current_dir(home);
+    }
+    begin(&mut command).map(drop)
+}
+
+/// Start `command` in a session of its own, so no terminal's end reaches it;
+/// and whether it is free of what holds the caller.
+pub fn begin(command: &mut Command) -> io::Result<(Child, bool)> {
+    unsafe extern "C" {
+        fn setsid() -> i32;
     }
     // SAFETY: setsid is async-signal-safe.
     unsafe {
@@ -153,8 +160,24 @@ pub fn start(program: &Path, args: &[&str], home: Option<&Path>) -> io::Result<(
             Ok(())
         });
     }
-    command.spawn().map(drop)
+    Ok((command.spawn()?, true))
 }
+
+/// What this process prints goes nowhere from here on, and who read it hears
+/// its end.
+pub fn hush() -> io::Result<()> {
+    let nowhere = File::options().write(true).open("/dev/null")?;
+    for end in [1, 2] {
+        // SAFETY: a plain call on two numbers, of which the first is open.
+        if unsafe { libc::dup2(nowhere.as_raw_fd(), end) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// A program that is started has other ends in the place of this one's.
+pub fn keep_ends() {}
 
 /// The socket of the resident that ends now; it holds the lock still.
 pub fn clear(state: &Path) {

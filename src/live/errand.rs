@@ -18,6 +18,9 @@ use crate::{
 use serde_json::Value;
 use std::{io, path::PathBuf, sync::Arc, time::Instant};
 
+/// How many lines the details show of each output of a run.
+const LINES: usize = 10;
+
 pub(super) enum Errand {
     Pause(crate::run::pause::Command),
     Build(crate::run::pause::Offer),
@@ -33,6 +36,8 @@ pub(super) enum Errand {
     },
     /// The end of this agent's action logs, for its details.
     Actions(Agent, PathBuf),
+    /// What the run that logs in this folder printed last.
+    Printed(PathBuf),
     /// The last message and steps in this session's log.
     Words(PathBuf),
     /// Read the account figures of this provider.
@@ -51,6 +56,7 @@ pub(super) enum Done {
     Acted(Deed, Target, acts::Answer),
     Feedback(String, io::Result<(Value, Arc<Strikes>)>),
     Actions(Agent, Vec<String>),
+    Printed(PathBuf, [Vec<String>; 2]),
     Words(PathBuf, Option<crate::sessions::words::Words>),
     Asked(&'static str, Answer),
     Kept(io::Result<()>),
@@ -76,6 +82,10 @@ impl Errand {
                 id,
             } => Done::Feedback(id, feedback::save(&root, action, args)),
             Errand::Actions(agent, logs) => Done::Actions(agent, detail::actions(agent, &logs)),
+            Errand::Printed(dir) => {
+                let lines = crate::run::output::last(&dir, LINES);
+                Done::Printed(dir, lines)
+            }
             Errand::Words(log) => {
                 let words = crate::sessions::words::read(&log).ok();
                 Done::Words(log, words)
@@ -125,7 +135,9 @@ impl Snapshot {
                 if answer.is_ok() {
                     self.acted(deed, &target);
                 }
-                self.view.said = Some(answer.unwrap_or_else(|why| why));
+                let said = self.halted_for_end(&target, answer.is_ok());
+                let answer = answer.unwrap_or_else(|why| why);
+                self.view.said = Some(said.unwrap_or(answer));
                 true
             }
             Done::Feedback(id, result) => {
@@ -135,6 +147,12 @@ impl Snapshot {
             Done::Actions(agent, lines) => {
                 self.view.reading.retain(|a| *a != agent);
                 self.view.tail = Some((agent, lines));
+                self.refresh_detail();
+                false
+            }
+            Done::Printed(dir, lines) => {
+                self.view.printing = None;
+                self.view.printed = Some((dir, lines));
                 self.refresh_detail();
                 false
             }

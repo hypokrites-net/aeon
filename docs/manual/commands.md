@@ -23,13 +23,15 @@ both report the version from Cargo.toml, where `1.1.0a` is written `1.1.0-a`.
 - `aeon -h` does the same.
 - `aeon help run` shows the lines of one command and `aeon help ledger anchor` those of one action, as `--help` after the command does.
 - `aeon top` opens the live monitor, also the default when you run `aeon`; it only monitors. `aeon top --look` shows the same in [panels](screen.md#panels), `aeon top --classic` as one list.
-- `aeon top --quit` ends the live monitor from the command line, and says so when there is none; it takes no other option. `aeon top` [stays in the background](screen.md#in-the-background) when its window closes, and the next `aeon top` shows it again. Agents and what `aeon run` started are not touched by either.
+- `aeon top --quit` ends the live monitor from the command line, and says so when there is none; it takes no other option. `aeon top` [stays in the background](screen.md#in-the-background) when its window closes, and the next `aeon top` shows it again. Agents and what `aeon run` started are not touched by either; where such runs go on, it says how many.
+- `aeon serve` holds the live monitor [in front without a window](screen.md#in-the-background), for a service manager; `aeon top` shows it.
 - `aeon deep status` checks the state of deep monitoring.
 - `aeon deep start` arms deep collection for the next `aeon run` (needs admin on Windows and the eBPF helper on Linux).
 - `aeon deep stop` cancels the request or detaches a running collection.
 - `aeon completions zsh` prints the zsh completion script.
 - `aeon chat PROVIDER` reads one message from standard input and prints the answer of the [chat](chat.md) with that provider as it comes; `--model MODEL` and `--effort EFFORT` choose among what the agent registry has, from that turn on, and `--new` begins a new conversation. `aeon chat --list` shows the providers with their models and efforts, the name and ID of each conversation, and which provider is not available and why.
-- `aeon run --agent NAME --task ID::Website --run-id RUN-ID --log DIR -- COMMAND` runs a command and records its output; `--a2a FILE` takes the task as an A2A message instead.
+- `aeon run --agent NAME --task ID::Website --run-id RUN-ID --log DIR -- COMMAND` runs a command and records its output; `--a2a FILE` takes the task as an A2A message instead, and `--background` runs it [without a window](runs.md#runs-without-a-window) and returns at once with the run's ID.
+- `aeon log --follow RUN-ID` prints what a run prints, as it prints it, until the run ends.
 - `aeon run --explain RUN-ID` says in plain words what was asked of a run, what happened, the likely cause, whose fault it is and what to do next; `--json` prints the same as JSON.
 - `aeon log --scrub RUN-ID` counts what looks like a secret in the logs of an older run, with `--all` in those of every run; `--yes` blanks it.
 - `aeon validate RUN-ID` says that a run counts, whatever was said about it.

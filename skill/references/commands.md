@@ -8,6 +8,8 @@ Replace uppercase placeholders. Keep the same log root across supervisors
 | Need | Invocation |
 | --- | --- |
 | Wrap a worker and capture its tree | `aeon run --agent NAME --task ID::Website --run-id RID --log DIR --title TEXT --prompt FILE --role code --size medium --timeout SECS --error-pattern TEXT --accept CHECK -- PROGRAM ARGS` |
+| The same without a window; it prints the run's ID as soon as the run has begun, and the run goes on when the caller ends | `aeon run --background --agent NAME --task ID::Website --run-id RID --log DIR -- PROGRAM ARGS` |
+| What a run prints, as it prints it, until the run ends | `aeon log --follow RID [--root DIR]` |
 | Dispatch an A2A task (id TASK::PROJECT, liminal.* metadata) | `aeon run --a2a FILE` (`--a2a -` reads stdin; see docs/PROTOCOL.md) |
 | Publish a delivery stage for a task | `aeon event EVENT --task ID::Website --subject BRANCH --repo REPO` (EVENT such as change.merged; also `aeon event EVENT --task ID::Website --outcome success --reason TEXT --agent A --model M --effort E --run-id RID`) |
 | Say that a run's task landed, or was rejected | `aeon event change.merged --task ID::Website --run-id RID --repo REPO --commit SHA --added N --removed N --test-lines N --code-lines N --cost USD --title TEXT --reviewer NAME --at TIME` (TIME when it landed, for one told later: RFC 3339, not before the run ended); `aeon event change.abandoned --task ID::Website --run-id RID --reason rejected` |
@@ -56,6 +58,7 @@ Replace uppercase placeholders. Keep the same log root across supervisors
 | The options of one command, or of one of its actions | `aeon help COMMAND` |
 | Agent CLIs found by the last scan | `aeon --installed [--json]` |
 | Human terminal view | `aeon top [--refresh 500ms]` (100ms to 10s, 2s by default; F1 lists the keys, F3 opens Freeze, Halt, Strike, Priority and Slow for the selected row, F4 the sorting and folding of the table, F5 reads every provider's account figures now, `<` and `>` set the minutes between two such readings for the selected provider, F10 or q quits) |
+| The same view without a window, in front, for a service manager (`aeon top` shows it, `aeon top --quit` ends it) | `aeon serve` |
 | The same in panels with graphs, an inspector and who writes to the ledger | `aeon top --look` (needs 80x22, else it shows the classic view; `--refresh` goes with it) |
 | zsh completion function | `aeon completions zsh` (prints the zsh completion function; save it as a file named for it in a directory on fpath) |
 | Deep collection | `aeon deep status`, `aeon deep start`, `aeon deep stop` |

@@ -242,6 +242,57 @@ fn help_names_the_folders() {
 }
 
 #[test]
+fn serve_is_the_view_in_front_and_takes_no_words() {
+    assert!(matches!(parse(args(&["aeon", "serve"])), Ok(Mode::Serve)));
+    for wrong in ["--quit", "more", "--refresh"] {
+        let mode = parse(args(&["aeon", "serve", wrong]));
+        assert!(matches!(mode, Err(CliError::Usage(_))), "{wrong}");
+    }
+    assert!(help_for("serve", "").unwrap().starts_with("aeon serve"));
+    let follow = help_for("log", "").unwrap();
+    assert!(follow.contains("aeon log --follow RUN-ID"), "{follow}");
+}
+
+#[test]
+fn a_run_in_the_background_is_handed_over_word_by_word() {
+    let given = [
+        "aeon",
+        "run",
+        "--background",
+        "--task",
+        "T1::Sample",
+        "--agent",
+        "Codex",
+        "--run-id",
+        "r-1",
+        "--log",
+        "logs",
+        "--",
+        "tool",
+        "--background",
+    ];
+    let Ok(Mode::Background(run)) = parse(args(&given)) else {
+        panic!("no run in the background");
+    };
+    assert_eq!(run.1.run, "r-1");
+    assert_eq!(run.1.args, args(&given[2..]));
+    assert!(run.1.input.is_none());
+    // Behind `--` the word belongs to the program.
+    let own = [&given[..2], &given[3..]].concat();
+    assert!(matches!(parse(args(&own)), Ok(Mode::Run(_))));
+    // The process without a window is known by the word that comes first.
+    let word = aeon::run::background::WORD;
+    let mut words = args(&["run", word, "--run-id", "r-1", "--background"]);
+    assert!(behind(&mut words));
+    assert_eq!(words, args(&["run", "--run-id", "r-1", "--background"]));
+    for other in [&["run", "--", word][..], &["top", word], &["run"], &[]] {
+        let mut words = args(other);
+        assert!(!behind(&mut words));
+        assert_eq!(words, args(other));
+    }
+}
+
+#[test]
 fn top_args() {
     assert!(matches!(parse(args(&["aeon"])), Ok(Mode::Top(None, None))));
     assert!(matches!(
@@ -437,7 +488,7 @@ fn a_wrong_log_level_is_a_usage_error_only_where_a_pass_runs() {
 
 #[test]
 fn what_makes_temp_folders_also_sweeps_them() {
-    for command in ["top", "run", "bench", "tune"] {
+    for command in ["top", "serve", "run", "bench", "tune"] {
         assert!(sweeps(Some(&command.into())), "{command}");
     }
     assert!(sweeps(None));
@@ -1058,7 +1109,7 @@ fn a_wrong_command_line_ends_with_2_and_the_lines_of_the_command() {
         ("dispute", 3),
         ("record", 7),
         ("record event", 1),
-        ("log", 1),
+        ("log", 2),
         ("target Claude", 3),
         ("ledger head x", 1),
         ("ledger anchor add", 5),

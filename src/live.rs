@@ -476,6 +476,8 @@ fn relay(reached: crate::resident::Reached, delay: Option<Delay>) -> io::Result<
     if let Some(note) = reached.note {
         eprintln!("Aeon: {note}");
     }
+    let var = |name: &str| std::env::var(name).ok();
+    send(&*line, &Message::Face(face(var, cfg!(windows))))?;
     let take = Message::Take {
         size: terminal::size().unwrap_or_default(),
         delay: delay.map_or(0, Delay::ms),
@@ -484,7 +486,6 @@ fn relay(reached: crate::resident::Reached, delay: Option<Delay>) -> io::Result<
     // Only the system's own signals: the resident hears the others.
     let _signals = interrupt::Armed::arm_with(None)?;
     let input = screen::input()?;
-    let var = |name: &str| std::env::var(name).ok();
     let depth = board::depth(var, beyond_ascii(var)).filter(|_| reached.panels);
     let colours = panels::own_colours(depth);
     let mouse = match reached.panels {
@@ -549,31 +550,144 @@ fn relay(reached: crate::resident::Reached, delay: Option<Delay>) -> io::Result<
     Ok(())
 }
 
+/// What a terminal with these variables can show, as its relay says it.
+fn face(var: impl Fn(&str) -> Option<String>, windows: bool) -> crate::resident::Face {
+    use bar::Shade;
+    use panels::Depth;
+    let signs = beyond_ascii(&var);
+    crate::resident::Face {
+        colours: match board::depth(&var, signs) {
+            None => 0,
+            Some(Depth::None) => 1,
+            Some(Depth::Many) => 2,
+            Some(Depth::True) => 3,
+        },
+        shade: match Shade::of(&var, windows) {
+            Shade::Plain => 0,
+            Shade::Sixteen => 1,
+            Shade::Many => 2,
+        },
+        signs,
+    }
+}
+
+impl Snapshot {
+    /// Another terminal has the view: show what that one can. `None`: it did
+    /// not say, and all stays as it is.
+    fn meet(&mut self, face: Option<crate::resident::Face>) {
+        use bar::Shade;
+        use panels::Depth;
+        let v = &mut self.view;
+        if let Some(face) = face {
+            v.unicode = face.signs;
+            v.shade = match face.shade {
+                0 => Shade::Plain,
+                1 => Shade::Sixteen,
+                _ => Shade::Many,
+            };
+            let depth = match face.colours {
+                0 => None,
+                1 => Some(Depth::None),
+                2 => Some(Depth::Many),
+                _ => Some(Depth::True),
+            };
+            if let Some(mut board) = v.board.take().or_else(|| v.spare.take()) {
+                match depth {
+                    Some(depth) => {
+                        board.show_in(depth);
+                        v.board = Some(board);
+                    }
+                    None => v.spare = Some(board),
+                }
+            }
+        }
+        if std::mem::take(&mut v.unplaced)
+            && let Some(board) = v.board.as_mut().or(v.spare.as_mut())
+        {
+            board.shown[4] = panels::roomy(self.size);
+        }
+    }
+}
+
 /// `aeon top --quit`: end the resident of this state folder. What to say.
-pub fn quit() -> io::Result<&'static str> {
+pub fn quit() -> io::Result<String> {
     let state = storage::state_dir()?;
-    Ok(match crate::resident::quit(&state)? {
+    let ended = crate::resident::quit(&state)?;
+    // What can't be read is not told.
+    let runs = crate::run::pause::snapshot(&state).map_or(0, |board| board.runs.len());
+    Ok(quit_said(ended, runs))
+}
+
+/// The runs are processes of their own: the end of the resident ends none.
+fn quit_said(ended: bool, runs: usize) -> String {
+    let said = match ended {
         true => "Aeon in the background has ended",
         false => "Aeon is not running in the background",
-    })
+    };
+    match runs {
+        0 => said.into(),
+        1 => format!("{said}; 1 run goes on"),
+        n => format!("{said}; {n} runs go on"),
+    }
 }
 
 /// The program as the resident: the view without a window, until it is quit.
 /// `look` is what the first caller asked for. The status to end with.
 pub fn stay(look: Option<&str>) -> i32 {
+    // An error: one lives already, and the caller finds it.
+    let state = storage::state_dir();
+    let ended = state.and_then(|state| hosted(&state, look, false));
+    ended.unwrap_or(1)
+}
+
+/// `aeon serve`: the same resident in front, for a service manager. It begins
+/// without a window, and lives until it is told to end.
+pub fn serve() -> io::Result<()> {
+    if crate::rights::held() {
+        let why = crate::resident::NO_SERVICE;
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
+    }
+    let state = storage::state_dir()?;
+    let code = hosted(&state, None, true).map_err(|why| match crate::resident::lives(&state) {
+        true => io::Error::other(
+            "Aeon runs in the background of this state folder already: `aeon top --quit` ends it",
+        ),
+        false => why,
+    })?;
+    eprintln!("Aeon: ended");
+    match code {
+        0 => Ok(()),
+        _ => Err(io::Error::other("the view ended by an error")),
+    }
+}
+
+/// How long a resident that is told to end has for all that it writes. A
+/// second more goes to the readings of the machine, and both are over before
+/// Windows is answered (`interrupt`), which may end it at once then.
+const END: std::time::Duration = std::time::Duration::from_millis(2500);
+
+/// The size of a view that no window has taken yet.
+const UNSEEN: (u16, u16) = (120, 40);
+
+/// Wait until `ending`, and then for `limit`: true when that is over.
+fn overdue(ending: impl Fn() -> bool, limit: std::time::Duration) {
+    while !ending() {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    std::thread::sleep(limit);
+}
+
+/// The resident of `state` until it ends; the status to end with. An error:
+/// it could not begin. `serves`: it needs no window to begin, and says on the
+/// error output what it does.
+fn hosted(state: &std::path::Path, look: Option<&str>, serves: bool) -> io::Result<i32> {
     use crate::resident::{Bye, Door, Window};
     use std::sync::{Arc, mpsc::sync_channel};
-    let Ok(state) = storage::state_dir() else {
-        return 1;
-    };
-    // An error: one lives already, and the caller finds it.
-    let Ok(mut door) = Door::open(&state) else {
-        return 1;
-    };
+    let mut door = Door::open(state)?;
     let settings = crate::settings::here();
     let panels = crate::resident::look(look);
     let panels = panels.unwrap_or(settings.value("screen.look") == Some("panels"));
-    let window = Arc::new(Window::new(panels, crate::resident::program()));
+    let window = Arc::new(Window::new(panels, serves, crate::resident::program()));
     let (sender, events) = sync_channel(16);
     let (served, typed) = (window.clone(), sender.clone());
     let listen = move || {
@@ -590,30 +704,57 @@ pub fn stay(look: Option<&str>) -> i32 {
             let _ = std::thread::Builder::new().spawn(serve);
         }
     };
-    if std::thread::Builder::new().spawn(listen).is_err() {
-        return 1;
+    std::thread::Builder::new().spawn(listen)?;
+    if serves {
+        eprintln!(
+            "Aeon: serving {} as process {}",
+            state.display(),
+            std::process::id()
+        );
+        if settings.value("screen.background") == Some("never") {
+            eprintln!(
+                "Aeon: the settings say background = never, so `aeon top` does not connect to it"
+            );
+        }
+        window.begin(UNSEEN);
     }
     // The view begins with the first window's size.
     let first = Instant::now();
     while window.size() == (0, 0) {
         if window.quitting() || first.elapsed() > std::time::Duration::from_secs(10) {
-            crate::resident::clear(&state);
-            return 1;
+            crate::resident::clear(state);
+            return Ok(1);
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    // Whatever still waits for a window, a reader or a disk: the end comes.
+    interrupt::to_the_end();
+    let (told, left) = (window.clone(), state.to_owned());
+    std::thread::Builder::new().spawn(move || {
+        overdue(|| told.ending() || interrupt::pending(), END);
+        crate::machine::leave();
+        crate::resident::clear(&left);
+        let code = interrupt::take().filter(|_| !serves);
+        std::process::exit(code.unwrap_or(0));
+    })?;
     let ends = Ends {
         window: &window,
         sender,
         events,
+        serves,
     };
     let result = view(None, Some(panels), Some(ends));
     window.end(match result {
         Ok(()) => Bye::Quit,
         Err(_) => Bye::Fault,
     });
-    crate::resident::clear(&state);
-    interrupt::take().unwrap_or(i32::from(result.is_err()))
+    crate::resident::clear(state);
+    // Who asks a service to end is told that it did, and not by what.
+    let code = interrupt::take().filter(|_| !serves);
+    if let (true, Err(why)) = (serves, &result) {
+        eprintln!("Aeon: {why}");
+    }
+    Ok(code.unwrap_or(i32::from(result.is_err())))
 }
 
 /// What the view of a resident has in place of a terminal.
@@ -621,6 +762,8 @@ struct Ends<'a> {
     window: &'a crate::resident::Window,
     sender: std::sync::mpsc::SyncSender<watch::Event>,
     events: std::sync::mpsc::Receiver<watch::Event>,
+    /// It begins without a window.
+    serves: bool,
 }
 
 /// What the view draws, sent to the window that has it.
@@ -647,6 +790,7 @@ fn view(delay: Option<Delay>, panels: Option<bool>, ends: Option<Ends>) -> io::R
     let asked = panels == Some(true);
     let modern = panels.unwrap_or(settings.value("screen.look") == Some("panels"));
     let window = ends.as_ref().map(|ends| ends.window);
+    let unseen = ends.as_ref().is_some_and(|ends| ends.serves);
     let (mut stdout, mut wire) = (io::stdout(), window.map(|w| Wire(w, Vec::new())));
     let mut out: &mut dyn io::Write = match &mut wire {
         Some(wire) => wire,
@@ -774,7 +918,8 @@ fn view(delay: Option<Delay>, panels: Option<bool>, ends: Option<Ends>) -> io::R
     let chosen = state.as_deref().map(choices::Choices::kept);
     let chosen = chosen.unwrap_or_default().with(settings);
     let mut first = Snapshot::unread(viewport);
-    let mut panels = depth.map(board::Board::new);
+    // Kept also where this terminal has no panels: the next one may.
+    let mut panels = modern.then(|| board::Board::new(depth.unwrap_or(panels::Depth::None)));
     if let Some(board) = &mut panels {
         board.theme = chosen.theme.unwrap_or(board.theme);
         // Under the events there is room for the ledger on larger screens.
@@ -782,9 +927,15 @@ fn view(delay: Option<Delay>, panels: Option<bool>, ends: Option<Ends>) -> io::R
         board.shown = chosen.shown.unwrap_or(board.shown);
         board.sizes = chosen.sizes.unwrap_or_default();
     }
-    let said = board::missing(panels.is_some(), viewport).filter(|_| modern);
+    let (panels, spare) = match depth {
+        Some(_) => (panels, None),
+        None => (None, panels),
+    };
+    let said = board::missing(panels.is_some(), viewport).filter(|_| modern && !unseen);
     first.view = keys::View {
         board: panels,
+        spare,
+        unplaced: unseen && chosen.shown.is_none(),
         said: said.map(Into::into).or_else(|| alone(rights)),
         unicode: beyond_ascii(|name| std::env::var(name).ok()),
         actions: acts::on(|name| std::env::var(name).ok()),
@@ -818,6 +969,7 @@ fn view(delay: Option<Delay>, panels: Option<bool>, ends: Option<Ends>) -> io::R
         state: state.as_deref().filter(|_| !replay),
         window: &|| window.map_or(Seen::Here, |w| w.seen()),
         part: &|| window.is_some_and(|w| w.part()),
+        face: &|| window.and_then(|w| w.face()),
     };
     let result = watch::watch(&desk, &mut out, &mut first);
     // Before the readers are waited for: the terminal is given back at once.
@@ -826,6 +978,8 @@ fn view(delay: Option<Delay>, panels: Option<bool>, ends: Option<Ends>) -> io::R
             Ok(()) => crate::resident::Bye::Quit,
             Err(_) => crate::resident::Bye::Fault,
         });
+        // Nor do its last readings wait for them.
+        crate::machine::leave();
     }
     result
 }

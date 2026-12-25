@@ -666,3 +666,154 @@ fn the_classic_view_shows_what_counts_however_short_or_scrolled() {
     send(&mut s, ENTER);
     assert!(has(&s, "For: _"), "{:#?}", rows(&s));
 }
+
+fn folder(n: u32) -> std::path::PathBuf {
+    Path::new("logs").join(format!("r{n}"))
+}
+
+fn run(n: u32) -> Target {
+    Target::Run(format!("r{n}"), folder(n))
+}
+
+/// Two runs without a window, whose program Aeon does not know.
+fn behind(s: &mut Snapshot) {
+    for (n, task) in [(900, "T-build"), (910, "T-test")] {
+        s.pauses.runs.push(Run {
+            id: format!("r{n}"),
+            agent: "Builder".into(),
+            task: task.into(),
+            wrapper: (n, 1),
+            root: Some((n + 1, 1)),
+            background: Some(folder(n)),
+            ..Default::default()
+        });
+    }
+    s.reconcile();
+}
+
+/// The runs to halt that the keys asked for since the last time.
+fn halted(s: &mut Snapshot) -> Vec<Target> {
+    let halts = s.errands().into_iter().filter_map(|errand| match errand {
+        Errand::Act(Deed::Halt, target, _) => Some(target),
+        _ => None,
+    });
+    halts.collect()
+}
+
+/// A halt was answered.
+fn answered(s: &mut Snapshot, n: u32, answer: Result<&str, &str>) {
+    let answer = answer.map(str::to_owned).map_err(str::to_owned);
+    let done = super::super::errand::Done::Acted(Deed::Halt, run(n), answer);
+    s.done(done, std::time::Instant::now());
+}
+
+#[test]
+fn quitting_asks_what_becomes_of_the_runs_in_the_background() {
+    for mut s in both() {
+        // A run in a window of its own is no reason to ask.
+        with_a_run(&mut s);
+        assert!(s.ends());
+        behind(&mut s);
+        assert!(!s.ends() && s.view.end == End::No);
+        assert!(has(&s, "2 runs are alive in the background."));
+        // Enter leaves them running, and stops none.
+        assert!(has(&s, "▸ Leave them running") || has(&s, "> Leave them running"));
+        send(&mut s, ENTER);
+        assert_eq!(s.view.end, End::Now);
+        assert!(halted(&mut s).is_empty());
+        // Esc goes back to the view.
+        s.view.end = End::No;
+        assert!(!s.ends());
+        send(&mut s, ESC);
+        assert!(s.view.pause.is_none() && s.view.end == End::No);
+        // Quitting twice quits, and stops none either.
+        for again in [b"\x03".as_slice(), b"\x1b[21~"] {
+            s.view.end = End::No;
+            assert!(!s.ends());
+            assert!(ends(&mut s, again) && s.view.end == End::Now);
+            assert!(halted(&mut s).is_empty());
+        }
+    }
+}
+
+#[test]
+fn all_runs_in_the_background_are_stopped_only_after_a_second_yes() {
+    fn second(s: &mut Snapshot) {
+        assert!(!s.ends());
+        // This is no question for a yes.
+        send(s, b"y");
+        assert!(has(s, "Leave them running") && s.view.end == End::No);
+        send(s, DOWN);
+        send(s, ENTER);
+        assert!(has(s, "Stop all 2 runs in the background?"));
+        assert!(halted(s).is_empty());
+    }
+    for mut s in both() {
+        with_a_run(&mut s);
+        behind(&mut s);
+        // Its first choice is No: the view stays, and so do they.
+        second(&mut s);
+        send(&mut s, ENTER);
+        assert!(s.view.pause.is_none() && s.view.end == End::No);
+        assert!(halted(&mut s).is_empty());
+        second(&mut s);
+        send(&mut s, b"y");
+        assert_eq!(halted(&mut s), [run(900), run(910)]);
+        // The view ends when both have.
+        answered(&mut s, 900, Ok("ended"));
+        assert!(matches!(s.view.end, End::After { .. }));
+        answered(&mut s, 910, Ok("ended"));
+        assert_eq!(s.view.end, End::Now);
+    }
+    // One that could not be stopped keeps the view.
+    let mut s = classic();
+    behind(&mut s);
+    second(&mut s);
+    send(&mut s, b"y");
+    answered(&mut s, 900, Err("no"));
+    answered(&mut s, 910, Ok("ended"));
+    assert_eq!(s.view.end, End::No);
+    assert!(has(&s, "1 run could not be stopped"), "{:#?}", rows(&s));
+    // It alone is asked about next.
+    assert!(!s.ends());
+    assert!(has(&s, "1 run is alive in the background."));
+}
+
+#[test]
+fn a_run_in_the_background_has_a_row_with_what_it_prints_and_x_stops_it() {
+    fn asked(s: &mut Snapshot) -> Vec<std::path::PathBuf> {
+        s.load_detail(Path::new("logs"));
+        let all = s.errands().into_iter().filter_map(|errand| match errand {
+            Errand::Printed(dir) => Some(dir),
+            _ => None,
+        });
+        all.collect()
+    }
+    let detail = |s: &Snapshot| s.view.detail.as_ref().unwrap().join("\n");
+    for mut s in both() {
+        assert!(!has(&s, "T-build"));
+        behind(&mut s);
+        click(&mut s, "T-build");
+        if s.view.detail.is_none() {
+            send(&mut s, ENTER);
+        }
+        // Once, until that is answered.
+        assert_eq!(asked(&mut s), [folder(900)]);
+        assert!(asked(&mut s).is_empty());
+        assert!(detail(&s).contains("reading..."), "{}", detail(&s));
+        let lines = [vec!["compiled 3 of 9".into()], vec!["one warning".into()]];
+        let done = super::super::errand::Done::Printed(folder(900), lines);
+        s.done(done, std::time::Instant::now());
+        let text = detail(&s);
+        let at = |what: &str| text.find(what).unwrap_or_else(|| panic!("{what}: {text}"));
+        assert!(at("Output, its last lines") < at("compiled 3 of 9"));
+        assert!(at("Error output, its last lines") < at("one warning"));
+        // The next look asks again: what it prints is shown as it comes.
+        assert_eq!(asked(&mut s), [folder(900)]);
+        send(&mut s, ESC);
+        send(&mut s, b"x");
+        assert!(has(&s, "Stop T-build by Builder?"), "{:#?}", rows(&s));
+        send(&mut s, b"y");
+        assert_eq!(halted(&mut s), [run(900)]);
+    }
+}

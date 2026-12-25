@@ -91,6 +91,12 @@ impl Board {
         (self.depth == Depth::True).then_some(self.theme % panels::THEMES.len())
     }
 
+    /// Another terminal shows it, with the colours that this one has.
+    pub fn show_in(&mut self, depth: Depth) {
+        self.depth = depth;
+        self.held = None;
+    }
+
     pub fn new(depth: Depth) -> Self {
         Self {
             shown: [true; 5],

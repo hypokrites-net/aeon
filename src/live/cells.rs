@@ -253,7 +253,7 @@ impl Cell {
 /// One cell on every terminal. All else may take more or fewer cells on a
 /// terminal than are counted here: what is wide, emoji, what has marks
 /// joined, and what only newer terminals know.
-fn plain(c: char) -> bool {
+pub(super) fn plain(c: char) -> bool {
     matches!(
         u32::from(c),
         0x20..=0x7e

@@ -77,7 +77,7 @@ fn run_of(dir: &Path) -> Option<String> {
 }
 
 /// The log folders of the run `id`, or of every run known under `root`.
-fn folders(root: &Path, id: Option<&str>) -> io::Result<BTreeSet<PathBuf>> {
+pub(super) fn folders(root: &Path, id: Option<&str>) -> io::Result<BTreeSet<PathBuf>> {
     let mut all = BTreeSet::new();
     if let Some(id) = id {
         if let Some(dir) = explain::log_folder(root, id).filter(|d| d.is_dir()) {

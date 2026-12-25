@@ -11,6 +11,7 @@ In short:
 - `aeon top` goes on in the background when its window closes, and the next
   `aeon top` shows it again with its graphs and histories. `q`, F10, Ctrl-C and
   `aeon top --quit` end it; `b` leaves it in the background at once.
+- `aeon run --background` runs a task without a window, `aeon log --follow RUN-ID` and the details in `aeon top` show what it prints, and `aeon serve` keeps the live view ready without one; see [Runs without a window](docs/manual/runs.md#runs-without-a-window).
 - `aeon top --look` shows the live view as five panels, with the mouse, and in
   the colours you choose.
 - `aeon pause 50m` holds all runs of Aeon on this computer, and `aeon resume`

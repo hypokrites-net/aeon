@@ -5,12 +5,15 @@ use super::{CliError, Mode, Told, Words, line, usage, words, wrong};
 use aeon::protocol::dispatch::{self, EventRequest, Flags, SendRequest};
 use aeon::protocol::{a2a::Task, project};
 use aeon::run::acts::{Deed, Level};
-use aeon::run::{slow, supervise};
+use aeon::run::{background, slow, supervise};
+use std::ffi::OsString;
 use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-pub fn parse(words: Words) -> Result<Mode, CliError> {
+/// `args` are the words as they were given: a run in the background is given
+/// the same ones.
+pub fn parse(words: Words, args: &[OsString]) -> Result<Mode, CliError> {
     if words.on("--explain") {
         words.only("--explain", &["--root", "--json"])?;
         return Ok(Mode::Explain {
@@ -66,8 +69,9 @@ pub fn parse(words: Words) -> Result<Mode, CliError> {
     if words.child.is_some() && flags.program.is_none() {
         return Err(usage("missing command after --"));
     }
+    let mut input = None;
     let task = match words.path("--a2a") {
-        Some(path) => given(&path, &flags)?,
+        Some(path) => given(&path, &flags, &mut input)?,
         None => {
             // Without a task file all of these are needed.
             for flag in ["--task", "--agent", "--run-id", "--log"] {
@@ -82,16 +86,26 @@ pub fn parse(words: Words) -> Result<Mode, CliError> {
         }
     };
     let request = dispatch::request(&task, flags).map_err(usage)?;
+    // The process without a window is given the word, too, and carries the run.
+    if words.on("--background") && !background::inside() {
+        let order = background::Order {
+            run: request.run_id,
+            args: args.to_vec(),
+            input,
+        };
+        return Ok(Mode::Background(Box::new((task, order))));
+    }
     Ok(Mode::Run(Box::new((task, request))))
 }
 
-/// The task in a file, or on standard input for `-`.
-fn given(path: &Path, flags: &Flags) -> Result<Task, CliError> {
+/// The task in a file, or on standard input for `-`; what is read there is
+/// left in `input`, as it can be read only once.
+fn given(path: &Path, flags: &Flags, input: &mut Option<String>) -> Result<Task, CliError> {
     if flags.task.is_some() {
         return Err(usage("--a2a gives the task; leave out --task"));
     }
     let text = match path.as_os_str() == "-" {
-        true => io::read_to_string(io::stdin())?,
+        true => input.insert(io::read_to_string(io::stdin())?).clone(),
         false => std::fs::read_to_string(path)?,
     };
     let mut task = Task::parse(&text).map_err(usage)?;
@@ -168,6 +182,7 @@ pub fn send(words: Words) -> Result<Mode, CliError> {
 pub fn listed(mut mode: Mode, state: &Path) -> Result<Mode, CliError> {
     match &mut mode {
         Mode::Run(run) => project::check(&mut run.0, state).map_err(usage)?,
+        Mode::Background(run) => project::check(&mut run.0, state).map_err(usage)?,
         Mode::Event(event) => {
             event.task = project::check_id(&event.task, state).map_err(usage)?;
             event.timely(state, aeon::clock::now()).map_err(usage)?;

@@ -14,6 +14,11 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 static PENDING: AtomicI32 = AtomicI32::new(0);
 static RESTORED: AtomicBool = AtomicBool::new(false);
+/// This process has no terminal to put back, and writes until it ends.
+static WRITES: AtomicBool = AtomicBool::new(false);
+/// How long Windows waits at most for the answer that ends this process.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) const ANSWER: std::time::Duration = std::time::Duration::from_secs(4);
 static REDRAW: AtomicBool = AtomicBool::new(false);
 static SUSPEND: AtomicBool = AtomicBool::new(false);
 static RESUMED: AtomicBool = AtomicBool::new(false);
@@ -91,6 +96,12 @@ pub(super) fn pending() -> bool {
 pub(super) fn forgive() {
     const INT: i32 = 130;
     let _ = PENDING.compare_exchange(INT, 0, Ordering::SeqCst, Ordering::SeqCst);
+}
+
+/// Windows ends a process once its handler returns. That of a resident waits
+/// for the end that the process gives itself, not for the view alone.
+pub(super) fn to_the_end() {
+    WRITES.store(true, Ordering::SeqCst);
 }
 
 /// The recorded exit status, once.
@@ -198,7 +209,7 @@ mod os {
         if event >= CTRL_CLOSE {
             // Windows ends the process once this returns: wait (within its
             // five-second allowance) for the view to put the console back.
-            let until = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            let until = std::time::Instant::now() + ANSWER;
             while !RESTORED.load(Ordering::SeqCst) && std::time::Instant::now() < until {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
@@ -265,7 +276,7 @@ impl Armed {
 
 impl Drop for Armed {
     fn drop(&mut self) {
-        RESTORED.store(true, Ordering::SeqCst);
+        RESTORED.store(!WRITES.load(Ordering::SeqCst), Ordering::SeqCst);
     }
 }
 
@@ -294,6 +305,18 @@ pub(super) mod tests {
         }
         forgive();
         assert_eq!(take(), None);
+    }
+
+    #[test]
+    fn a_resident_is_not_done_when_its_view_is() {
+        let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        drop(Armed::arm_with(None).unwrap());
+        assert!(RESTORED.load(Ordering::SeqCst), "the console is put back");
+        // It still writes: Windows is not answered before it has ended.
+        to_the_end();
+        drop(Armed::arm_with(None).unwrap());
+        WRITES.store(false, Ordering::SeqCst);
+        assert!(!RESTORED.load(Ordering::SeqCst));
     }
 
     #[test]

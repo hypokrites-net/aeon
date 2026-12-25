@@ -32,7 +32,9 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, DuplicateHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND,
     ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, FILETIME, STILL_ACTIVE, UNICODE_STRING,
 };
-use windows_sys::Win32::System::Console::{CTRL_CLOSE_EVENT, SetConsoleCtrlHandler};
+use windows_sys::Win32::System::Console::{
+    CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT, SetConsoleCtrlHandler,
+};
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -1012,7 +1014,9 @@ impl Console {
     /// Answer an event; on a closing window only after `wait`, in which the
     /// run is stopped and Aeon ends by itself.
     fn hear(&self, event: u32, wait: impl FnOnce(Duration)) {
-        let closing = event == CTRL_CLOSE_EVENT;
+        // A sign-out and a shutdown end Aeon the same way.
+        let ends = [CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT];
+        let closing = ends.contains(&event);
         self.closing.fetch_or(closing, Ordering::SeqCst);
         self.stop.store(true, Ordering::SeqCst);
         if closing {
@@ -1187,14 +1191,16 @@ mod stop_tests {
         console.hear(0, |_| panic!("Ctrl-C needs no wait"));
         assert!(console.stop.load(Ordering::SeqCst));
         assert!(!console.closing());
-        let console = Console::new();
-        let mut waited = Duration::ZERO;
-        console.hear(CTRL_CLOSE_EVENT, |time| {
-            assert!(console.stop.load(Ordering::SeqCst), "asked before the wait");
-            assert!(console.closing() && crate::run::CLOSING_GRACE * 2 < time);
-            waited = time;
-        });
-        assert!((4..5).contains(&waited.as_secs()));
+        for event in [CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT] {
+            let console = Console::new();
+            let mut waited = Duration::ZERO;
+            console.hear(event, |time| {
+                assert!(console.stop.load(Ordering::SeqCst), "asked before the wait");
+                assert!(console.closing() && crate::run::CLOSING_GRACE * 2 < time);
+                waited = time;
+            });
+            assert!((4..5).contains(&waited.as_secs()));
+        }
     }
 
     #[test]

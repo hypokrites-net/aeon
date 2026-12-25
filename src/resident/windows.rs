@@ -6,19 +6,25 @@
 use super::Line;
 use crate::sign::windows::{account, named, wide, with_rights};
 use std::io;
+use std::os::windows::io::IntoRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
+use std::process::{Child, Command};
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ACCESS_DENIED, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GENERIC_READ,
-    GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_OBJECT_0,
+    GENERIC_WRITE, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree,
+    SetHandleInformation, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
 use windows_sys::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
     PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, WriteFile,
+};
+use windows_sys::Win32::System::Console::{
+    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
@@ -279,21 +285,57 @@ pub fn connect(state: &Path) -> io::Result<Conn> {
     Conn::new(pipe)
 }
 
-/// Start `program` without a window, in a process group of its own, and
-/// outside the job of the caller where the job lets a process leave.
+/// Start `program` without a window.
 pub fn start(program: &Path, args: &[&str], home: Option<&Path>) -> io::Result<()> {
-    let begin = |flags: u32| {
-        let mut command = crate::quiet::command(program);
-        command.args(args).creation_flags(flags);
-        if let Some(home) = home {
-            command.current_dir(home);
-        }
-        command.spawn().map(drop)
-    };
+    let mut command = crate::quiet::command(program);
+    command.args(args);
+    if let Some(home) = home {
+        command.current_dir(home);
+    }
+    begin(&mut command).map(drop)
+}
+
+/// Start `command` without a window, in a process group of its own, and
+/// outside the job of the caller where the job lets a process leave; whether
+/// it did.
+pub fn begin(command: &mut Command) -> io::Result<(Child, bool)> {
     let own = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
-    match begin(own | CREATE_BREAKAWAY_FROM_JOB) {
-        Err(why) if why.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => begin(own),
-        begun => begun,
+    let apart = command.creation_flags(own | CREATE_BREAKAWAY_FROM_JOB);
+    match apart.spawn() {
+        Err(why) if why.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+            Ok((command.creation_flags(own).spawn()?, false))
+        }
+        begun => Ok((begun?, true)),
+    }
+}
+
+/// What this process prints goes nowhere from here on, and who read it hears
+/// its end.
+pub fn hush() -> io::Result<()> {
+    for end in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        let nowhere = std::fs::File::options().write(true).open("NUL")?;
+        // SAFETY: the new handle stays open. The old one is this process' own
+        // and closed once: every later write asks for the handle again.
+        unsafe {
+            let old = GetStdHandle(end);
+            if SetStdHandle(end, nowhere.into_raw_handle()) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if !old.is_null() && old != INVALID_HANDLE_VALUE {
+                CloseHandle(old);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A program that is started gets none of this process' own three ends beside
+/// the ones that are meant for it: it would keep them open.
+pub fn keep_ends() {
+    for end in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: it changes a flag of a handle of this process; one that is
+        // none is an error without an effect.
+        unsafe { SetHandleInformation(GetStdHandle(end), HANDLE_FLAG_INHERIT, 0) };
     }
 }
 

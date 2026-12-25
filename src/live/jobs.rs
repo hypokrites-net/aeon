@@ -29,6 +29,8 @@ pub(super) const WAITING: &str = "waiting";
 /// What a session says of itself between turns.
 const IDLE: &str = "idle";
 const STALLED: &str = "stalled";
+/// A command that is no agent Aeon knows: nothing more is known of it.
+const RUNNING: &str = "running";
 
 /// The agents with a client of their own that Aeon recognises.
 pub(super) const NATIVE: [Agent; 4] = [
@@ -248,8 +250,10 @@ pub(super) fn all(s: &Snapshot) -> Vec<Run> {
             jobs.insert(end, agent);
         }
     }
-    // Before spawn, or for a command without a recognised agent image.
-    for r in s.pauses.runs.iter().filter(|r| r.paused) {
+    // Before spawn, or for a command without a recognised agent image. One in
+    // the background has no window where it could be seen instead.
+    let seen = |r: &&crate::run::pause::Run| r.paused || r.background.is_some();
+    for r in s.pauses.runs.iter().filter(seen) {
         if !jobs
             .iter()
             .filter_map(Run::pid)
@@ -263,6 +267,10 @@ pub(super) fn all(s: &Snapshot) -> Vec<Run> {
                     .get(r.agent.as_str())
                     .cloned()
                     .unwrap_or_else(|| label(&r.agent, 48)),
+                state: match s.halted(&r.id) {
+                    true => zombies::STOPPED.into(),
+                    false => RUNNING.into(),
+                },
                 ..Default::default()
             });
         }

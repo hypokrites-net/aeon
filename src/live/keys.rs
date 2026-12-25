@@ -108,6 +108,17 @@ pub(super) struct View {
     pub reading: Vec<crate::Agent>,
     /// `b` was pressed: the window is let go and the view goes on without.
     pub leave: bool,
+    /// What the run of the details printed last, by its log folder.
+    pub printed: Option<(std::path::PathBuf, [Vec<String>; 2])>,
+    /// The log folder that is being read for it.
+    pub printing: Option<std::path::PathBuf>,
+    /// How far the end of the view is.
+    pub end: super::hold::End,
+    /// The panels, while the terminal can't show them.
+    pub spare: Option<super::board::Board>,
+    /// The view began without a window: the first one says how much room
+    /// there is for the ledger.
+    pub unplaced: bool,
 }
 
 /// What a key does.
@@ -226,7 +237,7 @@ pub(super) const KEYS: [Key; 40] = [
     key(Act::Runs(Outcome::LeftOut), b"l", "l", "l", "the runs left out; there f restores, strikes or reviews one"),
     key(Act::Ledger, b"d", "d", "d", "the ledger: who writes to it, and who signed"),
     key(Act::Fold, b" ", "Space", "Space", "collapse or expand the provider, or the selected line's runs"),
-    key(Act::Stop, b"x", "x", "x", "stop the selected orphan, leftover or stalled run; asks first"),
+    key(Act::Stop, b"x", "x", "x", "stop a background, orphan, leftover or stalled run; asks first"),
     key(Act::Leave, b"b", "b", "b", "leave Aeon in the background; `aeon top` brings it back"),
     key(Act::Up, &[UP, b'k'], "Up", "Up k", "the row above"),
     key(Act::Down, &[DOWN, b'j'], "Down", "Down j", "the row below"),
@@ -508,12 +519,13 @@ impl Decoder {
 
 impl View {
     pub fn choices(&self) -> super::choices::Choices {
+        let board = self.board.as_ref().or(self.spare.as_ref());
         super::choices::Choices {
             delay: Some(self.delay),
             minutes: self.accounts.minutes.clone(),
-            theme: self.board.as_ref().map(|b| b.theme),
-            shown: self.board.as_ref().map(|b| b.shown),
-            sizes: self.board.as_ref().map(|b| b.settled().clone()),
+            theme: board.map(|b| b.theme),
+            shown: board.map(|b| b.shown),
+            sizes: board.map(|b| b.settled().clone()),
         }
     }
 }
@@ -527,6 +539,7 @@ impl Snapshot {
             Target::Run(run, _) => {
                 !self.zombies.iter().any(|z| z.run == *run)
                     && !self.living.iter().any(|r| r.run == *run)
+                    && !self.pauses.runs.iter().any(|r| r.id == *run)
             }
             Target::Tree(..) => false,
         };
@@ -712,8 +725,13 @@ impl Snapshot {
             Act::Feedback => self.open_form(),
 
             Act::Stop => {
-                let run = self.stoppable();
-                self.view.confirm = run.map(|(run, dir)| (Deed::Halt, Target::Run(run, dir)));
+                let left = self.stoppable().map(|(run, dir)| Target::Run(run, dir));
+                // Where a run has a window, that window ends it.
+                let own = || {
+                    let id = &self.own_run()?.id;
+                    self.background().find(|(r, _)| r.id == *id).map(|r| r.1)
+                };
+                self.view.confirm = left.or_else(own).map(|target| (Deed::Halt, target));
             }
             Act::Fold | Act::FoldAll | Act::Left | Act::Right if v.detail.is_none() => {
                 self.fold(act)

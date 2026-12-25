@@ -359,6 +359,26 @@ of Aeon, or of the other look (`--look`, `--classic`), is ended and started
 anew, which the same line says; its graphs and histories begin again then.
 It keeps the environment of the terminal that started it.
 
+While [runs without a window](runs.md#runs-without-a-window) go on, quitting asks
+what becomes of them. `Leave them running` is marked, so Enter quits and they go
+on. `Stop them all` asks once more, with their number, and quits when all have
+ended; when one could not be stopped, Aeon stays and says so. Esc goes back to the
+view, and F10 or Ctrl-C a second time quits and leaves them running. Runs in a
+window of their own are not asked about. `aeon top --quit` asks nothing, ends the
+view alone and says how many runs go on, those in windows too.
+
+`aeon serve` starts the same view without a window at all and stays in front, for a
+service manager or a terminal of its own. `aeon top` then shows it, and quitting
+there ends it. `aeon top` never replaces it by another: it shows the look that
+`aeon serve` has from the [settings](settings.md#every-setting), whatever `--look` or
+`--classic` say, and when `aeon serve` is another version, the view runs in its
+window alone and says so. It says on standard error which state dir it serves and when it ends,
+and prints nothing else. Told to end by the system (SIGTERM, Ctrl-C, the closing of
+its console, sign-out or shutdown), it writes what it has and is gone within 5
+seconds. It ends no run by that: at a sign-out or shutdown the system tells the runs
+itself, and they have the time they always had. It
+refuses when one serves that state dir already, and with administrator rights.
+
 ### Keys and menus
 
 A provider with rows of its own carries a mark before its name: ▾ open, ▸
@@ -413,12 +433,12 @@ F1 lists all keys:
 | f | opens feedback on the selected run or an agent's finished runs. Click the row to do the same (in the panels a click opens its details); the wheel moves the selection, and Shift with the mouse selects text |
 | n, i, t, l | list the runs that [landed, failed, were lost or are left out](#the-runs-behind-a-count); there 1, 7 and 0 choose the days, and `f` restores, strikes or reviews one |
 | d | the ledger as a page: its hosts and agents with who signed for them, every key with its whole fingerprint, and the newest records. Up, Down and Page Up, Page Down scroll, `d` or Esc goes back. In the panels it selects the ledger's panel |
-| x | stops the selected orphan, leftover or stalled run: shows how many processes would end, and ends them only on `y` |
+| x | stops the selected [run without a window](runs.md#runs-without-a-window), orphan, leftover or stalled run: says what would end, and ends it only on `y` |
 | Enter | opens or closes the details of the selection |
 | Space | collapses or expands the provider of the selected row; on the line of lost and leftover runs, those; in the details, the row of the idle processes |
 | Left, Right | on a provider, collapse and expand it; on another row, Left goes to the row it belongs to |
 | Esc | back from a second line, the details or the list of keys |
-| F10, q, Ctrl-C | quits (F10 and Ctrl-C also while typing a filter) |
+| F10, q, Ctrl-C | quits (F10 and Ctrl-C also while typing a filter); asks first while [runs without a window](#in-the-background) go on |
 | b | leaves Aeon [in the background](#in-the-background) and gives the terminal back |
 | F10 with the Actions line open | slows the task down, or gives a slow one its full speed back |
 | F12 | [admin mode](#admin-mode): has the system ask for the rights of a helper that only reads, and ends that helper again; in an Aeon started with the rights, stops and starts the readings |

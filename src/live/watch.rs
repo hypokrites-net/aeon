@@ -6,6 +6,7 @@ use super::{
     Snapshot,
     choices::Choices,
     errand::{Done, Errand},
+    hold::End,
     interrupt::Signal,
     keys::Decoder,
     panels::THEMES,
@@ -13,7 +14,12 @@ use super::{
     render,
     screen::FrameDiff,
 };
-use crate::{Lifetime, resident::Seen, run::acts::Target, sessions::Quota};
+use crate::{
+    Lifetime,
+    resident::{Face, Seen},
+    run::acts::Target,
+    sessions::Quota,
+};
 use std::{
     io::{self, Write},
     path::Path,
@@ -81,6 +87,8 @@ pub(super) struct Desk<'a> {
     pub window: &'a dyn Fn() -> Seen,
     /// Lets the window go and leaves the view running. False: it cannot.
     pub part: &'a dyn Fn() -> bool,
+    /// What the terminal of the window can show, where it said so.
+    pub face: &'a dyn Fn() -> Option<Face>,
 }
 
 /// How often the figures are read: while no window shows them, less often.
@@ -192,6 +200,13 @@ fn turns(
                     drawn = FrameDiff::default();
                     s.view.delay = super::Delay::new(delay).unwrap_or(s.view.delay);
                     s.resize((desk.size)());
+                    // What the terminal can show is no choice of the user.
+                    let before = s.view.choices();
+                    s.meet((desk.face)());
+                    let after = s.view.choices();
+                    for known in keeping.iter_mut().chain([&mut *kept]) {
+                        known.follow(&before, &after);
+                    }
                     break;
                 }
                 Seen::Away => away = true,
@@ -258,6 +273,7 @@ fn turns(
                 escape = None;
                 if let Some(key) = decoder.feed(None)
                     && s.handle(key, desk.logs)
+                    && s.ends()
                 {
                     return Ok(());
                 }
@@ -296,7 +312,7 @@ fn turns(
                             (Some(key), _) => s.handle(key, desk.logs),
                             (None, _) => false,
                         };
-                        if end {
+                        if end && s.ends() {
                             return Ok(());
                         }
                     }
@@ -332,6 +348,10 @@ fn turns(
                             }
                         }
                     }
+                }
+                // What becomes of the runs is answered, or they have ended.
+                if s.view.end == End::Now {
+                    return Ok(());
                 }
                 handled += 1;
                 let more = handled < TOGETHER;
@@ -390,6 +410,7 @@ impl Snapshot {
                 Target::Run(run, _) => {
                     next.zombies.iter().any(|z| z.run == *run)
                         || next.living.iter().any(|r| r.run == *run)
+                        || next.pauses.runs.iter().any(|r| r.id == *run)
                 }
                 Target::Tree(..) => false,
             };

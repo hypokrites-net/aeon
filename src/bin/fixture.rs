@@ -36,6 +36,15 @@ fn main() {
         Some("grandkid") => family(args.next(), "grandkid", None),
         Some("spin") => spin(),
         Some("poll-stop") => poll_stop(),
+        // Says of a variable how long it is, not what it holds, and where it
+        // runs; then it goes on until it is stopped.
+        Some("hear") => {
+            let heard = env::var(args.next().unwrap_or_default()).unwrap_or_default();
+            println!("heard {} letters", heard.len());
+            let folder = env::current_dir().unwrap_or_default();
+            println!("in {}", folder.display());
+            wait_stop();
+        }
         _ => exit(2),
     }
 }
@@ -103,6 +112,10 @@ fn spin() {
 /// Exits 0 once the stop file (`AEON_STOP_FILE`) appears.
 fn poll_stop() {
     ignore_stop();
+    wait_stop();
+}
+
+fn wait_stop() {
     let path = PathBuf::from(env::var_os("AEON_STOP_FILE").unwrap_or_default());
     for _ in 0..600 {
         if path.exists() {

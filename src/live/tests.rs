@@ -17,6 +17,52 @@ fn a_snapshot_is_replayed_only_when_its_variable_holds_one() {
 }
 
 #[test]
+fn quitting_the_resident_says_how_many_runs_go_on() {
+    assert_eq!(quit_said(true, 0), "Aeon in the background has ended");
+    assert_eq!(
+        quit_said(true, 1),
+        "Aeon in the background has ended; 1 run goes on"
+    );
+    assert_eq!(
+        quit_said(false, 3),
+        "Aeon is not running in the background; 3 runs go on"
+    );
+}
+
+#[test]
+fn a_relay_says_what_its_terminal_can_show() {
+    let of = |vars: &'static [(&str, &str)]| {
+        let var = |name: &str| vars.iter().find(|(n, _)| *n == name);
+        let face = face(|name| var(name).map(|(_, v)| (*v).into()), false);
+        (face.colours, face.shade, face.signs)
+    };
+    let full = &[
+        ("TERM", "xterm-256color"),
+        ("COLORTERM", "truecolor"),
+        ("LANG", "en_US.UTF-8"),
+    ];
+    assert_eq!(of(full), (3, 2, true));
+    assert!(!of(&full[..1]).2);
+    assert_eq!(of(&[("TERM", "linux"), ("LANG", "C.UTF-8")]).0, 0);
+    let (colours, shade, _) = of(&[("TERM", "xterm"), ("NO_COLOR", "1"), ("LANG", "C.UTF-8")]);
+    assert_eq!((colours, shade), (1, 0));
+}
+
+#[test]
+fn what_is_told_to_end_gets_its_time_from_then_and_no_more() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // Not before it is told, however long that takes.
+    let asked = AtomicUsize::new(0);
+    let limit = std::time::Duration::from_millis(1);
+    overdue(|| asked.fetch_add(1, Ordering::SeqCst) == 3, limit);
+    assert_eq!(asked.into_inner(), 4);
+    // With the second for the readings of the machine it is over before
+    // Windows is answered, and within the five that are promised.
+    assert!(END + std::time::Duration::from_secs(1) < interrupt::ANSWER);
+    assert!(interrupt::ANSWER < std::time::Duration::from_secs(5));
+}
+
+#[test]
 fn a_ledger_that_cannot_be_read_is_said() {
     let root = crate::scratch::test_dir("live-unread");
     assert_eq!(super::look::strikes(Some(&root)).1, None);

@@ -406,7 +406,8 @@ impl Snapshot {
     fn follow(&mut self, name: &str, new: &Choices) {
         let roomy = panels::roomy(self.size);
         let v = &mut self.view;
-        match (name, &mut v.board) {
+        // Also the panels that wait for a terminal which can show them.
+        match (name, v.board.as_mut().or(v.spare.as_mut())) {
             ("screen.delay", _) => v.delay = new.delay.unwrap_or_default(),
             ("screen.theme", Some(board)) => board.theme = new.theme.unwrap_or_default(),
             ("screen.panels", Some(board)) => {

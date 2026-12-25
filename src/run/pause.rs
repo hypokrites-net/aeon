@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::{self, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -189,6 +189,9 @@ pub(crate) struct Run {
     /// Why it did not: it stays awake, and nothing of it was stopped.
     #[serde(default)]
     pub awake: Option<String>,
+    /// The log folder of a run that has no window of its own.
+    #[serde(default)]
+    pub background: Option<PathBuf>,
 }
 
 /// What came of a request to hibernate so far.
@@ -431,9 +434,14 @@ impl<'a> Ticket<'a> {
             pid,
             host::started(pid).ok_or_else(|| io::Error::other("unknown wrapper start"))?,
         );
+        let background = match super::background::inside() {
+            true => Some(std::path::absolute(&req.log_dir)?),
+            false => None,
+        };
         update(state, |b| {
             b.register(Run {
                 wrapper,
+                background,
                 id: req.run_id.clone(),
                 task: req.task.clone(),
                 agent: req.agent.clone(),

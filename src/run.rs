@@ -12,6 +12,7 @@ pub(crate) use windows::{Commands, Os, sample_agents, system};
 
 mod acceptance;
 pub mod acts;
+pub mod background;
 mod book;
 mod child;
 pub(crate) mod condition;
@@ -24,6 +25,7 @@ pub(crate) mod held;
 pub mod hibernate;
 mod inbox;
 mod log;
+pub mod output;
 pub mod pause;
 pub mod record;
 pub mod scrub;
@@ -202,7 +204,10 @@ fn execute_coder(
     let Some(mut live) = run.launch(&ticket)? else {
         return Ok(run.outcome);
     };
-    let ended = run.follow(&mut live, &mut ticket);
+    // Its command runs, and its log and the board have it: whoever asked for a
+    // run without a window can find it now. Is nobody there, it ends.
+    let begun = background::ready(&req.run_id);
+    let ended = begun.and_then(|()| run.follow(&mut live, &mut ticket));
     // Who asked for a sleep reads from the board whether this `aeon run`
     // still works on it: it stays there until what the task goes on from is
     // kept. Any other run leaves the board with its command.
@@ -420,8 +425,12 @@ impl<'a> Run<'a> {
     /// Wait while a pause holds the run; false when it was stopped meanwhile.
     fn may_start(&mut self, ticket: &mut pause::Ticket) -> io::Result<bool> {
         let (inbox, dir, control) = (&mut self.inbox, &self.req.log_dir, self.control);
+        let run = &self.req.run_id;
+        // One that a pause holds has begun for who asked for it. When nobody
+        // is there any more to hear that, it ends.
         let stopped = || {
-            host::stop_requested()
+            background::ready(run).is_err()
+                || host::stop_requested()
                 || supervise::stop_requester(dir, control).is_some()
                 || inbox.stop_asked()
         };
@@ -476,21 +485,11 @@ impl<'a> Run<'a> {
     fn launch(&mut self, ticket: &pause::Ticket) -> io::Result<Option<Live>> {
         let req = self.req;
         let woken = self.woken();
-        let open = |name: &str| -> io::Result<(File, u64)> {
-            let path = self.logs.join(name);
-            match woken {
-                // What it printed before its sleep stays.
-                Some(_) => {
-                    let file = File::options().create(true).append(true).open(path)?;
-                    let length = file.metadata()?.len();
-                    Ok((file, length))
-                }
-                None => Ok((File::create(path)?, 0)),
-            }
-        };
-        let (out, out_length) = open("stdout.log")?;
-        let (err, err_length) = open("stderr.log")?;
-        self.grown = [out_length, err_length];
+        // What it printed before its sleep stays.
+        let open = |name| output::Log::open(&self.logs.join(name), woken.is_some());
+        let [out, err] = output::FILES.map(open);
+        let (out, err) = (out?, err?);
+        self.grown = [out.len(), err.len()];
         self.started = Instant::now();
         self.origin = SystemTime::now();
         self.output = Arc::new(Output::new(self.started));

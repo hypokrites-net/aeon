@@ -108,7 +108,7 @@ fn serve(window: &Arc<Window>) -> Served {
 }
 
 fn window() -> Arc<Window> {
-    Arc::new(Window::new(true, "a program".into()))
+    Arc::new(Window::new(true, false, "a program".into()))
 }
 
 fn take(columns: u16, delay: u32) -> Message {
@@ -118,6 +118,46 @@ fn take(columns: u16, delay: u32) -> Message {
     }
 }
 
+const FACE: Face = Face {
+    colours: 2,
+    shade: 1,
+    signs: true,
+};
+
+#[test]
+fn a_window_never_ends_a_service_for_being_another() {
+    assert_eq!(met(true, true, false), Met::Take(None));
+    assert_eq!(met(true, false, false), Met::Replace(OTHER_LOOK));
+    assert_eq!(met(false, true, false), Met::Replace(OTHER_VERSION));
+    assert_eq!(met(true, true, true), Met::Take(None));
+    assert_eq!(met(true, false, true), Met::Take(Some(SERVES_LOOK)));
+    for looks in [false, true] {
+        assert_eq!(met(false, looks, true), Met::Leave(SERVES_OTHER));
+    }
+}
+
+#[test]
+fn a_view_that_began_without_a_window_learns_what_the_first_one_can_show() {
+    let window = window();
+    window.begin((120, 40));
+    assert_eq!((window.size(), window.seen()), ((120, 40), Seen::Away));
+    let first = serve(&window);
+    send(&*first.relay, &Message::Face(FACE)).unwrap();
+    // It is said, and nothing is taken yet.
+    assert_eq!((window.face(), window.seen()), (None, Seen::Away));
+    send(&*first.relay, &take(90, 0)).unwrap();
+    assert_eq!(next_seen(&window), Seen::New(0));
+    assert_eq!((window.face(), window.size()), (Some(FACE), (90, 40)));
+    // A size that a window has given stays.
+    window.begin((120, 40));
+    assert_eq!(window.size(), (90, 40));
+    // The next one says nothing: what the last one said is not its own.
+    let second = serve(&window);
+    send(&*second.relay, &take(90, 0)).unwrap();
+    assert_eq!(next_seen(&window), Seen::New(0));
+    assert_eq!(window.face(), None);
+}
+
 #[test]
 fn a_message_comes_back_whole_and_a_cut_long_or_unknown_one_is_an_error() {
     let all = [
@@ -125,6 +165,13 @@ fn a_message_comes_back_whole_and_a_cut_long_or_unknown_one_is_an_error() {
             version: "1.2.3".into(),
             program: "C:/a folder/aeon.exe".into(),
             panels: true,
+            serves: false,
+        },
+        Message::Welcome {
+            version: "1.2.3".into(),
+            program: "/a folder/aeon".into(),
+            panels: false,
+            serves: true,
         },
         Message::Output(b"\x1b[2J frame".to_vec()),
         Message::Bye(Bye::Quit),
@@ -135,6 +182,7 @@ fn a_message_comes_back_whole_and_a_cut_long_or_unknown_one_is_an_error() {
         Message::Input(vec![3, 27, b'q']),
         Message::Size(80, 24),
         Message::Quit,
+        Message::Face(FACE),
     ];
     let mut stream = Vec::new();
     for message in &all {
@@ -168,6 +216,8 @@ fn a_message_comes_back_whole_and_a_cut_long_or_unknown_one_is_an_error() {
         &[9, 0, 0, 0, 0][..],
         &[0, 0, 0, 0, 0],
         &[7, 1, 0, 0, 0, 1],
+        &[8, 3, 0, 0, 0, 4, 0, 0],
+        &[8, 1, 0, 0, 0, 1],
         &[6, 3, 0, 0, 0, 1, 2, 3],
         &[4, 2, 0, 0, 0, 1, 2],
         &[3, 1, 0, 0, 0, 9],

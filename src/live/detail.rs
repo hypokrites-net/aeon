@@ -108,12 +108,69 @@ impl Snapshot {
     /// An agent's logs are asked for once at a time, however long that takes.
     pub(super) fn load_detail(&mut self, logs: &Path) {
         self.ask_words();
+        self.ask_actions(logs);
+        // Once at a time; what it prints meanwhile the next look asks for.
+        if self.view.detail.is_some()
+            && self.view.printing.is_none()
+            && let Some(dir) = self.view.selected.as_ref().and_then(|p| self.prints_to(p))
+        {
+            self.view.printing = Some(dir.clone());
+            self.view.wants.push(Errand::Printed(dir));
+        }
+    }
+
+    fn ask_actions(&mut self, logs: &Path) {
         if let Some(agent) = self.refresh_detail()
             && !self.view.reading.contains(&agent)
         {
             self.view.reading.push(agent);
             let want = Errand::Actions(agent, logs.to_owned());
             self.view.wants.push(want);
+        }
+    }
+
+    /// The log folder of the run that a row is, while the run goes on or has
+    /// left something.
+    fn prints_to(&self, pick: &Pick) -> Option<PathBuf> {
+        let Pick::Job(_, id) = pick else {
+            return self.zombie(pick)?.dir.clone();
+        };
+        // What runs inside a session has no output of its own.
+        let pid = id.parse().ok()?;
+        let own = jobs::managed(self, pid).and_then(|r| r.background.clone());
+        own.or_else(|| {
+            let mut runs = self.living.iter();
+            let run = runs.find(|r| r.wrapper == pid || r.members.iter().any(|p| p.pid == pid));
+            run.map(|r| r.dir.clone())
+        })
+    }
+
+    /// What the run printed last, for its details.
+    fn printed(&self, pick: &Pick, lines: &mut Vec<String>) {
+        let Some(dir) = self.prints_to(pick) else {
+            return;
+        };
+        lines.push("Output, its last lines".into());
+        let known = self.view.printed.as_ref().filter(|(of, _)| *of == dir);
+        let Some((_, [out, err])) = known else {
+            lines.push("  reading...".into());
+            return;
+        };
+        if out.is_empty() && err.is_empty() {
+            lines.push("  nothing so far".into());
+        }
+        let sign = |c: char| match c.is_ascii() || self.view.unicode && super::cells::plain(c) {
+            true => c,
+            false => '?',
+        };
+        let shown = |line: &String| {
+            let line: String = line.chars().take(400).map(sign).collect();
+            format!("  {line}")
+        };
+        lines.extend(out.iter().map(shown));
+        if !err.is_empty() {
+            lines.push("Error output, its last lines".into());
+            lines.extend(err.iter().map(shown));
         }
     }
 
@@ -210,6 +267,7 @@ impl Snapshot {
         }
         shown.at = lines.len();
         self.view.procs = shown;
+        self.printed(&pick, &mut lines);
         let mut logged = None;
         if let (Pick::Job(..), Some(agent), Some(id)) = (&pick, agent, trees.first()) {
             self.runs_of(agent, *id, &mut lines);

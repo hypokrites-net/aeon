@@ -4,14 +4,15 @@
 //! not. The agents stand in a window that Enter opens, one a line. Every
 //! question is a window whose first choice is No.
 use super::{
-    Snapshot,
+    Snapshot, actions,
     errand::Errand,
     jobs::{self, Pick},
     keys::{self, Act},
     label,
     panels::{Meant, Typed, Window},
-    panes,
+    panes, zombies,
 };
+use crate::run::acts::{Deed, Target};
 use crate::run::pause::{self, Command, Offer, Report, Selector};
 use std::{io, path::Path};
 
@@ -21,6 +22,21 @@ const CHOOSE: &str = "Enter chooses, Esc leaves";
 const WRONG: &str = "Use a positive time such as 50m or 2h";
 /// What a run answers that ended before it could.
 const ENDED: &str = "already ended";
+
+/// What becomes of the runs in the background when the view is quit.
+const LEAVE: [&str; 2] = ["Leave them running", "Stop them all"];
+
+/// How far the end of the view is.
+#[derive(Debug, Default, PartialEq)]
+pub(super) enum End {
+    /// Nobody asked for it, or the question about the runs stands.
+    #[default]
+    No,
+    /// The question is answered: the view ends.
+    Now,
+    /// It ends when these runs have; so many did not.
+    After { left: Vec<Target>, failed: usize },
+}
 
 /// What came of a pause or a resume.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -79,8 +95,13 @@ impl Told {
     }
 }
 
-/// What F9 asks, or tells, until it is answered.
+/// What F9 asks, or tells, until it is answered; and what is asked before
+/// the view ends.
 pub(super) enum Prompt {
+    /// What becomes of the runs in the background.
+    Quit { on: usize },
+    /// Whether to stop them all, really.
+    Halt { on: usize },
     /// Whether to pause: so many of so many agents can be held.
     All { on: usize, held: usize, of: usize },
     /// Whether all may go on.
@@ -287,7 +308,7 @@ impl Snapshot {
     }
 
     /// The selected row, where it is a run of Aeon's own.
-    fn own_run(&self) -> Option<&pause::Run> {
+    pub(super) fn own_run(&self) -> Option<&pause::Run> {
         let Some(Pick::Job(_, id)) = &self.view.selected else {
             return None;
         };
@@ -381,6 +402,29 @@ impl Snapshot {
         let now = self.now.timestamp_millis().max(0) as u64;
         let mut window = match prompt {
             Prompt::Told { open: None, .. } => return None,
+            Prompt::Quit { on } => {
+                let alive = match self.background().count() {
+                    0 => "No run is alive in the background any more.".into(),
+                    1 => "1 run is alive in the background.".into(),
+                    n => format!("{n} runs are alive in the background."),
+                };
+                Window {
+                    title: "quit".into(),
+                    rows: LEAVE.map(String::from).into(),
+                    ..asks(wrapped(&[&alive, "Quit Aeon and"]), *on)
+                }
+            }
+            Prompt::Halt { on } => {
+                let ask = match self.background().count() {
+                    1 => "Stop the 1 run in the background?".into(),
+                    n => format!("Stop all {n} runs in the background?"),
+                };
+                let cost = "What they have not finished stays undone.";
+                Window {
+                    title: "quit".into(),
+                    ..asks(wrapped(&[&ask, cost]), *on)
+                }
+            }
             Prompt::All { on, held, of } => {
                 let [can, ask] = can_hold(*held, *of);
                 asks(wrapped(&[&can, &ask]), *on)
@@ -453,7 +497,9 @@ impl Snapshot {
                 }
             }
         };
-        window.title = "pause".into();
+        if window.title.is_empty() {
+            window.title = "pause".into();
+        }
         Some(window)
     }
 
@@ -509,10 +555,15 @@ impl Snapshot {
             return Some(false);
         }
         if code == keys::CTRL_C || code == keys::F10 {
-            self.view.pause = None;
+            // Asked already: whoever insists quits, and stops nothing.
+            if let Some(Prompt::Quit { .. } | Prompt::Halt { .. }) = self.view.pause.take() {
+                self.view.end = End::Now;
+            }
             return Some(true);
         }
-        let asks = self.hold_window().is_some_and(|w| !w.rows.is_empty());
+        // Yes and no are no answers to what becomes of the runs.
+        let asks = !matches!(self.view.pause, Some(Prompt::Quit { .. }))
+            && self.hold_window().is_some_and(|w| !w.rows.is_empty());
         match code {
             b'y' | b'Y' | b'n' | b'N' if asks => {
                 self.hold_meant(Meant::On(usize::from(matches!(code, b'y' | b'Y'))));
@@ -556,6 +607,8 @@ impl Snapshot {
                 Prompt::All { on, .. }
                 | Prompt::Resume { on }
                 | Prompt::Forgotten { on }
+                | Prompt::Quit { on }
+                | Prompt::Halt { on }
                 | Prompt::Build { on, .. },
                 Meant::On(to),
             ) => *on = to.min(CHOICES.len() - 1),
@@ -591,6 +644,12 @@ impl Snapshot {
                 }
             }
             Prompt::Resume { on } if on == yes => self.submit_pause(Selector::All, true, None),
+            Prompt::Quit { on } if on == yes => {
+                self.view.pause = Some(Prompt::Halt { on: 0 });
+            }
+            Prompt::Quit { .. } => self.view.end = End::Now,
+            Prompt::Halt { on } if on == yes => self.halt_all(),
+            Prompt::Halt { .. } => {}
             Prompt::All { .. } | Prompt::Resume { .. } | Prompt::Forgotten { .. } => {}
             Prompt::Duration {
                 selector,
@@ -630,6 +689,63 @@ impl Snapshot {
             }
             Prompt::Told { .. } => {}
         }
+    }
+
+    /// Whether the view ends now that a key said so. While runs without a
+    /// window go on it asks first what becomes of them; a second time, and
+    /// while it stops them, it ends at once.
+    pub(super) fn ends(&mut self) -> bool {
+        if self.view.end == End::No && self.background().next().is_some() {
+            self.view.pause = Some(Prompt::Quit { on: 0 });
+            return false;
+        }
+        true
+    }
+
+    /// Stop every run in the background, and end the view after them.
+    fn halt_all(&mut self) {
+        let runs = self.background();
+        let runs: Vec<_> = runs.map(|(r, of)| (of, zombies::called(r))).collect();
+        self.view.end = match runs.is_empty() {
+            true => End::Now,
+            false => End::After {
+                left: runs.iter().map(|(target, _)| target.clone()).collect(),
+                failed: 0,
+            },
+        };
+        for (target, name) in runs {
+            // One that is being halted already ends without a second word.
+            let busy = |(of, line): &(Target, String)| {
+                *of == target && *line == actions::doing(Deed::Halt, &name)
+            };
+            if !self.view.doing.iter().any(busy) {
+                let line = actions::doing(Deed::Halt, &name);
+                self.view.doing.push((target.clone(), line));
+                let halt = Errand::Act(Deed::Halt, target, name);
+                self.view.wants.push(halt);
+            }
+        }
+    }
+
+    /// A run was halted, or not. What to say when the view stays for that.
+    pub(super) fn halted_for_end(&mut self, target: &Target, ended: bool) -> Option<String> {
+        let End::After { left, failed } = &mut self.view.end else {
+            return None;
+        };
+        let before = left.len();
+        left.retain(|of| of != target);
+        *failed += usize::from(left.len() < before && !ended);
+        if !left.is_empty() {
+            return None;
+        }
+        let failed = *failed;
+        self.view.end = if failed == 0 { End::Now } else { End::No };
+        (failed > 0).then(|| {
+            let runs = plural(failed);
+            format!(
+                "{failed} run{runs} could not be stopped, so Aeon stays: x stops one, F10 quits"
+            )
+        })
     }
 
     /// A pause or a resume was answered: say it in a sentence, and keep the

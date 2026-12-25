@@ -297,7 +297,10 @@ fn documented_commands_match_usage() {
                     "chat" => include_str!("../src/chat/cli.rs"),
                     "mcp" => include_str!("../src/mcp.rs"),
                     "completions" => "\"zsh\"",
-                    "log" => include_str!("../src/run/scrub.rs"),
+                    "log" => concat!(
+                        include_str!("../src/run/scrub.rs"),
+                        include_str!("../src/run/output.rs")
+                    ),
                     "strike" | "flag" | "validate" | "invalidate" | "dispute" => {
                         include_str!("../src/strike/feedback.rs")
                     }

@@ -2,7 +2,6 @@
 //! What the command prints, copied to its logs and passed on.
 use super::child::opens_tui;
 use super::{elapsed_ms, log, watchdog};
-use std::fs::File;
 use std::io::{self, IsTerminal, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -66,19 +65,25 @@ impl Output {
 /// both; only a terminal, which keeps nothing, shows them as they came.
 pub(super) fn tee(
     from: impl Read + Send + 'static,
-    file: File,
+    file: super::output::Log,
     mirror: Mirror,
     last_output: Arc<Output>,
 ) -> JoinHandle<()> {
     let err = matches!(mirror, Mirror::Err);
     let terminal = mirror.is_terminal();
-    let show = move |bytes: &[u8]| mirror.write(bytes);
+    // Without a window only the word that the run has begun goes there.
+    let quiet = super::background::inside();
+    let show = move |bytes: &[u8]| {
+        if !quiet {
+            mirror.write(bytes);
+        }
+    };
     copy(from, file, err, terminal, show, last_output)
 }
 
 fn copy(
     from: impl Read + Send + 'static,
-    mut file: File,
+    mut file: super::output::Log,
     err: bool,
     terminal: bool,
     mut show: impl FnMut(&[u8]) + Send + 'static,
@@ -111,8 +116,7 @@ fn copy(
                 .lock()
                 .unwrap()
                 .append(usize::from(err), clean);
-            let _ = file.write_all(clean);
-            let _ = file.flush();
+            let _ = file.write(clean);
             stream.feed(clean, &last_output.calls);
         }
         if last {
@@ -142,7 +146,7 @@ mod tests {
                 move |b: &[u8]| shown.lock().unwrap().extend_from_slice(b)
             };
             let path = dir.join("stdout.log");
-            let file = File::create(&path).unwrap();
+            let file = super::super::output::Log::open(&path, false).unwrap();
             let from = io::Cursor::new(text.as_bytes());
             copy(from, file, false, terminal, show, output.clone())
                 .join()

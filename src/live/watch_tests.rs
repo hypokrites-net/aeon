@@ -70,6 +70,8 @@ struct Glass {
     away: bool,
     /// A new window, once, with its delay.
     new: Option<u32>,
+    /// What its terminal says that it can show.
+    face: Option<crate::resident::Face>,
     /// How often the view asked for its window.
     asked: usize,
 }
@@ -112,6 +114,94 @@ fn without_a_window_nothing_is_drawn_and_a_new_one_is_shown_all_of_it() {
     stage.end();
 }
 
+#[test]
+fn the_view_goes_on_until_it_is_answered_what_becomes_of_the_background() {
+    for (answer, halts) in [("\r", 0), ("\x1b[B\ry", 1)] {
+        let mut s = some();
+        s.pauses.runs = vec![crate::run::pause::Run {
+            id: "r9".into(),
+            agent: "Builder".into(),
+            task: "T-build".into(),
+            wrapper: (900, 1),
+            background: Some(PathBuf::from("logs").join("r9")),
+            ..Default::default()
+        }];
+        s.reconcile();
+        let mut stage = Stage::of(s, None);
+        stage.until(CODEX);
+        stage.keys("q");
+        stage.until("1 run is alive in the background.");
+        stage.keys(answer);
+        for _ in 0..halts {
+            // It stays until the run has been stopped.
+            let Errand::Act(Deed::Halt, target, _) = stage.errand() else {
+                panic!("no halt");
+            };
+            assert!(!stage.view.is_finished());
+            let done = Done::Acted(Deed::Halt, target, Ok("ended".into()));
+            stage.news(Event::Done(done));
+        }
+        let end = Instant::now() + LIMIT;
+        while !stage.view.is_finished() {
+            assert!(Instant::now() < end, "the view goes on after its answer");
+            let _ = stage.drawn.try_recv();
+        }
+        assert!(stage.view.join().unwrap().0.is_ok());
+    }
+}
+
+#[test]
+fn each_window_is_shown_what_its_terminal_can_and_that_is_no_choice_of_the_user() {
+    use crate::resident::Face;
+    // As a view begins that no window has taken yet.
+    let mut s = some();
+    s.size = (100, 36);
+    s.view.spare = Some(super::super::board::Board::new(
+        super::super::panels::Depth::None,
+    ));
+    s.view.unplaced = true;
+    s.reconcile();
+    let dir = crate::scratch::test_dir("watch-face");
+    let mut stage = Stage::of(s, Some(dir.to_path_buf()));
+    stage.until(CODEX);
+    let face = |colours| Face {
+        colours,
+        shade: 2,
+        signs: true,
+    };
+    // What was drawn before the new window has it is not looked at.
+    let meet = |stage: &mut Stage, face| {
+        {
+            let mut glass = stage.glass.lock().unwrap();
+            (glass.face, glass.new) = (face, Some(0));
+        }
+        let end = Instant::now() + LIMIT;
+        while stage.glass.lock().unwrap().new.is_some() {
+            assert!(Instant::now() < end, "nobody takes the window");
+            let _ = stage.drawn.try_recv();
+        }
+        stage.paper = Term::new((300, 100), same);
+    };
+    meet(&mut stage, Some(face(3)));
+    stage.until("╭");
+    // This one has no panels, and the next one has them again.
+    meet(&mut stage, Some(face(0)));
+    stage.when(|s| s.contains(CODEX) && !s.contains('╭'));
+    meet(&mut stage, Some(face(1)));
+    stage.until("╭");
+    // One that says nothing changes nothing.
+    meet(&mut stage, None);
+    stage.until("╭");
+    while let Ok(errand) = stage.errands.try_recv() {
+        assert!(!matches!(errand, Errand::Keep(..)), "kept as a choice");
+    }
+    let s = stage.end();
+    // There is no room for the fifth panel in this window, and nobody hid it.
+    let shown = s.view.board.unwrap().shown;
+    assert_eq!(shown, [true, true, true, true, false]);
+    assert!(!dir.join("view.json").exists());
+}
+
 impl Stage {
     fn of(mut s: Snapshot, state: Option<PathBuf>) -> Self {
         let (send, events) = std::sync::mpsc::sync_channel(256);
@@ -124,7 +214,7 @@ impl Stage {
         let asks = Arc::<std::sync::atomic::AtomicUsize>::default();
         let asked = asks.clone();
         let glass = Arc::new(Mutex::new(Glass::default()));
-        let (seen, parted) = (glass.clone(), glass.clone());
+        let (seen, parted, faced) = (glass.clone(), glass.clone(), glass.clone());
         let view = std::thread::spawn(move || {
             let desk = Desk {
                 events,
@@ -158,6 +248,7 @@ impl Stage {
                     glass.away = !glass.alone;
                     glass.away
                 },
+                face: &|| faced.lock().unwrap().face,
             };
             let text = Vec::new();
             let mut paper = Paper { text, drawn: draw };
@@ -563,6 +654,14 @@ fn details_open_at_once_and_get_what_the_logs_say_later() {
         panic!("not the logs");
     };
     assert_eq!(logs, Path::new("tests/fixtures/top"));
+    // What its run prints is asked for beside them.
+    let Errand::Printed(dir) = stage.errand() else {
+        panic!("not the output");
+    };
+    assert_eq!(dir, Path::new("logs").join("r1"));
+    let lines = [vec!["one line".into()], Vec::new()];
+    stage.news(Event::Done(Done::Printed(dir, lines)));
+    stage.when(|s| s.contains("one line") && s.contains("reading..."));
     stage.news(Event::Done(Done::Actions(agent, vec!["one action".into()])));
     stage.when(|s| s.contains("one action") && !s.contains("reading..."));
     // A look asks for them again, and until then the last ones stand.

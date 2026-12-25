@@ -7,6 +7,7 @@ See also [supervision](../SUPERVISE.md) and the [quick start](../../README.md#fi
 ## Contents
 
 - [`aeon run`](#aeon-run)
+  - [Runs without a window](#runs-without-a-window)
   - [Why a run failed](#why-a-run-failed)
   - [Secrets in run logs](#secrets-in-run-logs-aeon-log---scrub)
 - [Run watchdog](#run-watchdog)
@@ -48,6 +49,49 @@ no check log is written. Keep secrets out of the
 brief, report and check output.
 
 The action log and the summary object are specified in [docs/ACTIONS.md](../ACTIONS.md).
+
+### Runs without a window
+
+`aeon run --background ...` takes the same words, starts the run in a process
+without a window and returns as soon as it has begun:
+
+```sh
+aeon run --background --agent coder --task T377::Website --run-id r1 --log logs/r1 -- coder brief.md
+```
+
+It prints the run's ID and nothing else on standard output, so a script can keep
+it; notes go to standard error. A run that can't begin, as when its program is not
+there, is an error of the command, with the reason. One that a
+[pause](#pause-and-resume) holds is there at once and begins when the pause ends. The run has the folder, the arguments, the environment and a piped
+input of the command that started it. The environment is handed from process to
+process and written nowhere.
+
+Each run is a process of its own. It goes on when the terminal closes, when
+`aeon top` is quit, fails or is replaced by another version, and the next
+`aeon top` finds it again. Sign out or shut down and it ends like any other run;
+so it does on a Linux system set to end all processes of a user who signs out. Where
+the program around the command holds everything started in it, such as some job
+runners on Windows, the command says that the run may end with that program. With
+administrator rights nothing is started in the background, also not with
+`--with-rights`.
+
+What it prints is in `stdout.log` and `stderr.log` of its log folder, as for every
+run. Each of the two holds at most 64 MiB: when one is full its older half goes, and
+its first line says how many bytes are gone, as in `[aeon: dropped 33554490 bytes
+before this]`. A tool that names its session only at the start of such a long output
+can't be [hibernated](#hibernate-and-wake) any more. Runs with a terminal keep all of
+it, as before. To see it as it
+comes:
+
+- in `aeon top` the run has a row of its own, and Enter shows the last lines of both
+  outputs among its details;
+- `aeon log --follow RUN-ID` prints what is there and then what comes, until the run
+  ends, and says with which exit code. Ctrl-C ends the following, not the run.
+  `--root DIR` names another state dir. It works for runs with a window too.
+
+`aeon stop RUN-ID` or `x` on its row stops it, and `aeon pause`, `aeon resume` and
+F9 hold it and let it go on, as they do with every run. Quitting `aeon top` while
+such runs go on [asks what becomes of them](screen.md#in-the-background).
 
 ### The name of a run
 

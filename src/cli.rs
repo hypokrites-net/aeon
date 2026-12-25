@@ -76,7 +76,10 @@ fn line(text: impl std::fmt::Display) -> Told {
 
 /// Carry out a command line; the exit code.
 pub fn run(args: Vec<OsString>) -> i32 {
-    let (args, flagged) = flag_of(args);
+    let (mut args, flagged) = flag_of(args);
+    if behind(&mut args) {
+        aeon::run::background::enter();
+    }
     let named: Vec<_> = args.iter().take(2).filter_map(|a| a.to_str()).collect();
     let (name, action) = match named[..] {
         [name, action] => (name, action),
@@ -139,6 +142,17 @@ fn flag_of(mut args: Vec<OsString>) -> (Vec<OsString>, bool) {
         args.remove(at);
     }
     (args, at.is_some())
+}
+
+/// Whether this is the process of a run without a window; the command line is
+/// then that of any other run.
+fn behind(args: &mut Vec<OsString>) -> bool {
+    let word = aeon::run::background::WORD;
+    let is = args.first().is_some_and(|a| a == "run") && args.get(1).is_some_and(|a| a == word);
+    if is {
+        args.remove(1);
+    }
+    is
 }
 
 /// Whether this command may start programs with the rights of the system:
@@ -209,7 +223,8 @@ pub fn leave(code: i32) -> ! {
 /// Whether a command leaves something in the temp folder when it is killed,
 /// as the live view does; the others end too soon to clean up beside their work.
 pub fn sweeps(command: Option<&OsString>) -> bool {
-    command.is_none_or(|c| ["top", "run", "bench", "tune"].iter().any(|name| c == name))
+    let all = ["top", "serve", "run", "bench", "tune"];
+    command.is_none_or(|c| all.iter().any(|name| c == name))
 }
 
 /// What `aeon --version` prints: the name and the version from Cargo.toml.
@@ -289,6 +304,10 @@ const READERS: &[(&str, Reads)] = &[
     ("install", |a| Ok(line(aeon::install::execute(a)?))),
     ("invalidate", |a| Ok(line(aeon::strike::execute(a)?))),
     ("log", |a| {
+        if a.iter().any(|word| word == "--follow") {
+            let end = aeon::run::output::execute(a)?;
+            return Ok((String::new(), Some(end).filter(|e| !e.is_empty()), 0));
+        }
         let (text, whole) = aeon::run::scrub::execute(a)?;
         Ok((text + "\n", None, i32::from(!whole)))
     }),
@@ -350,6 +369,8 @@ enum Mode {
     Top(Option<aeon::live::Delay>, Option<bool>),
     /// End the live view that stays in the background.
     TopQuit,
+    /// The live view without a window, in front, until it is told to end.
+    Serve,
     Sessions(
         &'static aeon::agents::Agent,
         Option<chrono::DateTime<chrono::Utc>>,
@@ -377,6 +398,8 @@ enum Mode {
         policy: Option<PathBuf>,
     },
     Run(Box<(aeon::protocol::a2a::Task, aeon::run::RunRequest)>),
+    /// The same in a process without a window.
+    Background(Box<(aeon::protocol::a2a::Task, aeon::run::background::Order)>),
     /// `aeon hibernate` and `aeon wake`.
     Sleep(aeon::run::hibernate::Command),
     /// Go on with the run that sleeps, at once or when its time has come.
@@ -425,7 +448,7 @@ fn parse(args: &[OsString]) -> Result<Mode, CliError> {
         return Ok(Mode::Words(*reads, args.to_vec()));
     }
     match name {
-        "run" => return run::parse(words),
+        "run" => return run::parse(words, args),
         "event" => return run::event(words),
         "dispatch" => return run::send(words),
         "ledger" => return ledger::parse(words, args.to_vec()),
@@ -448,6 +471,7 @@ fn parse(args: &[OsString]) -> Result<Mode, CliError> {
         "scan" => Mode::Scan(words.root()),
         "quota" => Mode::Quota(state(), json),
         "doctor" => Mode::Doctor(json),
+        "serve" => Mode::Serve,
         "top" => {
             let quit = words.on("--quit");
             let delay = words.text("--refresh")?;
@@ -570,7 +594,11 @@ impl Mode {
                 aeon::live::run(delay, look)?;
                 said("")
             }
-            Self::TopQuit => line(aeon::live::quit()?.to_owned()),
+            Self::TopQuit => line(aeon::live::quit()?),
+            Self::Serve => {
+                aeon::live::serve()?;
+                said("")
+            }
             Self::Sessions(agent, since) => {
                 let found = agent.session_adapter().scan(&agent.home()?, since)?;
                 line(found.to_json())
@@ -633,6 +661,10 @@ impl Mode {
                 let mut helper = aeon::run::deep::for_run();
                 let done = aeon::protocol::dispatch::execute(run.0, run.1, &mut helper)?;
                 (String::new(), None, done.exit_code)
+            }
+            Self::Background(run) => {
+                let beside = aeon::run::background::start(&run.1)?;
+                (format!("{}\n", run.1.run), beside, 0)
             }
             // What only reads may be asked while the actions are off.
             Self::Sleep(command) if sleep_off(&command, |name| std::env::var(name).ok()) => {
